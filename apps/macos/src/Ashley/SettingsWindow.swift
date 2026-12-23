@@ -377,8 +377,13 @@ private struct TextSettingRow: View {
 
 			Spacer()
 
-			TextField("", text: $draft)
+			// Grouped `Form` forces trailing alignment on labeled `TextField` controls even when
+			// `.multilineTextAlignment(.leading)` is set; `.labelsHidden()` opts out of grouped
+			// form alignment so typed text stays left-aligned.
+			TextField(label, text: $draft)
+				.labelsHidden()
 				.textFieldStyle(.roundedBorder)
+				.multilineTextAlignment(.leading)
 				.font(monospaced ? .system(size: 12, design: .monospaced) : .system(size: 13))
 				.frame(width: 140)
 				.onSubmit {
@@ -439,8 +444,13 @@ private struct StringListSettingRow: View {
 			}
 
 			HStack(spacing: 6) {
-				TextField("Add entry…", text: $newEntry)
+				// Grouped `Form` treats the `TextField` title as an external label and right-aligns
+				// the field text; `.labelsHidden()` with an explicit `prompt` keeps the placeholder
+				// inside the field and restores left alignment.
+				TextField("Add entry…", text: $newEntry, prompt: Text("Add entry…"))
+					.labelsHidden()
 					.textFieldStyle(.roundedBorder)
+					.multilineTextAlignment(.leading)
 					.onSubmit {
 						appendNewEntry()
 					}
