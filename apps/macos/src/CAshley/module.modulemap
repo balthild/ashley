@@ -1,0 +1,5 @@
+module CAshley {
+	header "../../../../crates/ashley-ffi/include/ashley_ffi.h"
+	link "ashley_ffi"
+	export *
+}

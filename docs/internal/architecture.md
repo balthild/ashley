@@ -1,0 +1,152 @@
+# Architecture
+
+## What decides the design
+
+Four constraints, in order of severity:
+
+1. **Responsive invocation and low idle footprint.** A launcher lives in the background all day and
+   is summoned mid-thought. Cold-feeling wakeups, heavy WebView processes, or IME glitches break
+   muscle memory.
+2. **Design precision and native feel.** Typography, spacing, contrast, and system materials
+   (`NSVisualEffectView` / Liquid Glass on macOS, Acrylic / Mica on Windows) are core product
+   requirements, not polish added at the end.
+3. **One source of truth for UI logic.** Prefix-triggered modes (`f ` file search, `d ` dictionary),
+   horizontal split detail panes, keyboard-driven context menus, and settings structure must be
+   defined once rather than re-implemented per platform.
+4. **Transparent, controllable ranking.** Matching and ordering must be explainable and local. There
+   are no opaque recommendations.
+
+## Boundary: unified state machine and dumb native shells
+
+Instead of embedding a WebView or betting on a cross-platform GPU toolkit with immature CJK IME
+support, Ashley splits **UI logic** from **UI rendering**:
+
+```text
+InputEvent ──> ashley-core ──> (ViewState, Vec<Effect>)
+```
+
+- `ashley-core` owns modes, query parsing, index lookups, ranking, selection, split-detail layout
+  decisions, action menus, and declarative settings schemas.
+- Each native shell (SwiftUI + AppKit on macOS first; WinUI 3 on Windows later) is a thin renderer
+  over `ViewState`. It handles native window materials, global hotkeys, IME composition, focus, and
+  rendering a small fixed set of native views. It forwards user events back to Rust and executes
+  emitted `Effect` commands via `ashley-platform`.
+
+This keeps the UI code that actually has to be written per platform small and mostly static, while
+preserving 100% native window behavior, zero WebView overhead, and first-class CJK input handling.
+
+## Modes, split detail, actions, and settings
+
+- **Prefix modes**: Typing configured prefixes (for example `f ` for file search or `d ` for
+  dictionary lookup) transitions the state machine into a dedicated mode. `ViewState` emits the
+  active mode pill, placeholder text, scoped providers, and footer hints.
+- **Horizontal split detail pane**: When the active mode or selected item supplies detail content
+  (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
+  split. Shells switch layouts within fixed discrete window height tiers instead of resizing the OS
+  window pixel-by-pixel on every keystroke.
+- **Context action menu**: Secondary actions (open, reveal, copy path, focus window) are returned as
+  structured `ActionItem` trees with keybinding metadata. Shells render and filter them as a
+  keyboard-navigable overlay without inventing action rules.
+- **Schema-driven settings**: Configuration options are described declaratively by `ashley-core`
+  (groups, toggles, sliders, hotkey fields, path lists, dictionary sources). Native shells render
+  the form from that schema so adding a setting touches Rust once.
+
+## Matching and bilingual discovery
+
+Existing launchers often fail bilingual users in two ways: they drop localised application names,
+and they feed flattened pinyin strings into generic fuzzy matchers.
+
+- **Bilingual app records**: On macOS, discovery reads `Info.plist` plus `en.lproj` and
+  `zh_CN.lproj` / `zh-Hans.lproj` `InfoPlist.strings` and stores all names as aliases on one record.
+  On Windows, discovery will combine `.lnk` localised names, executable version info, and UWP
+  `AppxManifest.xml` resources.
+- **Syllable-aware polyphone matching**: `ashley-match` builds a syllable graph per Han character
+  carrying common polyphones, full pinyin, and initials. Matching walks syllable boundaries so
+  contiguous full-pinyin prefixes and consecutive initials rank highest, mixed Latin/pinyin input is
+  supported, and scattered skips are heavily penalised. English aliases are scored with
+  boundary-weighted matching, and each item keeps the highest score across its aliases.
+- **Transparent frecency**: Local selection frequency and recency break ties deterministically with
+  no hidden suggestion feeds.
+
+## Dictionary
+
+`ashley-dict` defines a structured entry model (headword, phonetics, parts of speech, senses,
+source) and a `DictionaryProvider` trait.
+
+- On macOS, the default provider calls `DCSCopyTextDefinition` from `CoreServices` to query all
+  enabled offline system dictionaries at zero cost.
+- For cross-platform parity on Windows (and optional custom lexicons on macOS), additional providers
+  can read local offline databases such as SQLite (ECDICT) or MDX files behind the same trait.
+
+## Platform windowing and switching
+
+- **macOS (`apps/macos`)**: The launcher window is an `NSPanel` configured with `[.titled,
+  .fullSizeContentView, .nonactivatingPanel]`, `canJoinAllSpaces | fullScreenAuxiliary | stationary`
+  collection behavior, `LSUIElement = true`, and a window level above `mainMenuWindow`, so summoning
+  over fullscreen Spaces never triggers a desktop switch. The title bar and standard window buttons
+  are hidden so it still presents as a floating launcher card.
+  - **Window rim highlight and rounded clipping**: `.titled`, `.fullSizeContentView`, and
+    `isOpaque = true` are required on macOS 15 to preserve the native rim highlight and let the
+    window clip a `.behindWindow` `NSVisualEffectView` (`hudWindow` material) to its own rounded
+    corners. `.borderless` and `isOpaque = false` drop the rim highlight, and `layer.cornerRadius`
+    does not clip the behind-window material. Because `.fullSizeContentView` makes AppKit report the
+    hidden title bar as a safe-area inset, `NSHostingView.safeAreaRegions` must be cleared to `[]`.
+    Newer macOS releases can adopt Liquid Glass behind the same panel wrapper.
+  - **LaunchServices and TCC**: Always launch the bundled app via LaunchServices (`open -n`, as
+    `make macos-run` does). Running `Ashley.app/Contents/MacOS/Ashley` directly bypasses
+    LaunchServices and can silently suppress macOS TCC permission prompts.
+  - **Window switching**: True window switching requires Accessibility permission and `AXUIElement`
+    (`AXRaise` / `AXMain`) paired with `NSRunningApplication.activate`.
+- **Windows (planned)**: A frameless `WS_EX_TOOLWINDOW` window using DWM Acrylic / Mica and rounded
+  corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), positioned on the monitor containing the cursor.
+  Window enumeration uses `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`
+  and `SetForegroundWindow`.
+
+## Build and packaging boundary
+
+`apps/macos` uses SwiftPM directly instead of `xtool` or a hand-maintained Xcode project.
+`Package.swift` declares the `CAshley` module map, the `AshleyBridge` target linking
+`apps/macos/build/lib/libashley_ffi.a`, and the `Ashley` executable target.
+
+Assembly and signing are split into two scripts:
+
+- `scripts/bundle.sh` builds the SwiftPM executable, lints `Info.plist`, and assembles an unsigned
+  `apps/macos/build/Ashley.app`.
+- `scripts/sign-app.sh` signs nested Mach-O executables inside-out before signing the outer bundle.
+  For local iteration without a paid Apple Developer account, `scripts/create-signing-cert.sh`
+  generates a 100-year self-signed RSA-2048 code-signing certificate. Its Designated Requirement is
+  `identifier "com.balthild.ashley" and certificate root = H"<sha1>"` (independent of `cdhash`), so
+  macOS Accessibility TCC grants survive rebuilds. When `MACOS_SIGN_IDENTITY=auto`, `sign-app.sh`
+  imports the `.p12` into a throwaway keychain, prepends it to the user keychain search list
+  (because `codesign --keychain` alone cannot find identities outside the search list), extracts the
+  SHA-1 hash with `security find-certificate -a -Z` (self-signed certs do not appear under
+  `find-identity -v`), and restores the original search list in an `EXIT HUP INT TERM` trap.
+
+### Deferred: macOS Keychain helper
+
+Ashley does not store secrets in the macOS Login Keychain yet. If secret storage is added later
+without a paid Team ID, remember that macOS binds a Keychain item's `partition_id` to `cdhash:` when
+no Team ID is present, causing re-prompts on every rebuild even under a self-signed certificate. The
+adapted design for this workspace is:
+
+- Keep a tiny standalone C helper under `apps/macos/tools/keychain-helper/main.c` compiled with
+  `-Wl,-no_uuid` (do not rewrite in Rust, since nightly `rustc` and `std` upgrades change the
+  `cdhash`).
+- Expose `packages.macos-keychain-helper` under `isDarwin` in `flake.nix` using
+  `pkgs.lib.fileset.toSource` restricted to `main.c` and `dontFixup = true`. Commit the built binary
+  and pin its unsigned `cdhash` so routine `nix flake update` runs do not silently drift it.
+- Authenticate callers via `audit_token_t`, parent/responsible PID binding, and the helper's own
+  signing certificate root (never reading a requirement from the sibling `.app` bundle).
+- Invoke the helper from `crates/ashley-platform/src/macos.rs` using `task_info(TASK_AUDIT_TOKEN)`
+  behind a cross-platform `SecretStore` trait (with Windows using DPAPI or Credential Manager),
+  keeping the Swift shell unaware of Keychain details.
+
+## Testing
+
+- Unit tests in `ashley-match` cover polyphones, initials, full-pinyin prefixes, mixed queries,
+  bilingual alias competition, and false-positive penalties.
+- Unit tests in `ashley-core` replay `InputEvent` sequences against deterministic state snapshots
+  and assert emitted `Effect` lists, covering mode prefixes, split detail toggling, action menus,
+  and settings validation.
+- Platform discovery, Accessibility window switching, and dictionary lookup are verified on real OS
+  installations behind thin integration harnesses.

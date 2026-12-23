@@ -1,0 +1,244 @@
+# ashley - development plan
+
+Read this first. It is written to stand on its own: a session that has never seen the original
+design discussion should be able to continue from here without re-deriving anything.
+
+Companion: `architecture.md` holds the reasoning; this file holds the plan, the settled decisions,
+and the state of the tree.
+
+## 1. What we are building
+
+A customised, cross-platform application launcher inspired by Alfred and Raycast, built around the
+specific gaps existing launchers leave:
+
+- Clean, tunable typography, spacing, and native translucent materials (macOS vibrancy / Liquid
+  Glass, Windows Acrylic / Mica).
+- True window switching across open windows, not merely re-launching applications.
+- No unremovable recommendation feeds or opaque ranking.
+- Free, fast offline dictionary lookup.
+- Smart pinyin matching (polyphones, initials, full pinyin, strict penalty for scattered skips).
+- Simultaneous matching of English and localised Chinese application names.
+- Prefix-triggered modes (such as `f ` for files and `d ` for dictionary), horizontal split detail
+  panes, keyboard-driven context action menus, and a full settings interface.
+
+Shipping targets: macOS first, Windows second.
+
+When the constraints below conflict, the earlier one wins:
+
+1. **Instant invocation, native feel, and rock-solid CJK IME.**
+2. **One source of truth for UI logic and interaction state.**
+3. **Pixel-level design control with native OS materials.**
+4. **Simplicity and maintainability over plugin-platform complexity.**
+
+## 2. Settled decisions
+
+Do not re-open these without new evidence. Everything in the "rejected" column was considered and
+dropped for the stated reason.
+
+| Decision | Reason | Rejected, and why |
+| - | - | - |
+| Build from scratch, reuse crates | Core launcher logic is small; UI, ranking, and mode switching are tightly coupled to plugin architectures in existing launchers | Forking Gauntlet / Asyar / Kunkun - high coupling to Deno/Web extension platforms and wrong UI/ranking assumptions |
+| Unified Rust state machine + dumb native shells | Zero WebView overhead, native vibrancy/Acrylic, native `NSPanel`, first-class CJK IME, and UI logic stays single-sourced across platforms | Tauri v2 / WebView - user prefers avoiding WebView overhead and DOM/WebView separation. Pure Rust GUI (GPUI, Iced, Slint, Dioxus Blitz) - CJK IME, rich text selection, and `NSPanel` gaps make daily-driver quality costly. Qt 6 / Flutter - heavier runtimes and extra C++/Dart toolchains |
+| Schema-driven settings and declarative views | Keeps settings, action menus, mode pills, and split detail layout defined once in Rust | Independent UI logic per platform - doubles maintenance burden as interactions grow |
+| `staticlib` only for `ashley-ffi` | Native shells link a static archive directly, avoiding an extra dynamic link step and keeping the app bundle self-contained | `cdylib` - adds link/runtime complexity with no benefit for the bundled app |
+| SwiftPM + `bundle.sh` for `apps/macos` | SwiftPM natively compiles macOS executables; `Package.swift` stays the single source of truth and `bundle.sh` assembles and signs `Ashley.app` | `xtool` - does not support macOS targets. Hand-maintained `.xcodeproj` / XcodeGen - duplicates the target graph and drifts easily |
+| Nightly Rust; unstable features allowed | No downstream consumers, so no compatibility obligation. Enable unstable features per crate where they genuinely help | Pinning stable - no reason to pay for it |
+| `GPL-3.0-or-later` | Single copyright holder leaves future licensing flexibility open | `AGPL-3.0-or-later` - Ashley is a local desktop launcher, not a network service, so AGPL adds no benefit. Premature CLA or dual-licensing machinery |
+| 100-year self-signed certificate + `sign-app.sh` | Gives a stable Designated Requirement (`identifier` + `certificate root`) so macOS Accessibility TCC grants survive rebuilds without a paid Apple Developer account; `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds | Ad-hoc-only signing (`cdhash` resets TCC every rebuild). Requiring paid Developer ID for local dev |
+| Defer standalone `KeychainHelper` | Ashley stores no Keychain secrets yet. If added without a Team ID, follow the C-helper + Nix pin design recorded in `architecture.md` | Building Keychain helper machinery before any secret exists |
+
+## 3. State and view protocol
+
+The core exposes a pure transition loop:
+
+```text
+step(event: InputEvent) -> (ViewState, Vec<Effect>)
+```
+
+- **`InputEvent`**: query text updates, navigation (up/down/tab/escape/confirm), action-menu toggle,
+  panel shown/hidden, settings edits, and async replies from platform providers (dictionary entries,
+  file search results, window list updates).
+- **`ViewState`**: active mode pill and placeholder, result rows with matched highlight spans and
+  icon keys, selected index, optional horizontal split detail pane (structured dictionary entry or
+  file metadata), context action menu tree with shortcuts, footer hints, and discrete window size
+  tier (`compact` vs `expanded`).
+- **`Effect`**: launch app, focus window, reveal/open file, copy text, query dictionary, refresh
+  index, hide panel, persist config.
+
+Native shells do not parse mode prefixes, rank items, or decide action availability. They render
+`ViewState`, forward `InputEvent`, and execute `Effect`.
+
+## 4. Crates
+
+```text
+ashley-match ──┐
+               ├─> ashley-core ──┬─> ashley-platform ──┐
+ashley-dict  ──┴─────────────────┴─────────────────────┴─> ashley-ffi
+```
+
+Dependencies point one way. `match` and `dict` are leaves.
+
+| Crate | Responsibility | Must not |
+| - | - | - |
+| `ashley-match` | Polyphone pinyin syllable graph, boundary-weighted scoring, match spans | touch OS APIs or hold app state |
+| `ashley-dict` | Structured dictionary entry model and `DictionaryProvider` trait | depend on platform UI frameworks |
+| `ashley-core` | Modes, unified index, frecency, state machine, `ViewState`, `Effect`, settings schema | perform I/O or call OS APIs |
+| `ashley-platform` | OS discovery, window switching, system dictionary, icons, effect execution | own UI interaction state |
+| `ashley-ffi` | C ABI (`cbindgen` header) over `ashley-core` and `ashley-platform` | contain business logic |
+
+## 5. Choices not yet wired in
+
+- **FFI transport**: `cbindgen` for the C entrypoints; evaluate `uniffi` or a compact binary/JSON
+  snapshot encoding once `ViewState` and `Effect` stabilise.
+- **Pinyin data**: compact built-in syllable table with common polyphones (evaluate `pinyin` crate
+  plus custom overrides for high-frequency app/command polyphones).
+- **English fuzzy matching**: evaluate `nucleo` (or a small in-house boundary scorer aligned with
+  `ashley-match`).
+- **Global hotkey**: Carbon `RegisterEventHotKey` or `global-hotkey` crate on macOS;
+  `RegisterHotKey` on Windows.
+- **Offline cross-platform dictionary**: SQLite (ECDICT) or MDX provider behind `DictionaryProvider`
+  alongside macOS `DCSCopyTextDefinition`.
+- **Persistence**: TOML or JSON config file in the platform config directory, plus local frecency
+  store.
+- **macOS Liquid Glass**: check OS version at runtime and adopt `NSGlassEffectView` when available,
+  keeping `NSVisualEffectView` as the baseline on macOS 15.
+
+## 6. Roadmap
+
+### P0 - Scaffolding and end-to-end macOS shell
+
+- [x] Workspace, crates, layering, nightly toolchain, formatting and lint config
+- [x] `ashley-ffi` exporting `ashley_ffi_version` with `cbindgen` header generation
+- [x] `apps/macos` SwiftPM package, `CAshley` module map, `build-rust.sh`, and `bundle.sh`
+- [x] Minimal `NSPanel` with `NSVisualEffectView` vibrancy displaying `AshleyVersion.string`
+
+### P1 - Core matching, state machine, and FFI protocol
+
+- [ ] `ashley-match`: pinyin syllable graph, polyphones, initials/full-pinyin scoring, Latin alias
+      scoring, match highlight spans
+- [ ] `ashley-dict`: structured `DictEntry` and `DictionaryProvider` trait
+- [ ] `ashley-core`: modes (`Default`, `FileSearch` via `f `, `Dictionary` via `d `), unified index,
+      transparent frecency, action menu model, split detail model, schema-driven settings
+- [ ] `ashley-ffi`: `InputEvent` / `ViewState` / `Effect` C ABI (or generated bindings)
+
+### P2 - macOS platform backend
+
+- [ ] Bilingual `.app` bundle scanner (`Info.plist` + `en.lproj` / `zh_CN.lproj` / `zh-Hans.lproj`)
+- [ ] Window enumeration and switching via Accessibility (`AXUIElement` + `AXRaise` / `AXMain`)
+- [ ] System dictionary provider via `DCSCopyTextDefinition`
+- [ ] App and file icon extraction with disk/memory caching
+- [ ] File search backend for `f ` mode
+- [ ] Global hotkey registration and multi-monitor cursor-screen placement
+
+### P3 - macOS native UI
+
+- [ ] Search bar with mode pill, IME-safe key interception, discrete compact/expanded window tiers
+- [ ] Result list with icons, secondary metadata, and match highlighting
+- [ ] Horizontal split detail pane (dictionary entry rendering with selectable text, file preview)
+- [ ] Keyboard-driven context action menu (`Cmd+K`)
+- [ ] Schema-driven settings window (created on open, destroyed on close)
+
+### P4 - Windows shell and backend
+
+- [ ] `ashley-platform::windows`: `.lnk` / `.exe` / UWP bilingual discovery, `EnumWindows` +
+      `DWMWA_CLOAKED` switching, icon extraction
+- [ ] Cross-platform offline dictionary provider (SQLite / MDX)
+- [ ] Thin WinUI 3 shell with Acrylic / Mica and `DWMWA_WINDOW_CORNER_PREFERENCE`
+
+## 7. Testing
+
+1. **Matcher unit tests**: polyphones, initials vs full pinyin, mixed queries, bilingual alias
+   selection, and false-positive skip penalties.
+2. **State machine replay tests**: deterministic `InputEvent` traces asserting `ViewState` and
+   `Effect` outputs across prefix switching, split detail visibility, context menu navigation, and
+   settings updates.
+3. **FFI link verification**: confirm `Ashley.app` links `libashley_ffi.a`, passes `codesign
+   --verify`, and renders the core version string.
+4. **Manual macOS integration**: fullscreen Space overlay, Chinese IME composition inside the
+   non-activating `NSPanel`, Accessibility window switching across Spaces and minimised windows, and
+   `DCSCopyTextDefinition` output.
+
+## 8. Out of scope
+
+- WebView UI (Tauri / Electron) and third-party JS/React plugin sandboxes.
+- Cloud sync, telemetry, or opaque recommendation feeds.
+- Hand-maintained Xcode projects.
+- Linux support until macOS and Windows are solid.
+
+## 9. Open questions
+
+1. **Exact `ViewState` FFI encoding**: manual `repr(C)` structs vs `uniffi` vs JSON/binary snapshot
+   for the rich detail and settings schema surfaces?
+2. **Minimum macOS version and Liquid Glass**: keep macOS 15 as the deployment target with runtime
+   adoption of Liquid Glass on newer releases.
+3. **Accessibility permission UX**: guide the user to System Settings cleanly and gracefully fall
+   back to app activation when permission is not granted.
+4. **Settings window toolkit**: pure SwiftUI `Settings` / `NSWindow` rendered from the Rust schema.
+
+## 10. Licensing
+
+The project is `GPL-3.0-or-later`. The full text is in `LICENSE` and the identifier is declared once
+in the workspace manifest, inherited by every crate. Add a licence-grant CLA before accepting
+external commits if alternative licensing is ever needed.
+
+## 11. State of the tree
+
+What exists:
+
+- Workspace with five crates (`ashley-match`, `ashley-dict`, `ashley-core`, `ashley-platform`,
+  `ashley-ffi`).
+- Every module file carries a concise responsibility doc comment. Internal dependency edges are
+  declared ahead of code, with `unused_dependencies` allowed at workspace level.
+- `ashley-ffi` builds as `staticlib` and `rlib`, generates `crates/ashley-ffi/include/ashley_ffi.h`
+  via `cbindgen`, and exports `ashley_ffi_version`.
+- `apps/macos` is a SwiftPM package with `CAshley`, `AshleyBridge`, and `Ashley` (`LauncherPanel`,
+  `ContentView`, `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`, `bundle.sh`,
+  `sign-app.sh`, and `create-signing-cert.sh`.
+- `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
+  window buttons, `isOpaque = true`, `hostingView.safeAreaRegions = []`, and an `NSVisualEffectView`
+  (`hudWindow` behind window) so the native rim highlight and rounded-corner clipping stay intact.
+- `Makefile` drives builds, signing (`macos-signing-cert`, `macos-app`, `macos-sign`,
+  `macos-build`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
+  (`macos-reset-permissions`).
+- Workspace config includes `.editorconfig`, `.envrc`, `.swift-format`, `.vscode/`, `rustfmt.toml`,
+  `dprint.json`, `LICENSE`, `rust-toolchain.toml`, `flake.nix`, `flake.lock`, `deny.toml`, and
+  `.gitignore`.
+
+What is verified:
+
+- `cargo check --workspace`, `cargo test --workspace`, `cargo clippy --all-targets`, `cargo fmt
+  --all --check`, and `dprint check` pass with zero warnings.
+- `make macos-build` builds `apps/macos/build/lib/libashley_ffi.a` and assembles
+  `apps/macos/build/Ashley.app`.
+- `codesign --verify --verbose=2 apps/macos/build/Ashley.app` reports a valid ad-hoc signature.
+- End-to-end self-signed certificate signing (`create-signing-cert.sh` + `make macos-sign
+  MACOS_SIGN_IDENTITY=auto MACOS_SIGNING_SOURCE=env`) yields Designated Requirement `identifier
+  "com.balthild.ashley" and certificate root = H"<sha1>"` and leaves `security list-keychains -d
+  user` unchanged.
+- `nm apps/macos/build/Ashley.app/Contents/MacOS/Ashley | grep ashley_ffi_version` confirms
+  `_ashley_ffi_version` is linked into the executable.
+- `cargo deny check` (via `nix develop path:.`) reports `bans ok, licenses ok, sources ok`. The
+  offline-locked `serde_json 1.0.154` (build dependency via `cbindgen`) has advisories
+  `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`, fixed in `>=1.0.157` (run
+  `cargo update -p serde_json` when online).
+
+What is not verified: launching `Ashley.app` interactively (`make macos-run`) and exercising
+fullscreen Space overlay, native rim highlight, and vibrancy on screen.
+
+### Next step
+
+Begin P1: implement `ashley-match` (polyphone pinyin graph and boundary-weighted scoring) and
+`ashley-dict` (`DictEntry` and `DictionaryProvider`), followed by the `ashley-core` state machine.
+
+## 12. Resuming in a fresh session
+
+```sh
+cd ~/Projects/Rust/ashley
+cargo check --workspace
+cargo test --workspace
+make help
+make macos-build
+git log --oneline
+```
+
+Then read `architecture.md` for the reasoning and §3 above for the state/view protocol.

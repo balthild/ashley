@@ -1,0 +1,15 @@
+/.direnv
+/.vscode
+
+/target
+
+# Rust static library and assembled Ashley.app bundle.
+/apps/macos/build
+
+# SwiftPM build outputs and IDE metadata.
+/apps/macos/.build
+/apps/macos/.swiftpm
+/apps/macos/.sourcekit-lsp
+
+.DS_Store
+xcuserdata

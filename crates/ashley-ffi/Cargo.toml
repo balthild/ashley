@@ -1,0 +1,22 @@
+[package]
+name = "ashley-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "C ABI surface consumed by native platform shells"
+
+[lib]
+# No cdylib: native shells link a static archive directly, avoiding an extra
+# dynamic link step and keeping the app bundle self-contained.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ashley-core = { workspace = true }
+ashley-platform = { workspace = true }
+
+[lints]
+workspace = true
+
+[build-dependencies]
+cbindgen = { version = "0.29.4", default-features = false }

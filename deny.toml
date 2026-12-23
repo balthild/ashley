@@ -1,0 +1,27 @@
+[graph]
+all-features = true
+targets = [
+	"aarch64-apple-darwin",
+	"x86_64-apple-darwin",
+	"x86_64-pc-windows-msvc",
+	"aarch64-pc-windows-msvc",
+]
+
+[bans]
+multiple-versions = "allow"
+std-replacements.level = "warn"
+
+[licenses]
+allow = [
+	"MIT",
+	"Apache-2.0",
+	"Unicode-3.0",
+]
+exceptions = [
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley-match" },
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley-dict" },
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley-core" },
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley-platform" },
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley-ffi" },
+	{ allow = ["MPL-2.0"], crate = "cbindgen" },
+]
