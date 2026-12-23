@@ -1,0 +1,91 @@
+import AshleyBridge
+import SwiftUI
+
+/// Floating keyboard-driven context action menu (`Cmd+K`) rendered strictly
+/// from `ActionMenuView` emitted by `ashley-core`.
+struct ActionMenuOverlay: View {
+	let menu: ActionMenuView
+	let focusToken: Int
+	let onFilterChange: (String) -> Void
+	let onMoveSelection: (Int32) -> Void
+	let onSelect: (UInt32) -> Void
+	let onConfirm: () -> Void
+	let onTriggerAction: (String) -> Void
+	let onCancel: () -> Void
+
+	var body: some View {
+		VStack(spacing: 0) {
+			if menu.items.isEmpty {
+				Text("No matching actions")
+					.font(.system(size: 12))
+					.foregroundStyle(.secondary)
+					.padding(.vertical, 18)
+					.frame(maxWidth: .infinity)
+			} else {
+				ScrollView(.vertical) {
+					VStack(spacing: 2) {
+						ForEach(Array(menu.items.enumerated()), id: \.element.id) { index, item in
+							let isSelected = menu.selectedIndex == UInt32(index)
+							HStack(spacing: 8) {
+								Text(item.title)
+									.font(.system(size: 13, weight: isSelected ? .medium : .regular))
+									.foregroundStyle(item.destructive ? Color.red : Color.primary)
+									.lineLimit(1)
+
+								Spacer(minLength: 12)
+
+								if let shortcut = item.shortcut {
+									Text(shortcut)
+										.font(.system(size: 11, weight: .medium, design: .monospaced))
+										.foregroundStyle(.secondary)
+								}
+							}
+							.padding(.horizontal, 10)
+							.padding(.vertical, 6)
+							.background(
+								RoundedRectangle(cornerRadius: 6, style: .continuous)
+									.fill(isSelected ? Color.accentColor.opacity(0.24) : Color.clear)
+							)
+							.contentShape(Rectangle())
+							.onTapGesture {
+								onSelect(UInt32(index))
+								onTriggerAction(item.id)
+							}
+						}
+					}
+					.padding(6)
+				}
+				.frame(maxHeight: 200)
+			}
+
+			Divider()
+				.opacity(0.45)
+
+			HStack(spacing: 6) {
+				Image(systemName: "magnifyingglass")
+					.font(.system(size: 11))
+					.foregroundStyle(.secondary)
+				SearchField(
+					text: menu.filterQuery,
+					placeholder: "Search actions…",
+					fontSize: 12.5,
+					focusToken: focusToken,
+					onTextChange: onFilterChange,
+					onMoveSelection: onMoveSelection,
+					onConfirm: onConfirm,
+					onCancel: onCancel,
+					onBackspaceOnEmpty: {}
+				)
+			}
+			.padding(.horizontal, 10)
+			.frame(height: 32)
+		}
+		.frame(width: 260)
+		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.overlay(
+			RoundedRectangle(cornerRadius: 10, style: .continuous)
+				.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+		)
+		.shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+	}
+}
