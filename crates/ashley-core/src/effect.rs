@@ -3,3 +3,74 @@
 //! Effects describe actions the platform layer must perform: launch an app,
 //! focus a specific window, reveal a file, copy text, query a system
 //! dictionary, or show and hide the floating panel.
+
+use crate::config::Config;
+
+/// Side-effect command returned by [`crate::state::LauncherState::step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Effect {
+	/// Launch or activate an application.
+	LaunchApp {
+		/// Canonical path to the application bundle or executable.
+		path: String,
+		/// Optional bundle identifier / AppUserModelID.
+		bundle_id: Option<String>,
+	},
+	/// Raise and focus a specific open OS window.
+	FocusWindow {
+		/// OS window identifier.
+		window_id: u64,
+		/// Owning process identifier.
+		pid: u32,
+	},
+	/// Open a file or directory with the OS default handler.
+	OpenFile {
+		/// Path to open.
+		path: String,
+	},
+	/// Reveal a file or bundle in the OS file manager (Finder / Explorer).
+	RevealFile {
+		/// Path to reveal.
+		path: String,
+	},
+	/// Copy plain UTF-8 text to the system clipboard.
+	CopyText {
+		/// Text to place on the clipboard.
+		text: String,
+	},
+	/// Query the configured offline dictionary provider asynchronously.
+	QueryDictionary {
+		/// Monotonic request ID echoed back in [`crate::event::InputEvent::DictionaryResults`].
+		request_id: u64,
+		/// Query text without mode prefix.
+		query: String,
+		/// Maximum entries requested.
+		limit: u32,
+	},
+	/// Run a scoped file search asynchronously.
+	SearchFiles {
+		/// Monotonic request ID echoed back in [`crate::event::InputEvent::FileSearchResults`].
+		request_id: u64,
+		/// Query text without mode prefix.
+		query: String,
+		/// Root search directories from configuration.
+		paths: Vec<String>,
+		/// Excluded path patterns from configuration.
+		excluded_paths: Vec<String>,
+		/// Maximum results requested.
+		limit: u32,
+	},
+	/// Ask the platform layer to rescan installed applications and open windows.
+	RefreshIndex,
+	/// Hide the floating launcher panel.
+	HidePanel,
+	/// Create and display the schema-driven settings window.
+	OpenSettingsWindow,
+	/// Close and destroy the settings window.
+	CloseSettingsWindow,
+	/// Persist updated user configuration to disk.
+	PersistConfig {
+		/// Snapshot of the validated configuration.
+		config: Config,
+	},
+}

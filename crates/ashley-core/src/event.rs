@@ -3,3 +3,111 @@
 //! Native shells forward query edits, navigation keys, confirmation, cancel,
 //! action-menu toggles, panel visibility changes, and asynchronous platform
 //! results as plain data events.
+
+use ashley_dict::DictEntry;
+
+use crate::config::SettingValue;
+use crate::index::IndexRecord;
+use crate::mode::ModeId;
+
+/// Events delivered from native shells or platform adapters into [`crate::state::LauncherState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputEvent {
+	/// Launcher panel became visible.
+	PanelShown {
+		/// Current Unix timestamp in seconds for deterministic frecency ranking.
+		now_secs: u64,
+	},
+	/// Launcher panel was dismissed or lost focus.
+	PanelHidden,
+	/// User edited the search input text (after IME commit/update).
+	QueryChanged {
+		/// Full current contents of the search input field.
+		text: String,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// User moved selection up (`delta < 0`) or down (`delta > 0`).
+	MoveSelection {
+		/// Signed row delta.
+		delta: i32,
+	},
+	/// User directly highlighted or clicked a row by zero-based index.
+	SelectIndex {
+		/// Zero-based index within the active list (action menu when open, else results).
+		index: u32,
+	},
+	/// User pressed Return / Enter to confirm the selected item or action.
+	Confirm {
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// User pressed Escape.
+	Cancel,
+	/// User pressed Backspace while the query field was already empty.
+	BackspaceOnEmpty,
+	/// User explicitly entered a specific mode.
+	EnterMode {
+		/// Target launcher mode.
+		mode: ModeId,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// User toggled the keyboard-driven context action menu (`Cmd+K` / `Ctrl+K`).
+	ToggleActionMenu,
+	/// User typed into the filter box inside the open action menu.
+	ActionMenuQueryChanged {
+		/// Filter query applied to available actions.
+		text: String,
+	},
+	/// User invoked a specific action directly (via shortcut or mouse click).
+	TriggerAction {
+		/// Stable action identifier from [`crate::view::ActionItem::id`].
+		action_id: String,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// User opened the settings window (for example, via `Cmd+,`).
+	OpenSettings,
+	/// User closed the settings window.
+	CloseSettings,
+	/// User changed a setting field rendered from [`crate::config::SettingsSchema`].
+	UpdateSetting {
+		/// Dot-separated setting key.
+		key: String,
+		/// New typed value.
+		value: SettingValue,
+	},
+	/// Platform adapter refreshed the installed application catalog.
+	AppsUpdated {
+		/// Discovered applications with localized aliases.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// Platform adapter refreshed the live open window list.
+	WindowsUpdated {
+		/// Currently open windows.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// Platform adapter delivered file search results for a prior [`crate::effect::Effect::SearchFiles`].
+	FileSearchResults {
+		/// Monotonic request ID used to drop stale out-of-order responses.
+		request_id: u64,
+		/// Candidate files returned by the platform backend.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// Platform adapter delivered dictionary results for a prior [`crate::effect::Effect::QueryDictionary`].
+	DictionaryResults {
+		/// Monotonic request ID used to drop stale out-of-order responses.
+		request_id: u64,
+		/// Structured entries returned by the dictionary provider.
+		entries: Vec<DictEntry>,
+		/// Optional error message when lookup failed.
+		error: Option<String>,
+	},
+}
