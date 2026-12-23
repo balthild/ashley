@@ -398,7 +398,7 @@ private func highlightedTitle(
 ) -> AttributedString {
 	var attributed = AttributedString(title)
 	attributed.font = .system(size: fontSize, weight: .regular)
-	attributed.foregroundColor = .primary
+	attributed.foregroundColor = PanelPalette.primaryText
 
 	let utf8 = title.utf8
 	for span in spans {

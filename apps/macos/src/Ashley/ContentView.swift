@@ -8,6 +8,7 @@ import SwiftUI
 /// otherwise washes out over the panel's translucent white backdrop.
 enum PanelPalette {
 	static let placeholderNSColor = NSColor.black.withAlphaComponent(0.38)
+	static let primaryText = Color.black.opacity(0.88)
 	static let secondaryText = Color.black.opacity(0.58)
 	static let tertiaryText = Color.black.opacity(0.42)
 	static let icon = Color.black.opacity(0.52)
