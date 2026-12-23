@@ -23,6 +23,8 @@ struct ActionMenuOverlay: View {
 	let onCancel: () -> Void
 	let onHeightChange: (CGFloat, ActionMenuLayoutKey) -> Void
 
+	@State private var hoveredItemID: String?
+
 	private struct MeasuredHeight: Equatable, Sendable {
 		let height: CGFloat
 		let key: ActionMenuLayoutKey
@@ -46,6 +48,8 @@ struct ActionMenuOverlay: View {
 					VStack(spacing: 2) {
 						ForEach(Array(menu.items.enumerated()), id: \.element.id) { index, item in
 							let isSelected = menu.selectedIndex == UInt32(index)
+							let itemID = item.id
+							let isHovered = hoveredItemID == itemID
 							HStack(spacing: 8) {
 								Text(item.title)
 									.font(.system(size: 13, weight: isSelected ? .medium : .regular))
@@ -64,12 +68,23 @@ struct ActionMenuOverlay: View {
 							.padding(.vertical, 6)
 							.background(
 								RoundedRectangle(cornerRadius: 6, style: .continuous)
-									.fill(isSelected ? PanelPalette.selectionFill : Color.clear)
+									.fill(
+										isSelected
+											? PanelPalette.selectionFill
+											: (isHovered ? PanelPalette.hoverFill : Color.clear)
+									)
 							)
 							.contentShape(Rectangle())
+							.onHover { hovering in
+								if hovering {
+									hoveredItemID = itemID
+								} else if hoveredItemID == itemID {
+									hoveredItemID = nil
+								}
+							}
 							.onTapGesture {
 								onSelect(UInt32(index))
-								onTriggerAction(item.id)
+								onTriggerAction(itemID)
 							}
 						}
 					}

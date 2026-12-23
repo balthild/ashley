@@ -135,6 +135,7 @@ struct ResultListView: View {
 	@State private var pendingScrollRowID: String?
 	@State private var lastClickedRowID: String?
 	@State private var lastClickUptime: TimeInterval = 0
+	@State private var hoveredRowID: String?
 
 	private var baseFontSize: CGFloat {
 		CGFloat(config.fontSize)
@@ -173,12 +174,20 @@ struct ResultListView: View {
 					ResultRowCell(
 						row: row,
 						isSelected: isSelected,
+						isHovered: hoveredRowID == rowID,
 						fontSize: baseFontSize,
 						verticalPadding: verticalPadding,
 						iconSize: iconSize
 					)
 					.id(rowID)
 					.contentShape(Rectangle())
+					.onHover { hovering in
+						if hovering {
+							hoveredRowID = rowID
+						} else if hoveredRowID == rowID {
+							hoveredRowID = nil
+						}
+					}
 					.onTapGesture {
 						// Handle double-click inside a single tap gesture instead of pairing
 						// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
@@ -215,6 +224,9 @@ struct ResultListView: View {
 			if measuredFramesKey != newKey {
 				measuredFramesKey = newKey
 				rowRanges.removeAll(keepingCapacity: true)
+			}
+			if let hoveredRowID, !rows.contains(where: { $0.id == hoveredRowID }) {
+				self.hoveredRowID = nil
 			}
 		}
 		.onChange(of: selectedIndex) { _, newValue in
@@ -314,6 +326,7 @@ struct ResultListView: View {
 private struct ResultRowCell: View {
 	let row: ResultRow
 	let isSelected: Bool
+	let isHovered: Bool
 	let fontSize: CGFloat
 	let verticalPadding: CGFloat
 	let iconSize: CGFloat
@@ -368,7 +381,11 @@ private struct ResultRowCell: View {
 		.padding(.vertical, verticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(isSelected ? PanelPalette.selectionFill : Color.clear)
+				.fill(
+					isSelected
+						? PanelPalette.selectionFill
+						: (isHovered ? PanelPalette.hoverFill : Color.clear)
+				)
 		)
 	}
 }

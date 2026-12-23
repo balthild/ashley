@@ -14,7 +14,8 @@ enum PanelPalette {
 	static let chipFill = Color.black.opacity(0.08)
 	static let badgeFill = Color.black.opacity(0.05)
 	static let badgeFillSelected = Color.black.opacity(0.09)
-	static let selectionFill = Color.black.opacity(0.10)
+	static let hoverFill = Color.black.opacity(0.06)
+	static let selectionFill = Color.black.opacity(0.11)
 	static let divider = Color.black.opacity(0.10)
 	static let overlayBorder = Color.black.opacity(0.14)
 }
