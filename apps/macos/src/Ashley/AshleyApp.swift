@@ -2,7 +2,7 @@ import AppKit
 import AshleyBridge
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
 	private let controller = LauncherController()
 	private var panel: LauncherPanel?
 	private var hotKeyManager: HotKeyManager?
@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.accessory)
+		installMainMenu()
 
 		let panel = LauncherPanel(controller: controller)
 		panel.delegate = self
@@ -64,6 +65,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 		destroySettingsWindow()
 	}
 
+	func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+	{
+		if let existing = settingsWindowController {
+			existing.showAndActivate()
+		}
+		return true
+	}
+
 	func windowDidResignKey(_ notification: Notification) {
 		if let resigned = notification.object as? LauncherPanel, resigned === panel {
 			if controller.viewState.visible && !controller.viewState.settingsOpen {
@@ -72,8 +81,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 		}
 	}
 
+	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+		switch menuItem.action {
+		case #selector(handleQuitMenuItem), #selector(handleHideMenuItem):
+			// Keep Cmd+Q / Cmd+H active for the Settings window while preventing accidental
+			// dismissal or termination when only the floating launcher panel is focused.
+			return settingsWindowController != nil && NSApp.keyWindow !== panel
+		default:
+			return true
+		}
+	}
+
 	private func openSettingsWindow() {
 		if let existing = settingsWindowController {
+			updateActivationPolicy()
 			existing.showAndActivate()
 			return
 		}
@@ -83,15 +104,154 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 			if self.controller.viewState.settingsOpen {
 				self.controller.dispatch(.closeSettings)
 			}
+			// Defer returning to `.accessory` until after AppKit finishes ordering out
+			// the closing window in `windowWillClose`.
+			DispatchQueue.main.async { [weak self] in
+				self?.updateActivationPolicy()
+			}
 		}
 		self.settingsWindowController = windowController
+		let switchedPolicy = NSApp.activationPolicy() != .regular
+		updateActivationPolicy()
 		windowController.showAndActivate()
+		if switchedPolicy {
+			// WindowServer applies `.accessory` -> `.regular` asynchronously, so re-activating
+			// on the next runloop turn brings the Settings window to the front reliably.
+			DispatchQueue.main.async { [weak self] in
+				self?.settingsWindowController?.showAndActivate()
+			}
+		}
 	}
 
 	private func destroySettingsWindow() {
 		guard let existing = settingsWindowController else { return }
 		settingsWindowController = nil
 		existing.close()
+		DispatchQueue.main.async { [weak self] in
+			self?.updateActivationPolicy()
+		}
+	}
+
+	private func updateActivationPolicy() {
+		let target: NSApplication.ActivationPolicy =
+			settingsWindowController == nil ? .accessory : .regular
+		if NSApp.activationPolicy() != target {
+			NSApp.setActivationPolicy(target)
+		}
+	}
+
+	private func installMainMenu() {
+		let mainMenu = NSMenu()
+
+		let appMenuItem = NSMenuItem()
+		let appMenu = NSMenu()
+		let hideItem = NSMenuItem(
+			title: "Hide Ashley",
+			action: #selector(handleHideMenuItem),
+			keyEquivalent: "h"
+		)
+		hideItem.target = self
+		appMenu.addItem(hideItem)
+		let hideOthersItem = NSMenuItem(
+			title: "Hide Others",
+			action: #selector(NSApplication.hideOtherApplications(_:)),
+			keyEquivalent: "h"
+		)
+		hideOthersItem.keyEquivalentModifierMask = [.command, .option]
+		appMenu.addItem(hideOthersItem)
+		appMenu.addItem(
+			NSMenuItem(
+				title: "Show All",
+				action: #selector(NSApplication.unhideAllApplications(_:)),
+				keyEquivalent: ""
+			)
+		)
+		appMenu.addItem(.separator())
+		let quitItem = NSMenuItem(
+			title: "Quit Ashley",
+			action: #selector(handleQuitMenuItem),
+			keyEquivalent: "q"
+		)
+		quitItem.target = self
+		appMenu.addItem(quitItem)
+		appMenuItem.submenu = appMenu
+		mainMenu.addItem(appMenuItem)
+
+		let fileMenuItem = NSMenuItem()
+		let fileMenu = NSMenu(title: "File")
+		fileMenu.addItem(
+			NSMenuItem(
+				title: "Close Window",
+				action: #selector(NSWindow.performClose(_:)),
+				keyEquivalent: "w"
+			)
+		)
+		fileMenuItem.submenu = fileMenu
+		mainMenu.addItem(fileMenuItem)
+
+		let editMenuItem = NSMenuItem()
+		let editMenu = NSMenu(title: "Edit")
+		editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
+		let redoItem = NSMenuItem(title: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+		redoItem.keyEquivalentModifierMask = [.command, .shift]
+		editMenu.addItem(redoItem)
+		editMenu.addItem(.separator())
+		editMenu.addItem(
+			NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+		)
+		editMenu.addItem(
+			NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+		)
+		editMenu.addItem(
+			NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+		)
+		editMenu.addItem(
+			NSMenuItem(
+				title: "Select All",
+				action: #selector(NSText.selectAll(_:)),
+				keyEquivalent: "a"
+			)
+		)
+		editMenuItem.submenu = editMenu
+		mainMenu.addItem(editMenuItem)
+
+		let windowMenuItem = NSMenuItem()
+		let windowMenu = NSMenu(title: "Window")
+		windowMenu.addItem(
+			NSMenuItem(
+				title: "Minimize",
+				action: #selector(NSWindow.performMiniaturize(_:)),
+				keyEquivalent: "m"
+			)
+		)
+		windowMenu.addItem(
+			NSMenuItem(
+				title: "Zoom",
+				action: #selector(NSWindow.performZoom(_:)),
+				keyEquivalent: ""
+			)
+		)
+		windowMenu.addItem(.separator())
+		windowMenu.addItem(
+			NSMenuItem(
+				title: "Bring All to Front",
+				action: #selector(NSApplication.arrangeInFront(_:)),
+				keyEquivalent: ""
+			)
+		)
+		windowMenuItem.submenu = windowMenu
+		mainMenu.addItem(windowMenuItem)
+
+		NSApp.mainMenu = mainMenu
+		NSApp.windowsMenu = windowMenu
+	}
+
+	@objc private func handleHideMenuItem() {
+		NSApp.hide(nil)
+	}
+
+	@objc private func handleQuitMenuItem() {
+		NSApp.terminate(nil)
 	}
 }
 

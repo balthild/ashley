@@ -35,8 +35,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	func showAndActivate() {
-		window?.makeKeyAndOrderFront(nil)
-		NSApp.activate()
+		if let window {
+			if window.isMiniaturized {
+				window.deminiaturize(nil)
+			}
+			window.makeKeyAndOrderFront(nil)
+		}
+		NSApp.activate(ignoringOtherApps: true)
 	}
 
 	func windowWillClose(_ notification: Notification) {

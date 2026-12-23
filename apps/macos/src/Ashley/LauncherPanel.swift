@@ -39,6 +39,7 @@ final class LauncherPanel: NSPanel {
 		}
 		hasShadow = true
 		isMovableByWindowBackground = true
+		canHide = false
 		hidesOnDeactivate = false
 		isReleasedWhenClosed = false
 

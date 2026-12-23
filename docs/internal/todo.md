@@ -208,9 +208,10 @@ What exists:
   PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()` + `Ctrl+N`/`Ctrl+P`,
   `ResultListView` with UTF-8 highlight spans, `DetailPaneView` with selectable dictionary text and
   file previews, `ActionMenuOverlay` for `Cmd+K`, on-demand `SettingsWindowController` with
-  interactive shortcut recorder rendered from `SettingsSchema`, `ContentView`, `AshleyApp`), plus
-  `Info.plist` and scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and
-  `create-signing-cert.sh`.
+  interactive shortcut recorder rendered from `SettingsSchema` (toggling `NSApp` activation policy
+  to `.regular` while open for a Dock icon and standard menu bar, and back to `.accessory` on
+  close), `ContentView`, `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`, `bundle.sh`,
+  `sign-app.sh`, and `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
   window buttons, and `hostingView.safeAreaRegions = []`. On macOS 26+ it embeds the SwiftUI host in
   `NSGlassEffectView.contentView`; on macOS 15 it keeps `isOpaque = true` + `.behindWindow`

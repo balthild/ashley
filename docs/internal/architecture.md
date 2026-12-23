@@ -118,7 +118,10 @@ source) and a `DictionaryProvider` trait.
     local key monitors inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`,
     `Return`, `Escape`, or `Backspace` on empty input. The settings window is instantiated only on
     `Effect::OpenSettingsWindow`, rendered declaratively from `SettingsSchema`, and deallocated in
-    `windowWillClose` so it uses zero idle memory.
+    `windowWillClose` so it uses zero idle memory. While the settings window is open, the app
+    temporarily switches its activation policy from `.accessory` to `.regular` so Settings has a
+    Dock icon, app switcher entry, and standard menu bar (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit
+    shortcuts), returning to `.accessory` once the window closes.
 - **Windows (planned)**: A frameless `WS_EX_TOOLWINDOW` window using DWM Acrylic / Mica and rounded
   corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), positioned on the monitor containing the cursor.
   Window enumeration uses `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`
