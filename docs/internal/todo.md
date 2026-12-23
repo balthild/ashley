@@ -90,11 +90,7 @@ Dependencies point one way. `match` and `dict` are leaves.
 ## 5. Choices not yet wired in
 
 - **Offline cross-platform dictionary**: SQLite (ECDICT) or MDX provider behind `DictionaryProvider`
-  alongside macOS `DCSCopyTextDefinition`.
-- **Persistence**: TOML or JSON config file in the platform config directory, plus local frecency
-  store.
-- **macOS Liquid Glass**: check OS version at runtime and adopt `NSGlassEffectView` when available,
-  keeping `NSVisualEffectView` as the baseline on macOS 15.
+  alongside macOS `DCSCopyTextDefinition` (deferred with Windows P4).
 
 ## 6. Roadmap
 
@@ -196,23 +192,30 @@ What exists:
   action menus).
 - `ashley-platform` implements macOS bilingual `.app` discovery (`Info.plist`, `InfoPlist.loctable`,
   and `.lproj/InfoPlist.strings`), Accessibility window enumeration and switching
-  (`CGWindowListCopyWindowInfo` + `AXUIElement`), `MacSystemDictionary` (`DCSCopyTextDefinition`),
-  cross-platform `ignore`-backed scoped file search, and macOS side-effect execution.
-- `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version`, `LauncherSession`,
-  and `platform_*` adapters over UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary
-  (`bindgen-cli`).
+  (`CGWindowListCopyWindowInfo` + `AXUIElement`), `MacSystemDictionary` (`DCSCopyTextDefinition`
+  with Oxford English-Chinese & Chinese-English structured parsing), cross-platform `ignore`-backed
+  scoped file search, atomic local persistence (`config.toml` and `frecency.json` under
+  `~/Library/Application Support/Ashley/`), and macOS side-effect execution.
+- `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version`, `LauncherSession`
+  (including `open_persisted` and `save_frecency`), and `platform_*` adapters over UniFFI `0.32.2`,
+  and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).
 - `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (linking
   `CoreFoundation`, `CoreServices`, `CoreGraphics`, and `ApplicationServices`), `AshleyBridge`, and
-  `Ashley` (`LauncherController`, `LauncherPanel` with cursor-screen top-anchored placement and
-  discrete compact/expanded/split tiers, `HotKeyManager` via Carbon, `IconCache` with memory + disk
-  PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()`, `ResultListView` with
-  UTF-8 highlight spans, `DetailPaneView` with selectable dictionary text and file previews,
-  `ActionMenuOverlay` for `Cmd+K`, on-demand `SettingsWindowController` rendered from
-  `SettingsSchema`, `ContentView`, `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`,
-  `bundle.sh`, `sign-app.sh`, and `create-signing-cert.sh`.
+  `Ashley` (`LauncherController` with 70ms async query debounce and disk persistence,
+  `LauncherPanel` with cursor-screen top-anchored placement, discrete compact/expanded/split tiers,
+  and runtime macOS 26 `NSGlassEffectView` adoption over macOS 15 `NSVisualEffectView`,
+  `HotKeyManager` via Carbon, `StatusBarController` menu bar item, `IconCache` with memory + disk
+  PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()` + `Ctrl+N`/`Ctrl+P`,
+  `ResultListView` with UTF-8 highlight spans, `DetailPaneView` with selectable dictionary text and
+  file previews, `ActionMenuOverlay` for `Cmd+K`, on-demand `SettingsWindowController` with
+  interactive shortcut recorder rendered from `SettingsSchema`, `ContentView`, `AshleyApp`), plus
+  `Info.plist` and scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and
+  `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
-  window buttons, `isOpaque = true`, `hostingView.safeAreaRegions = []`, and an `NSVisualEffectView`
-  (`hudWindow` behind window) so the native rim highlight and rounded-corner clipping stay intact.
+  window buttons, and `hostingView.safeAreaRegions = []`. On macOS 26+ it embeds the SwiftUI host in
+  `NSGlassEffectView.contentView`; on macOS 15 it keeps `isOpaque = true` + `.behindWindow`
+  `NSVisualEffectView` (`hudWindow`) so the native rim highlight and rounded-corner clipping stay
+  intact.
 - `Makefile` drives builds, signing (`macos-signing-cert`, `macos-app`, `macos-sign`,
   `macos-build`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
   (`macos-reset-permissions`).
@@ -222,11 +225,11 @@ What exists:
 
 What is verified:
 
-- `cargo check --workspace`, `cargo test --workspace` (31 unit tests across `ashley-dict`,
+- `cargo check --workspace`, `cargo test --workspace` (33 unit tests across `ashley-dict`,
   `ashley-match`, `ashley-core`, `ashley-platform`, and `ashley-ffi`, including live macOS checks
   for `Calculator.app`/`Finder.app` bilingual aliases, `DCSCopyTextDefinition`, window enumeration,
-  and file search), `cargo clippy --all-targets`, `cargo fmt --all --check`, and `dprint check` pass
-  with zero warnings.
+  file search, and TOML/JSON storage round-trips), `cargo clippy --all-targets`, `cargo fmt --all
+  --check`, and `dprint check` pass with zero warnings.
 - `make macos-build` builds `apps/macos/build/lib/libashley_ffi.a`, regenerates UniFFI Swift
   bindings, and assembles `apps/macos/build/Ashley.app`.
 - `codesign --verify --verbose=2 apps/macos/build/Ashley.app` reports a valid ad-hoc signature.
@@ -247,8 +250,8 @@ fullscreen Space overlay, Chinese IME composition, Accessibility window switchin
 
 ### Next step
 
-Manual macOS interactive verification (`make macos-run`), followed by config/frecency disk
-persistence and P4 (Windows backend, cross-platform offline dictionary provider, and WinUI 3 shell).
+Interactive macOS verification (`make macos-run`) and UX polish driven by real usage (Windows P4
+remains deferred in the roadmap).
 
 ## 12. Resuming in a fresh session
 
