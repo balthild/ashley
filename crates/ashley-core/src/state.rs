@@ -46,6 +46,7 @@ pub struct LauncherState {
 	query: String,
 	entries: Vec<ActiveEntry>,
 	selected_index: Option<usize>,
+	selection_pinned_by_user: bool,
 	file_candidates: Vec<IndexRecord>,
 	dict_entries: Vec<DictEntry>,
 	dict_error: Option<String>,
@@ -82,6 +83,7 @@ impl LauncherState {
 			query: String::new(),
 			entries: Vec::new(),
 			selected_index: None,
+			selection_pinned_by_user: false,
 			file_candidates: Vec::new(),
 			dict_entries: Vec::new(),
 			dict_error: None,
@@ -155,14 +157,17 @@ impl LauncherState {
 			InputEvent::PanelShown { now_secs } => {
 				self.visible = true;
 				self.close_action_menu();
+				self.selection_pinned_by_user = false;
 				self.recompute_entries(now_secs);
 			}
 			InputEvent::PanelHidden => {
 				self.visible = false;
 				self.close_action_menu();
+				self.selection_pinned_by_user = false;
 			}
 			InputEvent::QueryChanged { text, now_secs } => {
 				self.close_action_menu();
+				self.selection_pinned_by_user = false;
 				self.handle_query_changed(text, now_secs, &mut effects);
 			}
 			InputEvent::MoveSelection { delta } => {
@@ -174,6 +179,7 @@ impl LauncherState {
 				} else if !self.entries.is_empty() {
 					let current = self.selected_index.unwrap_or(0);
 					self.selected_index = Some(move_index(current, delta, self.entries.len()));
+					self.selection_pinned_by_user = true;
 				}
 			}
 			InputEvent::SelectIndex { index } => {
@@ -185,6 +191,7 @@ impl LauncherState {
 					}
 				} else if idx < self.entries.len() {
 					self.selected_index = Some(idx);
+					self.selection_pinned_by_user = true;
 				}
 			}
 			InputEvent::Confirm { now_secs } => {
@@ -206,14 +213,17 @@ impl LauncherState {
 					self.close_action_menu();
 				} else if !self.query.is_empty() {
 					self.query.clear();
+					self.selection_pinned_by_user = false;
 					self.clear_mode_async_state();
 					self.recompute_entries(0);
 				} else if self.mode != ModeId::Default {
 					self.mode = ModeId::Default;
+					self.selection_pinned_by_user = false;
 					self.clear_mode_async_state();
 					self.recompute_entries(0);
 				} else {
 					self.visible = false;
+					self.selection_pinned_by_user = false;
 					effects.push(Effect::HidePanel);
 				}
 			}
@@ -221,6 +231,7 @@ impl LauncherState {
 				if self.query.is_empty() && self.mode != ModeId::Default {
 					self.close_action_menu();
 					self.mode = ModeId::Default;
+					self.selection_pinned_by_user = false;
 					self.clear_mode_async_state();
 					self.recompute_entries(0);
 				}
@@ -229,6 +240,7 @@ impl LauncherState {
 				self.close_action_menu();
 				self.mode = mode;
 				self.query.clear();
+				self.selection_pinned_by_user = false;
 				self.clear_mode_async_state();
 				self.recompute_entries(now_secs);
 			}
@@ -411,12 +423,15 @@ impl LauncherState {
 
 		if self.entries.is_empty() {
 			self.selected_index = None;
-		} else if let Some(prev) = previous_id
+			self.selection_pinned_by_user = false;
+		} else if self.selection_pinned_by_user
+			&& let Some(prev) = previous_id
 			&& let Some(pos) = self.entries.iter().position(|e| entry_id(e) == prev)
 		{
 			self.selected_index = Some(pos);
 		} else {
 			self.selected_index = Some(0);
+			self.selection_pinned_by_user = false;
 		}
 	}
 
@@ -574,6 +589,7 @@ impl LauncherState {
 		// Reset transient query and prefix mode so the next summon starts fresh.
 		self.query.clear();
 		self.mode = ModeId::Default;
+		self.selection_pinned_by_user = false;
 		self.clear_mode_async_state();
 		self.entries.clear();
 		self.selected_index = None;
@@ -1035,5 +1051,57 @@ mod tests {
 		});
 		assert!(view.status_message.is_some());
 		assert!(effects.is_empty());
+	}
+
+	#[test]
+	fn background_refresh_keeps_top_selection_until_user_moves_it() {
+		let mut frecency = FrecencyStore::default();
+		frecency.record_use("cmd:open-settings", 100);
+		let mut state = LauncherState::with_frecency(Config::default(), frecency);
+
+		// Before windows finish loading, only the previously used command appears.
+		let (view, _) = state.step(InputEvent::PanelShown { now_secs: 101 });
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].id, "cmd:open-settings");
+		assert_eq!(view.selected_index, Some(0));
+
+		// When open windows arrive asynchronously, selection must stay on the top result
+		// rather than chasing the command down to the bottom of the list.
+		let (view, _) = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:1", "Alpha", 1, 100),
+				window_record("win:2", "Beta", 2, 101),
+				window_record("win:3", "Gamma", 3, 102),
+			],
+			now_secs: 102,
+		});
+		assert_eq!(view.results.len(), 4);
+		assert_eq!(view.results[0].id, "win:1");
+		assert_eq!(view.results[3].id, "cmd:open-settings");
+		assert_eq!(view.selected_index, Some(0));
+
+		// Once the user moves selection to Beta, a subsequent background refresh preserves it.
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		assert_eq!(view.selected_index, Some(1));
+		assert_eq!(view.results[1].id, "win:2");
+
+		let (view, _) = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:0", "Aardvark", 0, 99),
+				window_record("win:1", "Alpha", 1, 100),
+				window_record("win:2", "Beta", 2, 101),
+				window_record("win:3", "Gamma", 3, 102),
+			],
+			now_secs: 103,
+		});
+		assert_eq!(view.selected_index, Some(2));
+		assert_eq!(view.results[2].id, "win:2");
+
+		// Typing a query resets selection back to the top match.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "a".into(),
+			now_secs: 104,
+		});
+		assert_eq!(view.selected_index, Some(0));
 	}
 }

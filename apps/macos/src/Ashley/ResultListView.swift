@@ -139,8 +139,12 @@ struct ResultListView: View {
 			.onChange(of: selectedIndex) { _, newValue in
 				guard let idx = newValue.map(Int.init), rows.indices.contains(idx) else { return }
 				withAnimation(.easeOut(duration: 0.08)) {
-					proxy.scrollTo(rows[idx].id, anchor: .center)
+					proxy.scrollTo(rows[idx].id)
 				}
+			}
+			.onChange(of: rows.first?.id) { _, firstID in
+				guard selectedIndex == 0, let firstID else { return }
+				proxy.scrollTo(firstID, anchor: .top)
 			}
 		}
 	}
