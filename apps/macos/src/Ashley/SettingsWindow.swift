@@ -377,18 +377,17 @@ private struct TextSettingRow: View {
 
 			Spacer()
 
-			// Grouped `Form` forces trailing alignment on labeled `TextField` controls even when
-			// `.multilineTextAlignment(.leading)` is set; `.labelsHidden()` opts out of grouped
-			// form alignment so typed text stays left-aligned.
-			TextField(label, text: $draft)
-				.labelsHidden()
-				.textFieldStyle(.roundedBorder)
-				.multilineTextAlignment(.leading)
-				.font(monospaced ? .system(size: 12, design: .monospaced) : .system(size: 13))
-				.frame(width: 140)
-				.onSubmit {
+			PaddedTextField(
+				text: $draft,
+				font: monospaced
+					? .monospacedSystemFont(ofSize: 12, weight: .regular)
+					: .systemFont(ofSize: 13),
+				accessibilityLabel: label,
+				onSubmit: {
 					onCommit(draft)
 				}
+			)
+			.frame(width: 140)
 
 			if draft != value {
 				Button("Apply") {
@@ -444,16 +443,14 @@ private struct StringListSettingRow: View {
 			}
 
 			HStack(spacing: 6) {
-				// Grouped `Form` treats the `TextField` title as an external label and right-aligns
-				// the field text; `.labelsHidden()` with an explicit `prompt` keeps the placeholder
-				// inside the field and restores left alignment.
-				TextField("Add entry…", text: $newEntry, prompt: Text("Add entry…"))
-					.labelsHidden()
-					.textFieldStyle(.roundedBorder)
-					.multilineTextAlignment(.leading)
-					.onSubmit {
+				PaddedTextField(
+					text: $newEntry,
+					placeholder: "Add entry…",
+					accessibilityLabel: "Add entry",
+					onSubmit: {
 						appendNewEntry()
 					}
+				)
 				Button("Add") {
 					appendNewEntry()
 				}
@@ -471,5 +468,137 @@ private struct StringListSettingRow: View {
 			onUpdate(next)
 		}
 		newEntry = ""
+	}
+}
+
+/// `NSTextFieldCell` subclass that adds extra inner padding inside the native square bezel.
+///
+/// `NSTextFieldCell.edit` and `select` delegate to `drawingRect(forBounds:)`, so overriding
+/// `cellSize(forBounds:)` and `drawingRect(forBounds:)` keeps display and editing geometry aligned.
+private final class PaddedTextFieldCell: NSTextFieldCell {
+	var textInsets = NSEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
+
+	override func cellSize(forBounds rect: NSRect) -> NSSize {
+		var size = super.cellSize(forBounds: rect)
+		size.height += textInsets.top + textInsets.bottom
+		size.width += textInsets.left + textInsets.right
+		return size
+	}
+
+	override func drawingRect(forBounds rect: NSRect) -> NSRect {
+		let inset = NSRect(
+			x: rect.origin.x + textInsets.left,
+			y: rect.origin.y + textInsets.top,
+			width: max(0, rect.size.width - textInsets.left - textInsets.right),
+			height: max(0, rect.size.height - textInsets.top - textInsets.bottom)
+		)
+		return super.drawingRect(forBounds: inset)
+	}
+}
+
+/// Native AppKit text field with customizable inner padding and IME-safe Return handling.
+private struct PaddedTextField: NSViewRepresentable {
+	@Binding var text: String
+	var placeholder: String = ""
+	var font: NSFont = .systemFont(ofSize: 13)
+	var accessibilityLabel: String = ""
+	var insets: NSEdgeInsets = NSEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
+	var onSubmit: () -> Void = {}
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(self)
+	}
+
+	func makeNSView(context: Context) -> NSTextField {
+		let field = NSTextField(frame: .zero)
+		let cell = PaddedTextFieldCell(textCell: text)
+		cell.textInsets = insets
+		cell.isEditable = true
+		cell.isSelectable = true
+		cell.isBezeled = true
+		cell.bezelStyle = .squareBezel
+		cell.drawsBackground = true
+		cell.backgroundColor = .textBackgroundColor
+		cell.textColor = .controlTextColor
+		cell.usesSingleLineMode = true
+		cell.isScrollable = true
+		cell.wraps = false
+		cell.lineBreakMode = .byClipping
+		cell.focusRingType = .default
+		cell.font = font
+		cell.placeholderString = placeholder
+		cell.alignment = .left
+		field.cell = cell
+		field.bezelStyle = .squareBezel
+		field.font = font
+		field.alignment = .left
+		field.placeholderString = placeholder
+		field.delegate = context.coordinator
+		field.setAccessibilityLabel(accessibilityLabel.isEmpty ? placeholder : accessibilityLabel)
+		field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+		field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		field.setContentHuggingPriority(.required, for: .vertical)
+		field.setContentCompressionResistancePriority(.required, for: .vertical)
+		return field
+	}
+
+	func updateNSView(_ nsView: NSTextField, context: Context) {
+		context.coordinator.parent = self
+		if let cell = nsView.cell as? PaddedTextFieldCell {
+			cell.textInsets = insets
+		}
+		if nsView.font != font {
+			nsView.font = font
+		}
+		if nsView.placeholderString != placeholder {
+			nsView.placeholderString = placeholder
+		}
+		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+		if !isComposing && nsView.stringValue != text {
+			nsView.stringValue = text
+		}
+	}
+
+	func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSTextField, context: Context) -> CGSize?
+	{
+		let height = max(22, nsView.intrinsicContentSize.height)
+		let width = proposal.replacingUnspecifiedDimensions(
+			by: CGSize(width: 140, height: height)
+		).width
+		return CGSize(width: width, height: height)
+	}
+
+	@MainActor
+	final class Coordinator: NSObject, NSTextFieldDelegate {
+		var parent: PaddedTextField
+
+		init(_ parent: PaddedTextField) {
+			self.parent = parent
+		}
+
+		func controlTextDidChange(_ notification: Notification) {
+			guard let field = notification.object as? NSTextField else { return }
+			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				return
+			}
+			parent.text = field.stringValue
+		}
+
+		func control(
+			_ control: NSControl,
+			textView: NSTextView,
+			doCommandBy commandSelector: Selector
+		) -> Bool {
+			if textView.hasMarkedText() {
+				return false
+			}
+			if commandSelector == #selector(NSResponder.insertNewline(_:))
+				|| commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
+			{
+				parent.onSubmit()
+				return true
+			}
+			return false
+		}
 	}
 }
