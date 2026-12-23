@@ -2,27 +2,60 @@ import AppKit
 import AshleyBridge
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+	private let controller = LauncherController()
 	private var panel: LauncherPanel?
 	private var hotKeyManager: HotKeyManager?
-	private let session = LauncherSession()
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.accessory)
 
-		let panel = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: 680, height: 60))
-		panel.showOnCursorScreen()
+		let panel = LauncherPanel(controller: controller)
+		panel.delegate = self
 		self.panel = panel
 
-		let manager = HotKeyManager { [weak self] in
-			self?.panel?.toggleVisibility()
+		controller.onPanelVisibilityChange = { [weak self] visible in
+			guard let self, let panel = self.panel else { return }
+			if visible {
+				panel.applyWindowTier(
+					self.controller.viewState.windowTier,
+					hasDetailPane: self.controller.viewState.detailPane != nil
+				)
+				panel.showOnCursorScreen()
+			} else {
+				panel.orderOut(nil)
+			}
 		}
-		_ = manager.register(spec: session.config().hotkey)
+
+		controller.onWindowTierChange = { [weak self] tier, hasDetailPane in
+			self?.panel?.applyWindowTier(tier, hasDetailPane: hasDetailPane)
+		}
+
+		controller.onHotkeyChange = { [weak self] newHotkey in
+			_ = self?.hotKeyManager?.register(spec: newHotkey)
+		}
+
+		let manager = HotKeyManager { [weak self] in
+			self?.controller.togglePanel()
+		}
+		_ = manager.register(spec: controller.config.hotkey)
 		self.hotKeyManager = manager
+
+		controller.bootstrapIndex()
+		controller.showPanel()
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
 		hotKeyManager?.unregister()
+		panel?.teardown()
+	}
+
+	func windowDidResignKey(_ notification: Notification) {
+		if let resigned = notification.object as? LauncherPanel, resigned === panel {
+			if controller.viewState.visible && !controller.viewState.settingsOpen {
+				controller.hidePanel()
+			}
+		}
 	}
 }
 

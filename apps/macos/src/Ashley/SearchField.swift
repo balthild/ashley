@@ -1,0 +1,120 @@
+import AppKit
+import SwiftUI
+
+/// IME-safe AppKit text field wrapped for SwiftUI.
+///
+/// Inspects `NSTextView.hasMarkedText()` before intercepting navigation or
+/// confirmation keys so CJK input method composition (candidate selection,
+/// commit, and cancel) is never hijacked.
+struct SearchField: NSViewRepresentable {
+	let text: String
+	let placeholder: String
+	let fontSize: CGFloat
+	let focusToken: Int
+	let onTextChange: (String) -> Void
+	let onMoveSelection: (Int32) -> Void
+	let onConfirm: () -> Void
+	let onCancel: () -> Void
+	let onBackspaceOnEmpty: () -> Void
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(self)
+	}
+
+	func makeNSView(context: Context) -> NSTextField {
+		let field = NSTextField(string: text)
+		field.delegate = context.coordinator
+		field.isBordered = false
+		field.isBezeled = false
+		field.drawsBackground = false
+		field.focusRingType = .none
+		field.font = .systemFont(ofSize: fontSize, weight: .regular)
+		field.textColor = .labelColor
+		field.placeholderString = placeholder
+		field.lineBreakMode = .byTruncatingTail
+		field.usesSingleLineMode = true
+		field.cell?.isScrollable = true
+		field.cell?.wraps = false
+		return field
+	}
+
+	func updateNSView(_ nsView: NSTextField, context: Context) {
+		context.coordinator.parent = self
+		nsView.font = .systemFont(ofSize: fontSize, weight: .regular)
+		nsView.placeholderString = placeholder
+
+		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
+		if !isComposing && nsView.stringValue != text {
+			nsView.stringValue = text
+			if let editor = nsView.currentEditor() as? NSTextView {
+				let end = (text as NSString).length
+				editor.selectedRange = NSRange(location: end, length: 0)
+			}
+		}
+
+		if context.coordinator.lastFocusToken != focusToken {
+			context.coordinator.lastFocusToken = focusToken
+			DispatchQueue.main.async {
+				guard let window = nsView.window else { return }
+				window.makeFirstResponder(nsView)
+				if let editor = nsView.currentEditor() as? NSTextView {
+					let end = (nsView.stringValue as NSString).length
+					editor.selectedRange = NSRange(location: end, length: 0)
+				}
+			}
+		}
+	}
+
+	@MainActor
+	final class Coordinator: NSObject, NSTextFieldDelegate {
+		var parent: SearchField
+		var lastFocusToken: Int = -1
+
+		init(_ parent: SearchField) {
+			self.parent = parent
+		}
+
+		func controlTextDidChange(_ notification: Notification) {
+			guard let field = notification.object as? NSTextField else { return }
+			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+				return
+			}
+			parent.onTextChange(field.stringValue)
+		}
+
+		func control(
+			_ control: NSControl,
+			textView: NSTextView,
+			doCommandBy commandSelector: Selector
+		) -> Bool {
+			// Never intercept keys while a CJK IME composition session is active.
+			if textView.hasMarkedText() {
+				return false
+			}
+
+			switch commandSelector {
+			case #selector(NSResponder.moveUp(_:)):
+				parent.onMoveSelection(-1)
+				return true
+			case #selector(NSResponder.moveDown(_:)):
+				parent.onMoveSelection(1)
+				return true
+			case #selector(NSResponder.insertNewline(_:)),
+				#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+				parent.onConfirm()
+				return true
+			case #selector(NSResponder.cancelOperation(_:)):
+				parent.onCancel()
+				return true
+			case #selector(NSResponder.deleteBackward(_:)):
+				if let field = control as? NSTextField, field.stringValue.isEmpty {
+					parent.onBackspaceOnEmpty()
+					return true
+				}
+				return false
+			default:
+				return false
+			}
+		}
+	}
+}
