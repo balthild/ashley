@@ -534,6 +534,17 @@ impl From<ItemKind> for core::ItemKind {
 	}
 }
 
+impl From<core::ItemKind> for ItemKind {
+	fn from(value: core::ItemKind) -> Self {
+		match value {
+			core::ItemKind::App => Self::App,
+			core::ItemKind::Window => Self::Window,
+			core::ItemKind::File => Self::File,
+			core::ItemKind::Command => Self::Command,
+		}
+	}
+}
+
 /// Kind-specific metadata carried by an [`IndexRecord`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ItemPayload {
@@ -600,6 +611,35 @@ impl From<ItemPayload> for core::ItemPayload {
 	}
 }
 
+impl From<core::ItemPayload> for ItemPayload {
+	fn from(value: core::ItemPayload) -> Self {
+		match value {
+			core::ItemPayload::App { bundle_id, path } => Self::App { bundle_id, path },
+			core::ItemPayload::Window {
+				window_id,
+				app_name,
+				pid,
+			} => Self::Window {
+				window_id,
+				app_name,
+				pid,
+			},
+			core::ItemPayload::File {
+				path,
+				is_dir,
+				size_bytes,
+				modified_unix_secs,
+			} => Self::File {
+				path,
+				is_dir,
+				size_bytes,
+				modified_unix_secs,
+			},
+			core::ItemPayload::Command { command_id } => Self::Command { command_id },
+		}
+	}
+}
+
 /// Searchable record supplied by platform discovery adapters.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct IndexRecord {
@@ -621,6 +661,20 @@ pub struct IndexRecord {
 
 impl From<IndexRecord> for core::IndexRecord {
 	fn from(value: IndexRecord) -> Self {
+		Self {
+			id: value.id,
+			kind: value.kind.into(),
+			title: value.title,
+			subtitle: value.subtitle,
+			aliases: value.aliases,
+			icon_key: value.icon_key,
+			payload: value.payload.into(),
+		}
+	}
+}
+
+impl From<core::IndexRecord> for IndexRecord {
+	fn from(value: core::IndexRecord) -> Self {
 		Self {
 			id: value.id,
 			kind: value.kind.into(),
@@ -901,6 +955,47 @@ impl From<core::Effect> for Effect {
 			core::Effect::OpenSettingsWindow => Self::OpenSettingsWindow,
 			core::Effect::CloseSettingsWindow => Self::CloseSettingsWindow,
 			core::Effect::PersistConfig { config } => Self::PersistConfig {
+				config: config.into(),
+			},
+		}
+	}
+}
+
+impl From<Effect> for core::Effect {
+	fn from(value: Effect) -> Self {
+		match value {
+			Effect::LaunchApp { path, bundle_id } => Self::LaunchApp { path, bundle_id },
+			Effect::FocusWindow { window_id, pid } => Self::FocusWindow { window_id, pid },
+			Effect::OpenFile { path } => Self::OpenFile { path },
+			Effect::RevealFile { path } => Self::RevealFile { path },
+			Effect::CopyText { text } => Self::CopyText { text },
+			Effect::QueryDictionary {
+				request_id,
+				query,
+				limit,
+			} => Self::QueryDictionary {
+				request_id,
+				query,
+				limit,
+			},
+			Effect::SearchFiles {
+				request_id,
+				query,
+				paths,
+				excluded_paths,
+				limit,
+			} => Self::SearchFiles {
+				request_id,
+				query,
+				paths,
+				excluded_paths,
+				limit,
+			},
+			Effect::RefreshIndex => Self::RefreshIndex,
+			Effect::HidePanel => Self::HidePanel,
+			Effect::OpenSettingsWindow => Self::OpenSettingsWindow,
+			Effect::CloseSettingsWindow => Self::CloseSettingsWindow,
+			Effect::PersistConfig { config } => Self::PersistConfig {
 				config: config.into(),
 			},
 		}
@@ -1191,3 +1286,28 @@ pub struct StepOutput {
 	/// Side-effect commands for the native platform layer to execute.
 	pub effects: Vec<Effect>,
 }
+
+/// Errors reported by platform operations exposed over UniFFI.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Error)]
+pub enum PlatformError {
+	/// OS Accessibility permission is required (for example, macOS window switching).
+	AccessibilityRequired,
+	/// Platform backend or OS call failed.
+	Message {
+		/// Human-readable diagnostic message.
+		detail: String,
+	},
+}
+
+impl std::fmt::Display for PlatformError {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::AccessibilityRequired => {
+				f.write_str("Accessibility permission is required to switch windows")
+			}
+			Self::Message { detail } => f.write_str(detail),
+		}
+	}
+}
+
+impl std::error::Error for PlatformError {}

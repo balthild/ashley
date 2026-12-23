@@ -1,17 +1,22 @@
 //! UniFFI bindings surface consumed by native platform shells.
 //!
-//! Exposes the unified `ashley-core` state machine through [`LauncherSession`]
-//! and plain value records/enums so native shells (Swift on macOS, C# on
-//! Windows) render declarative [`abi::ViewState`] snapshots and execute emitted
-//! [`abi::Effect`] commands with full compile-time type safety.
+//! Exposes the unified `ashley-core` state machine through [`LauncherSession`],
+//! plain value records/enums, and `ashley-platform` adapters so native shells
+//! (Swift on macOS, C# on Windows) render declarative [`abi::ViewState`]
+//! snapshots and execute emitted [`abi::Effect`] commands with compile-time
+//! type safety.
 
 pub mod abi;
 
 use std::sync::{Arc, Mutex};
 
 use ashley_core::LauncherState;
+use ashley_core::dict::{DictionaryProvider, LookupRequest};
+use ashley_platform::files::{FileSearchRequest, search_files};
 
-use crate::abi::{Config, InputEvent, StepOutput, ViewState};
+use crate::abi::{
+	Config, DictEntry, Effect, IndexRecord, InputEvent, PlatformError, StepOutput, ViewState,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -58,7 +63,7 @@ impl LauncherSession {
 	}
 
 	/// Feeds one [`InputEvent`] into the state machine and returns the updated
-	/// [`ViewState`] plus any [`abi::Effect`] commands to execute.
+	/// [`ViewState`] plus any [`Effect`] commands to execute.
 	pub fn step(&self, event: InputEvent) -> StepOutput {
 		let mut state = self.state.lock().expect("launcher state mutex poisoned");
 		let (view, effects) = state.step(event.into());
@@ -66,6 +71,132 @@ impl LauncherSession {
 			view: view.into(),
 			effects: effects.into_iter().map(Into::into).collect(),
 		}
+	}
+}
+
+// MARK: Platform adapters
+
+/// Discovers installed applications with localised bilingual aliases on the current OS.
+#[uniffi::export]
+pub fn platform_discover_apps() -> Vec<IndexRecord> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::apps::discover_apps()
+			.into_iter()
+			.map(Into::into)
+			.collect()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		Vec::new()
+	}
+}
+
+/// Enumerates currently open user windows on the current OS.
+#[uniffi::export]
+pub fn platform_enumerate_windows() -> Vec<IndexRecord> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::enumerate_windows()
+			.into_iter()
+			.map(Into::into)
+			.collect()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		Vec::new()
+	}
+}
+
+/// Searches configured filesystem roots for candidate file records.
+#[uniffi::export]
+pub fn platform_search_files(
+	query: String,
+	paths: Vec<String>,
+	excluded_paths: Vec<String>,
+	limit: u32,
+) -> Vec<IndexRecord> {
+	search_files(&FileSearchRequest {
+		query,
+		paths,
+		excluded_paths,
+		limit: limit as usize,
+	})
+	.into_iter()
+	.map(Into::into)
+	.collect()
+}
+
+/// Looks up `query` in the OS offline system dictionary.
+#[uniffi::export]
+pub fn platform_lookup_dictionary(
+	query: String,
+	limit: u32,
+) -> Result<Vec<DictEntry>, PlatformError> {
+	#[cfg(target_os = "macos")]
+	{
+		let provider = ashley_platform::macos::dictionary::MacSystemDictionary;
+		let request = LookupRequest::with_limit(query, limit as usize);
+		provider
+			.lookup(&request)
+			.map(|entries| entries.into_iter().map(Into::into).collect())
+			.map_err(|err| PlatformError::Message {
+				detail: err.to_string(),
+			})
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		let _ = (query, limit);
+		Ok(Vec::new())
+	}
+}
+
+/// Returns whether OS Accessibility permission is currently granted.
+#[uniffi::export]
+pub fn platform_is_accessibility_trusted() -> bool {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::is_accessibility_trusted()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		true
+	}
+}
+
+/// Prompts the user for OS Accessibility permission when not yet granted.
+#[uniffi::export]
+pub fn platform_request_accessibility_permission() -> bool {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::request_accessibility_permission()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		true
+	}
+}
+
+/// Executes OS-level side effects (`LaunchApp`, `FocusWindow`, `OpenFile`,
+/// `RevealFile`, `CopyText`) via `ashley-platform`.
+#[uniffi::export]
+pub fn platform_execute_effect(effect: Effect) -> Result<(), PlatformError> {
+	#[cfg(target_os = "macos")]
+	{
+		let core_effect: ashley_core::Effect = effect.into();
+		ashley_platform::macos::effects::execute_effect(&core_effect).map_err(|err| match err {
+			ashley_platform::macos::effects::EffectError::AccessibilityRequired => {
+				PlatformError::AccessibilityRequired
+			}
+			ashley_platform::macos::effects::EffectError::Failed(detail) => {
+				PlatformError::Message { detail }
+			}
+		})
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		let _ = effect;
+		Ok(())
 	}
 }
 

@@ -26,6 +26,12 @@ let package = Package(
 			linkerSettings: [
 				.unsafeFlags(["-L", rustLibraryDirectory]),
 				.linkedLibrary("ashley_ffi"),
+				// `libashley_ffi.a` is a staticlib and runs no linker, so Apple
+				// frameworks called by `ashley-platform::macos` must be linked here.
+				.linkedFramework("CoreFoundation"),
+				.linkedFramework("CoreServices"),
+				.linkedFramework("CoreGraphics"),
+				.linkedFramework("ApplicationServices"),
 			]
 		),
 		.target(
@@ -36,7 +42,10 @@ let package = Package(
 		.executableTarget(
 			name: "Ashley",
 			dependencies: ["AshleyBridge"],
-			path: "src/Ashley"
+			path: "src/Ashley",
+			linkerSettings: [
+				.linkedFramework("Carbon")
+			]
 		),
 	]
 )
