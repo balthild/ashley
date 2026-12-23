@@ -87,7 +87,15 @@ Core principles:
   `ashley-platform` calls Apple frameworks (`CoreServices`, `ApplicationServices`), ensure
   `Package.swift` links them if autolinking does not pick up `#[link]` attributes.
 
-## 6. Formatting
+## 6. Formatting and Commits
 
-- **Run `make format` before every commit.** `dprint` formats TOML, JSON, Markdown, shell scripts,
-  and Swift (`swift format`). `cargo fmt --all` formats Rust.
+- **Keep commits atomic**: Do not mix multiple unrelated changes in a single commit. Commit size is
+  not an absolute criterion: if a large change is highly cohesive, do not artificially split it.
+- **Run `make format` before committing**: `dprint` formats TOML, JSON, Markdown, shell scripts, and
+  Swift (`swift format`), and `cargo fmt --all` formats Rust. Include formatter diffs in the same
+  commit when they relate closely to the edited area, and put unrelated formatting diffs in a
+  separate commit.
+- **Ask before mixing with uncommitted changes**: When asked to modify something while unrelated
+  prior changes remain uncommitted in the working tree, use `ask_question` to ask the user whether
+  to commit them first instead of deciding on your own. The user often simply forgot to commit, but
+  sometimes intends the changes as a single unit.
