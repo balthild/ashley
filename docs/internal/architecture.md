@@ -42,8 +42,8 @@ preserving 100% native window behavior, zero WebView overhead, and first-class C
   active mode pill, placeholder text, scoped providers, and footer hints.
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
-  split. Shells switch layouts within fixed discrete window height tiers instead of resizing the OS
-  window pixel-by-pixel on every keystroke.
+  split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and
+  split detail at a fixed split frame.
 - **Context action menu**: Secondary actions (open, reveal, copy path, focus window) are returned as
   structured `ActionItem` trees with keybinding metadata. Shells render and filter them as a
   keyboard-navigable overlay without inventing action rules.
@@ -99,7 +99,9 @@ source) and a `DictionaryProvider` trait.
     the `NSHostingView` via `NSGlassEffectView.contentView` (with `isOpaque = false`,
     `backgroundColor = .clear`) instead of `addSubview` so glass z-ordering stays intact. Because
     `.fullSizeContentView` makes AppKit report the hidden title bar as a safe-area inset,
-    `NSHostingView.safeAreaRegions` must be cleared to `[]` on both OS versions.
+    `NSHostingView.safeAreaRegions` must be cleared to `[]` on both OS versions, and
+    `NSHostingView.sizingOptions` is cleared to `[]` so SwiftUI constraints never resist dynamic
+    panel height shrinks.
   - **LaunchServices and TCC**: Always launch the bundled app via LaunchServices (`open -n`, as
     `make macos-run` does). Running `Ashley.app/Contents/MacOS/Ashley` directly bypasses
     LaunchServices and can silently suppress macOS TCC permission prompts.
@@ -111,9 +113,9 @@ source) and a `DictionaryProvider` trait.
   - **Global hotkey and placement**: Global hotkeys use Carbon `RegisterEventHotKey` (fires over
     fullscreen Spaces without Accessibility or Input Monitoring permissions). Summoning anchors the
     panel horizontally centred near the upper third of the `NSScreen` containing
-    `NSEvent.mouseLocation`, and discrete tier resizing (`compact` 680x60, `expanded` list 680x440,
-    `expanded` split detail 780x460) keeps `frame.maxY` and `frame.midX` fixed so the search bar
-    stays put.
+    `NSEvent.mouseLocation`, and resizing (`compact` 680x60, `expanded` list width 680 with
+    content-adaptive height capped at 440, `expanded` split detail 780x460) keeps `frame.maxY` and
+    `frame.midX` fixed so the search bar stays put.
   - **CJK IME safety and settings lifecycle**: Search inputs wrap AppKit `NSTextField` via
     `NSViewRepresentable` rather than SwiftUI `TextField` so `control(_:textView:doCommandBy:)` and
     local key monitors inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`,

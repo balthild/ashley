@@ -2,20 +2,30 @@ import AppKit
 import AshleyBridge
 import SwiftUI
 
-/// Scrollable list of ranked `ResultRow` items with native icons, secondary
-/// metadata, matched bilingual alias indicators, and UTF-8 highlight spans.
-struct ResultListView: View {
-	let rows: [ResultRow]
-	let selectedIndex: UInt32?
-	let config: Config
-	let onSelect: (UInt32) -> Void
-	let onConfirm: () -> Void
+/// Layout key identifying the set of rows and typography metrics currently
+/// rendered by `ResultListView` so cached height measurements stay aligned
+/// with the active result set without resetting on selection moves.
+struct ListLayoutKey: Equatable, Sendable {
+	let rowIDs: [String]
+	let density: UiDensity
+	let fontSize: UInt32
+	let rowPadding: UInt32
 
-	private var baseFontSize: CGFloat {
-		CGFloat(config.fontSize)
+	init(rows: [ResultRow], config: Config) {
+		self.rowIDs = rows.map(\.id)
+		self.density = config.density
+		self.fontSize = config.fontSize
+		self.rowPadding = config.rowPadding
 	}
+}
 
-	private var verticalPadding: CGFloat {
+/// Shared row geometry metrics used by both `ResultListView` rendering and
+/// `LauncherPanel` height estimation.
+enum ResultListMetrics {
+	static let rowSpacing: CGFloat = 2
+	static let listVerticalPadding: CGFloat = 6
+
+	static func verticalPadding(for config: Config) -> CGFloat {
 		let base = CGFloat(config.rowPadding)
 		switch config.density {
 		case .compact: return max(4, base - 2)
@@ -24,7 +34,7 @@ struct ResultListView: View {
 		}
 	}
 
-	private var iconSize: CGFloat {
+	static func iconSize(for config: Config) -> CGFloat {
 		switch config.density {
 		case .compact: return 22
 		case .comfortable: return 28
@@ -32,10 +42,71 @@ struct ResultListView: View {
 		}
 	}
 
+	/// Estimates total `ResultListView` content height using AppKit font metrics
+	/// so `LauncherPanel` can size accurately before SwiftUI finishes layout.
+	static func estimatedHeight(for rows: [ResultRow], config: Config) -> CGFloat {
+		guard !rows.isEmpty else { return 0 }
+		let fontSize = CGFloat(config.fontSize)
+		let titleLineHeight = singleLineHeight(forSize: fontSize)
+		let subtitleLineHeight = singleLineHeight(forSize: max(10, fontSize - 2.5))
+		let icon = iconSize(for: config)
+		let pad = verticalPadding(for: config)
+
+		var total = listVerticalPadding * 2
+		for (index, row) in rows.enumerated() {
+			let hasSubtitle = row.subtitle.map { !$0.isEmpty } ?? false
+			let textHeight =
+				hasSubtitle ? (titleLineHeight + 2 + subtitleLineHeight) : titleLineHeight
+			total += max(icon, textHeight) + (pad * 2)
+			if index > 0 {
+				total += rowSpacing
+			}
+		}
+		return ceil(total)
+	}
+
+	private static func singleLineHeight(forSize size: CGFloat) -> CGFloat {
+		let font = NSFont.systemFont(ofSize: size, weight: .regular)
+		return ceil(font.ascender - font.descender + font.leading)
+	}
+}
+
+/// Scrollable list of ranked `ResultRow` items with native icons, secondary
+/// metadata, matched bilingual alias indicators, and UTF-8 highlight spans.
+struct ResultListView: View {
+	let rows: [ResultRow]
+	let selectedIndex: UInt32?
+	let config: Config
+	let onSelect: (UInt32) -> Void
+	let onConfirm: () -> Void
+	let onContentHeightChange: (CGFloat, ListLayoutKey) -> Void
+
+	private var baseFontSize: CGFloat {
+		CGFloat(config.fontSize)
+	}
+
+	private var verticalPadding: CGFloat {
+		ResultListMetrics.verticalPadding(for: config)
+	}
+
+	private var iconSize: CGFloat {
+		ResultListMetrics.iconSize(for: config)
+	}
+
+	private struct MeasuredHeight: Equatable, Sendable {
+		let height: CGFloat
+		let key: ListLayoutKey
+	}
+
+	private var layoutKey: ListLayoutKey {
+		ListLayoutKey(rows: rows, config: config)
+	}
+
 	var body: some View {
+		let currentLayoutKey = layoutKey
 		ScrollViewReader { proxy in
 			ScrollView(.vertical) {
-				LazyVStack(spacing: 2) {
+				LazyVStack(spacing: ResultListMetrics.rowSpacing) {
 					ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
 						let isSelected = selectedIndex == UInt32(index)
 						ResultRowCell(
@@ -57,8 +128,14 @@ struct ResultListView: View {
 					}
 				}
 				.padding(.horizontal, 8)
-				.padding(.vertical, 6)
+				.padding(.vertical, ResultListMetrics.listVerticalPadding)
+				.onGeometryChange(for: MeasuredHeight.self) { proxy in
+					MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
+				} action: { measured in
+					onContentHeightChange(measured.height, measured.key)
+				}
 			}
+			.scrollBounceBehavior(.basedOnSize)
 			.onChange(of: selectedIndex) { _, newValue in
 				guard let idx = newValue.map(Int.init), rows.indices.contains(idx) else { return }
 				withAnimation(.easeOut(duration: 0.08)) {

@@ -61,10 +61,13 @@ struct ContentView: View {
 					},
 					onCancel: {
 						controller.dispatch(.cancel)
+					},
+					onHeightChange: { height, key in
+						controller.reportActionMenuHeight(height, key: key)
 					}
 				)
 				.padding(.trailing, 10)
-				.padding(.bottom, 38)
+				.padding(.bottom, LauncherPanel.actionMenuBottomPadding)
 			}
 		}
 		.onChange(of: view.visible) { _, isVisible in
@@ -128,7 +131,7 @@ struct ContentView: View {
 			}
 		}
 		.padding(.horizontal, 16)
-		.frame(height: 60)
+		.frame(height: LauncherPanel.searchBarHeight)
 	}
 
 	@ViewBuilder
@@ -176,6 +179,9 @@ struct ContentView: View {
 				},
 				onConfirm: {
 					controller.dispatch(.confirm(nowSecs: LauncherController.nowSecs()))
+				},
+				onContentHeightChange: { height, key in
+					controller.reportListContentHeight(height, key: key)
 				}
 			)
 		}
@@ -216,7 +222,7 @@ struct ContentView: View {
 			}
 		}
 		.padding(.horizontal, 14)
-		.frame(height: 32)
+		.frame(height: LauncherPanel.footerBarHeight)
 	}
 
 	private func leadingIconName(for mode: ModeId) -> String {

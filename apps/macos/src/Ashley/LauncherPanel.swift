@@ -8,12 +8,33 @@ final class LauncherPanel: NSPanel {
 	/// panel's top edge anchors when summoned.
 	private static let topAnchorRatio: CGFloat = 0.22
 
-	static let compactSize = NSSize(width: 680, height: 60)
-	static let expandedListSize = NSSize(width: 680, height: 440)
+	static let searchBarHeight: CGFloat = 60
+	static let footerBarHeight: CGFloat = 32
+	static let actionMenuBottomPadding: CGFloat = 38
+	private static let chromeDividerHeight: CGFloat = 2
+	private static let emptyListHeight: CGFloat = 100
+	private static let actionMenuTopGap: CGFloat = 8
+
+	static let compactSize = NSSize(width: 680, height: searchBarHeight)
+	static let maxExpandedListSize = NSSize(width: 680, height: 440)
 	static let expandedSplitSize = NSSize(width: 780, height: 460)
 
 	private let controller: LauncherController
 	private var keyMonitor: Any?
+
+	private var currentTier: WindowTier = .compact
+	private var currentHasDetailPane = false
+	private var currentResultCount = 0
+	private var currentListLayoutKey: ListLayoutKey?
+	private var currentEstimatedListHeight: CGFloat = 0
+	private var measuredListHeight: CGFloat?
+
+	private var currentActionMenuOpen = false
+	private var currentActionMenuLayoutKey: ActionMenuLayoutKey?
+	private var currentEstimatedActionMenuHeight: CGFloat = 0
+	private var measuredActionMenuHeight: CGFloat?
+
+	private var pendingAsyncResizeTarget: NSSize?
 
 	init(controller: LauncherController) {
 		self.controller = controller
@@ -47,6 +68,9 @@ final class LauncherPanel: NSPanel {
 		// `.fullSizeContentView` makes AppKit report the hidden title bar as a safe-area inset,
 		// which SwiftUI honours with empty space at the top unless cleared here.
 		hostingView.safeAreaRegions = []
+		// `LauncherPanel` owns window sizing directly; clearing hosting-view sizing constraints
+		// keeps stale SwiftUI min/max constraints from resisting dynamic height shrinks.
+		hostingView.sizingOptions = []
 
 		if #available(macOS 26.0, *) {
 			// Adopt native Liquid Glass on macOS 26+, embedding the SwiftUI host via
@@ -109,17 +133,62 @@ final class LauncherPanel: NSPanel {
 		setFrameOrigin(NSPoint(x: round(x), y: round(y)))
 	}
 
-	/// Snaps the panel to one of the discrete size tiers while preserving the
+	/// Updates the panel size for `viewState` and `config` while preserving the
 	/// top anchor and horizontal center.
-	func applyWindowTier(_ tier: WindowTier, hasDetailPane: Bool) {
-		let targetSize: NSSize
-		switch tier {
-		case .compact:
-			targetSize = Self.compactSize
-		case .expanded:
-			targetSize = hasDetailPane ? Self.expandedSplitSize : Self.expandedListSize
+	///
+	/// Compact mode uses `compactSize`, split detail mode uses `expandedSplitSize`,
+	/// and expanded list mode adapts its height to fit the current results (and open
+	/// action menu) up to `maxExpandedListSize.height`.
+	func applyLayout(for viewState: ViewState, config: Config) {
+		currentTier = viewState.windowTier
+		currentHasDetailPane = viewState.detailPane != nil
+		currentResultCount = viewState.results.count
+
+		let nextListKey: ListLayoutKey? =
+			if viewState.windowTier == .expanded && viewState.detailPane == nil
+				&& !viewState.results.isEmpty
+			{
+				ListLayoutKey(rows: viewState.results, config: config)
+			} else {
+				nil
+			}
+		if nextListKey != currentListLayoutKey {
+			currentListLayoutKey = nextListKey
+			measuredListHeight = nil
+			currentEstimatedListHeight =
+				nextListKey == nil
+				? 0 : ResultListMetrics.estimatedHeight(for: viewState.results, config: config)
 		}
-		resizeKeepingTopCenterAnchor(to: targetSize)
+
+		currentActionMenuOpen = viewState.actionMenu.open
+		let nextMenuKey: ActionMenuLayoutKey? =
+			viewState.actionMenu.open ? ActionMenuLayoutKey(menu: viewState.actionMenu) : nil
+		if nextMenuKey != currentActionMenuLayoutKey {
+			currentActionMenuLayoutKey = nextMenuKey
+			measuredActionMenuHeight = nil
+			currentEstimatedActionMenuHeight =
+				viewState.actionMenu.open
+				? Self.estimatedActionMenuHeight(for: viewState.actionMenu) : 0
+		}
+
+		pendingAsyncResizeTarget = nil
+		resizeKeepingTopCenterAnchor(to: resolvedPanelSize())
+	}
+
+	/// Refines panel height using the actual SwiftUI-measured list content height.
+	func updateMeasuredListHeight(_ height: CGFloat, for key: ListLayoutKey) {
+		guard key == currentListLayoutKey else { return }
+		guard measuredListHeight != height else { return }
+		measuredListHeight = height
+		scheduleResizeKeepingTopCenterAnchor(to: resolvedPanelSize())
+	}
+
+	/// Refines panel height using the actual SwiftUI-measured action menu height.
+	func updateMeasuredActionMenuHeight(_ height: CGFloat, for key: ActionMenuLayoutKey) {
+		guard key == currentActionMenuLayoutKey else { return }
+		guard measuredActionMenuHeight != height else { return }
+		measuredActionMenuHeight = height
+		scheduleResizeKeepingTopCenterAnchor(to: resolvedPanelSize())
 	}
 
 	/// Resizes the panel while keeping its top edge and horizontal midpoint fixed.
@@ -132,6 +201,67 @@ final class LauncherPanel: NSPanel {
 		next.origin.x = round(midX - (newSize.width / 2))
 		next.origin.y = round(topY - newSize.height)
 		setFrame(next, display: true)
+	}
+
+	private func resolvedPanelSize() -> NSSize {
+		switch currentTier {
+		case .compact:
+			return Self.compactSize
+		case .expanded:
+			if currentHasDetailPane {
+				return Self.expandedSplitSize
+			}
+			let chromeHeight =
+				Self.searchBarHeight + Self.chromeDividerHeight + Self.footerBarHeight
+			let listHeight: CGFloat =
+				if currentResultCount == 0 {
+					Self.emptyListHeight
+				} else {
+					measuredListHeight ?? currentEstimatedListHeight
+				}
+			var desiredHeight = chromeHeight + listHeight
+
+			if currentActionMenuOpen {
+				let menuHeight = measuredActionMenuHeight ?? currentEstimatedActionMenuHeight
+				let menuRequiredHeight =
+					Self.searchBarHeight + 1 + Self.actionMenuTopGap + menuHeight
+					+ Self.actionMenuBottomPadding
+				desiredHeight = max(desiredHeight, menuRequiredHeight)
+			}
+
+			let clampedHeight = min(
+				Self.maxExpandedListSize.height,
+				max(Self.compactSize.height, ceil(desiredHeight))
+			)
+			return NSSize(width: Self.maxExpandedListSize.width, height: clampedHeight)
+		}
+	}
+
+	private static func estimatedActionMenuHeight(for menu: ActionMenuView) -> CGFloat {
+		let listHeight: CGFloat =
+			if menu.items.isEmpty {
+				52
+			} else {
+				min(200, CGFloat(menu.items.count) * 30 + 12)
+			}
+		return listHeight + 1 + 32
+	}
+
+	/// Defers `setFrame` out of SwiftUI's `onGeometryChange` layout pass to avoid
+	/// re-entrant AppKit window layout while coalescing multiple updates per turn.
+	private func scheduleResizeKeepingTopCenterAnchor(to newSize: NSSize) {
+		guard frame.size != newSize else {
+			pendingAsyncResizeTarget = nil
+			return
+		}
+		let shouldSchedule = pendingAsyncResizeTarget == nil
+		pendingAsyncResizeTarget = newSize
+		guard shouldSchedule else { return }
+		DispatchQueue.main.async { [weak self] in
+			guard let self, let target = self.pendingAsyncResizeTarget else { return }
+			self.pendingAsyncResizeTarget = nil
+			self.resizeKeepingTopCenterAnchor(to: target)
+		}
 	}
 
 	/// Summons the panel on the cursor's screen and makes it key.

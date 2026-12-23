@@ -20,9 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		controller.onPanelVisibilityChange = { [weak self] visible in
 			guard let self, let panel = self.panel else { return }
 			if visible {
-				panel.applyWindowTier(
-					self.controller.viewState.windowTier,
-					hasDetailPane: self.controller.viewState.detailPane != nil
+				panel.applyLayout(
+					for: self.controller.viewState,
+					config: self.controller.config
 				)
 				panel.showOnCursorScreen()
 			} else {
@@ -30,8 +30,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			}
 		}
 
-		controller.onWindowTierChange = { [weak self] tier, hasDetailPane in
-			self?.panel?.applyWindowTier(tier, hasDetailPane: hasDetailPane)
+		controller.onPanelLayoutChange = { [weak self] viewState, config in
+			self?.panel?.applyLayout(for: viewState, config: config)
+		}
+
+		controller.onMeasuredListHeightChange = { [weak self] height, key in
+			self?.panel?.updateMeasuredListHeight(height, for: key)
+		}
+
+		controller.onMeasuredActionMenuHeightChange = { [weak self] height, key in
+			self?.panel?.updateMeasuredActionMenuHeight(height, for: key)
 		}
 
 		controller.onHotkeyChange = { [weak self] newHotkey in

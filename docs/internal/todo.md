@@ -202,21 +202,21 @@ What exists:
 - `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (linking
   `CoreFoundation`, `CoreServices`, `CoreGraphics`, and `ApplicationServices`), `AshleyBridge`, and
   `Ashley` (`LauncherController` with 70ms async query debounce and disk persistence,
-  `LauncherPanel` with cursor-screen top-anchored placement, discrete compact/expanded/split tiers,
-  and runtime macOS 26 `NSGlassEffectView` adoption over macOS 15 `NSVisualEffectView`,
-  `HotKeyManager` via Carbon, `StatusBarController` menu bar item, `IconCache` with memory + disk
-  PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()` + `Ctrl+N`/`Ctrl+P`,
-  `ResultListView` with UTF-8 highlight spans, `DetailPaneView` with selectable dictionary text and
-  file previews, `ActionMenuOverlay` for `Cmd+K`, on-demand `SettingsWindowController` with
-  interactive shortcut recorder rendered from `SettingsSchema` (toggling `NSApp` activation policy
-  to `.regular` while open for a Dock icon and standard menu bar, and back to `.accessory` on
-  close), `ContentView`, `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`, `bundle.sh`,
-  `sign-app.sh`, and `create-signing-cert.sh`.
+  `LauncherPanel` with cursor-screen top-anchored placement, compact/adaptive capped list/split
+  detail sizing, and runtime macOS 26 `NSGlassEffectView` adoption over macOS 15
+  `NSVisualEffectView`, `HotKeyManager` via Carbon, `StatusBarController` menu bar item, `IconCache`
+  with memory + disk PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()` +
+  `Ctrl+N`/`Ctrl+P`, `ResultListView` with UTF-8 highlight spans, `DetailPaneView` with selectable
+  dictionary text and file previews, `ActionMenuOverlay` for `Cmd+K`, on-demand
+  `SettingsWindowController` with interactive shortcut recorder rendered from `SettingsSchema`
+  (toggling `NSApp` activation policy to `.regular` while open for a Dock icon and standard menu
+  bar, and back to `.accessory` on close), `ContentView`, `AshleyApp`), plus `Info.plist` and
+  scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
-  window buttons, and `hostingView.safeAreaRegions = []`. On macOS 26+ it embeds the SwiftUI host in
-  `NSGlassEffectView.contentView`; on macOS 15 it keeps `isOpaque = true` + `.behindWindow`
-  `NSVisualEffectView` (`popover`) so the native rim highlight, rounded-corner clipping, and
-  contrast over dark windows stay intact.
+  window buttons, `hostingView.safeAreaRegions = []`, and `hostingView.sizingOptions = []`. On macOS
+  26+ it embeds the SwiftUI host in `NSGlassEffectView.contentView`; on macOS 15 it keeps
+  `isOpaque = true` + `.behindWindow` `NSVisualEffectView` (`popover`) so the native rim highlight,
+  rounded-corner clipping, and contrast over dark windows stay intact.
 - `Makefile` drives builds, signing (`macos-signing-cert`, `macos-app`, `macos-sign`,
   `macos-build`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
   (`macos-reset-permissions`).

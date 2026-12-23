@@ -23,7 +23,9 @@ final class LauncherController {
 	private var refreshWindowsTask: Task<Void, Never>?
 
 	var onPanelVisibilityChange: ((Bool) -> Void)?
-	var onWindowTierChange: ((WindowTier, Bool) -> Void)?
+	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
+	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
+	var onMeasuredActionMenuHeightChange: ((CGFloat, ActionMenuLayoutKey) -> Void)?
 	var onHotkeyChange: ((String) -> Void)?
 	var onSettingsVisibilityChange: ((Bool) -> Void)?
 
@@ -77,20 +79,27 @@ final class LauncherController {
 		}
 	}
 
+	/// Reports measured vertical height of `ResultListView` content so the panel
+	/// can size to fit short result sets up to its maximum height cap.
+	func reportListContentHeight(_ height: CGFloat, key: ListLayoutKey) {
+		onMeasuredListHeightChange?(height, key)
+	}
+
+	/// Reports measured vertical height of `ActionMenuOverlay` so the panel stays
+	/// tall enough to display the menu without clipping when few results match.
+	func reportActionMenuHeight(_ height: CGFloat, key: ActionMenuLayoutKey) {
+		onMeasuredActionMenuHeightChange?(height, key)
+	}
+
 	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.
 	func dispatch(_ event: InputEvent) {
-		let previousTier = viewState.windowTier
-		let previousHasDetail = viewState.detailPane != nil
 		let previousSettingsOpen = viewState.settingsOpen
 
 		let output = session.step(event: event)
 		self.viewState = output.view
 		self.config = session.config()
 
-		let hasDetail = output.view.detailPane != nil
-		if output.view.windowTier != previousTier || hasDetail != previousHasDetail {
-			onWindowTierChange?(output.view.windowTier, hasDetail)
-		}
+		onPanelLayoutChange?(output.view, self.config)
 		if output.view.settingsOpen != previousSettingsOpen {
 			onSettingsVisibilityChange?(output.view.settingsOpen)
 		}

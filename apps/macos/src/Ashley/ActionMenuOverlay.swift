@@ -1,6 +1,15 @@
 import AshleyBridge
 import SwiftUI
 
+/// Layout key identifying the items rendered inside `ActionMenuOverlay`.
+struct ActionMenuLayoutKey: Equatable, Sendable {
+	let itemIDs: [String]
+
+	init(menu: ActionMenuView) {
+		self.itemIDs = menu.items.map(\.id)
+	}
+}
+
 /// Floating keyboard-driven context action menu (`Cmd+K`) rendered strictly
 /// from `ActionMenuView` emitted by `ashley-core`.
 struct ActionMenuOverlay: View {
@@ -12,8 +21,19 @@ struct ActionMenuOverlay: View {
 	let onConfirm: () -> Void
 	let onTriggerAction: (String) -> Void
 	let onCancel: () -> Void
+	let onHeightChange: (CGFloat, ActionMenuLayoutKey) -> Void
+
+	private struct MeasuredHeight: Equatable, Sendable {
+		let height: CGFloat
+		let key: ActionMenuLayoutKey
+	}
+
+	private var layoutKey: ActionMenuLayoutKey {
+		ActionMenuLayoutKey(menu: menu)
+	}
 
 	var body: some View {
+		let currentLayoutKey = layoutKey
 		VStack(spacing: 0) {
 			if menu.items.isEmpty {
 				Text("No matching actions")
@@ -87,5 +107,10 @@ struct ActionMenuOverlay: View {
 				.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
 		)
 		.shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+		.onGeometryChange(for: MeasuredHeight.self) { proxy in
+			MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
+		} action: { measured in
+			onHeightChange(measured.height, measured.key)
+		}
 	}
 }
