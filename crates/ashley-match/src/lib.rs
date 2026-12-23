@@ -8,3 +8,6 @@
 
 pub mod pinyin;
 pub mod score;
+
+pub use pinyin::{FuzzyPinyin, GraphNode, NodeKind, Syllable, TextGraph, syllables_for_char};
+pub use score::{AliasMatch, MatchConfig, MatchProfile, MatchResult, Matcher};

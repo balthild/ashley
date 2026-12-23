@@ -7,6 +7,8 @@ publish.workspace = true
 description = "Bilingual and polyphone-aware pinyin fuzzy matching and scoring"
 
 [dependencies]
+nucleo-matcher = { workspace = true }
+pinyin = { workspace = true }
 
 [lints]
 workspace = true
