@@ -1,0 +1,86 @@
+import AppKit
+import AshleyBridge
+
+/// Minimal macOS menu bar extra (`NSStatusItem`) providing always-reachable
+/// access to toggle Ashley, rescan apps/windows, open Settings, or quit when
+/// running as an `LSUIElement` accessory app.
+@MainActor
+final class StatusBarController: NSObject {
+	private let statusItem: NSStatusItem
+	private let controller: LauncherController
+	private let toggleMenuItem: NSMenuItem
+
+	init(controller: LauncherController) {
+		self.controller = controller
+		self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+		self.toggleMenuItem = NSMenuItem(
+			title: "Toggle Ashley",
+			action: #selector(handleToggle),
+			keyEquivalent: ""
+		)
+
+		super.init()
+
+		if let button = statusItem.button {
+			let image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Ashley")
+			image?.isTemplate = true
+			button.image = image
+			button.toolTip = "Ashley"
+		}
+
+		let menu = NSMenu()
+		toggleMenuItem.target = self
+		menu.addItem(toggleMenuItem)
+
+		menu.addItem(.separator())
+
+		let refreshItem = NSMenuItem(
+			title: "Refresh Index",
+			action: #selector(handleRefresh),
+			keyEquivalent: "r"
+		)
+		refreshItem.target = self
+		menu.addItem(refreshItem)
+
+		let settingsItem = NSMenuItem(
+			title: "Settings…",
+			action: #selector(handleSettings),
+			keyEquivalent: ","
+		)
+		settingsItem.target = self
+		menu.addItem(settingsItem)
+
+		menu.addItem(.separator())
+
+		let quitItem = NSMenuItem(
+			title: "Quit Ashley",
+			action: #selector(handleQuit),
+			keyEquivalent: "q"
+		)
+		quitItem.target = self
+		menu.addItem(quitItem)
+
+		statusItem.menu = menu
+		updateHotkeyDisplay(controller.config.hotkey)
+	}
+
+	func updateHotkeyDisplay(_ hotkey: String) {
+		toggleMenuItem.title = "Toggle Ashley (\(hotkey))"
+	}
+
+	@objc private func handleToggle() {
+		controller.togglePanel()
+	}
+
+	@objc private func handleRefresh() {
+		controller.bootstrapIndex()
+	}
+
+	@objc private func handleSettings() {
+		controller.dispatch(.openSettings)
+	}
+
+	@objc private func handleQuit() {
+		NSApp.terminate(nil)
+	}
+}

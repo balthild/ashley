@@ -147,6 +147,14 @@ final class LauncherPanel: NSPanel {
 				self.controller.dispatch(.toggleActionMenu)
 				return nil
 			}
+			if flags == [.control], chars == "n" {
+				self.controller.dispatch(.moveSelection(delta: 1))
+				return nil
+			}
+			if flags == [.control], chars == "p" {
+				self.controller.dispatch(.moveSelection(delta: -1))
+				return nil
+			}
 			if flags == [.command], chars == "," {
 				self.controller.dispatch(.openSettings)
 				return nil

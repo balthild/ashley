@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 	private let controller = LauncherController()
 	private var panel: LauncherPanel?
 	private var hotKeyManager: HotKeyManager?
+	private var statusBarController: StatusBarController?
 	private var settingsWindowController: SettingsWindowController?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
@@ -34,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 		controller.onHotkeyChange = { [weak self] newHotkey in
 			_ = self?.hotKeyManager?.register(spec: newHotkey)
+			self?.statusBarController?.updateHotkeyDisplay(newHotkey)
 		}
 
 		controller.onSettingsVisibilityChange = { [weak self] open in
@@ -50,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 		}
 		_ = manager.register(spec: controller.config.hotkey)
 		self.hotKeyManager = manager
+		self.statusBarController = StatusBarController(controller: controller)
 
 		controller.bootstrapIndex()
 		controller.showPanel()

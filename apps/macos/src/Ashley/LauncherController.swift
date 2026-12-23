@@ -135,6 +135,8 @@ final class LauncherController {
 		case .searchFiles(let requestId, let query, let paths, let excludedPaths, let limit):
 			fileSearchTask?.cancel()
 			fileSearchTask = Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .milliseconds(70))
+				guard !Task.isCancelled else { return }
 				let items = await Task.detached(priority: .userInitiated) {
 					platformSearchFiles(
 						query: query,
@@ -156,6 +158,8 @@ final class LauncherController {
 		case .queryDictionary(let requestId, let query, let limit):
 			dictLookupTask?.cancel()
 			dictLookupTask = Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .milliseconds(70))
+				guard !Task.isCancelled else { return }
 				let result: Result<[DictEntry], Error> = await Task.detached(priority: .userInitiated) {
 					Result { try platformLookupDictionary(query: query, limit: limit) }
 				}.value

@@ -152,10 +152,18 @@ struct ContentView: View {
 	@ViewBuilder
 	private func resultColumn(view: ViewState) -> some View {
 		if view.results.isEmpty {
-			VStack(spacing: 6) {
+			VStack(spacing: 10) {
 				Text(view.query.isEmpty ? "Start typing to search" : "No Matching Results")
 					.font(.system(size: 14, weight: .medium))
 					.foregroundStyle(.secondary)
+
+				if view.query.isEmpty && view.mode == .default {
+					HStack(spacing: 12) {
+						modeTip(prefix: controller.config.fileModePrefix, label: "Files")
+						modeTip(prefix: controller.config.dictionaryModePrefix, label: "Dictionary")
+						modeTip(prefix: "⌘,", label: "Settings")
+					}
+				}
 			}
 			.frame(maxWidth: .infinity, maxHeight: .infinity)
 		} else {
@@ -216,6 +224,20 @@ struct ContentView: View {
 		case .default: return "magnifyingglass"
 		case .fileSearch: return "doc.text.magnifyingglass"
 		case .dictionary: return "book.closed"
+		}
+	}
+
+	private func modeTip(prefix: String, label: String) -> some View {
+		HStack(spacing: 4) {
+			Text(prefix.trimmingCharacters(in: .whitespaces))
+				.font(.system(size: 11, weight: .semibold, design: .monospaced))
+				.foregroundStyle(.primary)
+				.padding(.horizontal, 6)
+				.padding(.vertical, 2)
+				.background(.quaternary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+			Text(label)
+				.font(.system(size: 11.5))
+				.foregroundStyle(.secondary)
 		}
 	}
 }
