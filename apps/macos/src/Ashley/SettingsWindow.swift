@@ -211,11 +211,10 @@ private struct SettingFieldRow: View {
 			)
 
 		case (.hotkey, .text(let current)):
-			TextSettingRow(
+			HotkeySettingRow(
 				label: field.label,
 				description: field.description,
 				value: current,
-				monospaced: true,
 				onCommit: { onUpdate(.text(value: $0)) }
 			)
 
@@ -241,6 +240,83 @@ private struct SettingFieldRow: View {
 					.foregroundStyle(.secondary)
 			}
 		}
+	}
+}
+
+private struct HotkeySettingRow: View {
+	let label: String
+	let description: String
+	let value: String
+	let onCommit: (String) -> Void
+
+	@State private var isRecording = false
+	@State private var monitor: Any?
+
+	var body: some View {
+		HStack(alignment: .center, spacing: 10) {
+			VStack(alignment: .leading, spacing: 2) {
+				Text(label)
+				if !description.isEmpty {
+					Text(description)
+						.font(.caption)
+						.foregroundStyle(.secondary)
+				}
+			}
+
+			Spacer()
+
+			Button {
+				if isRecording {
+					stopRecording()
+				} else {
+					startRecording()
+				}
+			} label: {
+				Text(isRecording ? "Press shortcut…" : HotKeyChord.displayString(for: value))
+					.font(.system(size: 12, weight: .medium, design: .monospaced))
+					.padding(.horizontal, 10)
+					.padding(.vertical, 4)
+					.frame(minWidth: 112)
+					.background(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.fill(isRecording ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.08))
+					)
+					.overlay(
+						RoundedRectangle(cornerRadius: 6, style: .continuous)
+							.strokeBorder(isRecording ? Color.accentColor : Color.clear, lineWidth: 1)
+					)
+			}
+			.buttonStyle(.plain)
+		}
+		.onDisappear {
+			stopRecording()
+		}
+	}
+
+	private func startRecording() {
+		stopRecording()
+		isRecording = true
+		monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+			// Escape cancels shortcut recording without modifying the current binding.
+			if event.keyCode == 53 {
+				stopRecording()
+				return nil
+			}
+			if let recorded = HotKeyChord.spec(from: event) {
+				onCommit(recorded)
+				stopRecording()
+				return nil
+			}
+			return nil
+		}
+	}
+
+	private func stopRecording() {
+		if let existing = monitor {
+			NSEvent.removeMonitor(existing)
+			monitor = nil
+		}
+		isRecording = false
 	}
 }
 

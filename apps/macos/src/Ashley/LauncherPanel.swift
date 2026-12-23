@@ -37,37 +37,46 @@ final class LauncherPanel: NSPanel {
 		for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
 			standardWindowButton(button)?.isHidden = true
 		}
-		// An opaque window preserves the native rim highlight while still letting a `.behindWindow`
-		// `NSVisualEffectView` composite desktop content behind the panel.
-		isOpaque = true
-		backgroundColor = .windowBackgroundColor
 		hasShadow = true
 		isMovableByWindowBackground = true
 		hidesOnDeactivate = false
 		isReleasedWhenClosed = false
 
-		// Do not apply `layer.cornerRadius`: the titled window clips the `.behindWindow` material to
-		// its own rounded shape.
-		let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: contentRect.size))
-		visualEffect.material = .hudWindow
-		visualEffect.blendingMode = .behindWindow
-		visualEffect.state = .active
-
 		let hostingView = NSHostingView(rootView: ContentView(controller: controller))
 		// `.fullSizeContentView` makes AppKit report the hidden title bar as a safe-area inset,
 		// which SwiftUI honours with empty space at the top unless cleared here.
 		hostingView.safeAreaRegions = []
-		hostingView.translatesAutoresizingMaskIntoConstraints = false
-		visualEffect.addSubview(hostingView)
 
-		NSLayoutConstraint.activate([
-			hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-			hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
-			hostingView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-			hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
-		])
+		if #available(macOS 26.0, *) {
+			// Adopt native Liquid Glass on macOS 26+, embedding the SwiftUI host via
+			// `NSGlassEffectView.contentView` so glass z-ordering stays intact.
+			isOpaque = false
+			backgroundColor = .clear
+			let glassView = NSGlassEffectView(frame: NSRect(origin: .zero, size: contentRect.size))
+			glassView.contentView = hostingView
+			contentView = glassView
+		} else {
+			// On macOS 15, an opaque titled window preserves the native rim highlight while
+			// letting a `.behindWindow` `NSVisualEffectView` clip cleanly to the window shape.
+			isOpaque = true
+			backgroundColor = .windowBackgroundColor
 
-		contentView = visualEffect
+			let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: contentRect.size))
+			visualEffect.material = .hudWindow
+			visualEffect.blendingMode = .behindWindow
+			visualEffect.state = .active
+
+			hostingView.translatesAutoresizingMaskIntoConstraints = false
+			visualEffect.addSubview(hostingView)
+			NSLayoutConstraint.activate([
+				hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
+				hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
+				hostingView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
+				hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
+			])
+
+			contentView = visualEffect
+		}
 		installKeyMonitor()
 	}
 
