@@ -109,12 +109,13 @@ Dependencies point one way. `match` and `dict` are leaves.
 
 ### P1 - Core matching, state machine, and FFI protocol
 
-- [ ] `ashley-match`: pinyin syllable graph, polyphones, initials/full-pinyin scoring, Latin alias
+- [x] `ashley-match`: pinyin syllable graph, polyphones, initials/full-pinyin scoring, Latin alias
       scoring, match highlight spans
-- [ ] `ashley-dict`: structured `DictEntry` and `DictionaryProvider` trait
-- [ ] `ashley-core`: modes (`Default`, `FileSearch` via `f `, `Dictionary` via `d `), unified index,
+- [x] `ashley-dict`: structured `DictEntry` and `DictionaryProvider` trait
+- [x] `ashley-core`: modes (`Default`, `FileSearch` via `f `, `Dictionary` via `d `), unified index,
       transparent frecency, action menu model, split detail model, schema-driven settings
-- [ ] `ashley-ffi`: `InputEvent` / `ViewState` / `Effect` C ABI (or generated bindings)
+- [x] `ashley-ffi`: `InputEvent` / `ViewState` / `Effect` UniFFI (`0.32.2`) bindings and SwiftPM
+      integration
 
 ### P2 - macOS platform backend
 
@@ -182,11 +183,24 @@ What exists:
   `ashley-ffi`).
 - Every module file carries a concise responsibility doc comment. Internal dependency edges are
   declared ahead of code, with `unused_dependencies` allowed at workspace level.
-- `ashley-ffi` builds as `staticlib` and `rlib`, generates `crates/ashley-ffi/include/ashley_ffi.h`
-  via `cbindgen`, and exports `ashley_ffi_version`.
-- `apps/macos` is a SwiftPM package with `CAshley`, `AshleyBridge`, and `Ashley` (`LauncherPanel`,
-  `ContentView`, `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`, `bundle.sh`,
-  `sign-app.sh`, and `create-signing-cert.sh`.
+- `ashley-dict` implements structured dictionary entries (`DictEntry`, `Phonetic`,
+  `PartOfSpeechGroup`, `Sense`, `Example`), `DictionaryProvider`, `CompositeDictionaryProvider`, and
+  `InMemoryDictionary`.
+- `ashley-match` implements a PinIn-inspired syllable graph (`TextGraph`, `pinyin` crate `plain` +
+  `heteronym` + high-frequency polyphone overrides + optional `FuzzyPinyin`), memoized DP scoring
+  with anti-false-positive skip penalties, `nucleo-matcher` for Latin fuzzy matching on a calibrated
+  scale, bilingual alias competition, and UTF-8 byte highlight spans.
+- `ashley-core` implements prefix modes (`Default`, `FileSearch`, `Dictionary`), `SearchIndex` with
+  precompiled alias graphs, deterministic `FrecencyStore`, declarative `SettingsSchema` with
+  validation, `InputEvent` / `ViewState` / `Effect` models, and the pure `LauncherState::step` state
+  machine (including request-ID stale-response dropping, split detail panes, and filterable context
+  action menus).
+- `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version` and `LauncherSession`
+  over UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).
+- `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (under
+  `apps/macos/build/generated/`), `AshleyBridge`, and `Ashley` (`LauncherPanel`, `ContentView`,
+  `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and
+  `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
   window buttons, `isOpaque = true`, `hostingView.safeAreaRegions = []`, and an `NSVisualEffectView`
   (`hudWindow` behind window) so the native rim highlight and rounded-corner clipping stay intact.
@@ -199,29 +213,31 @@ What exists:
 
 What is verified:
 
-- `cargo check --workspace`, `cargo test --workspace`, `cargo clippy --all-targets`, `cargo fmt
-  --all --check`, and `dprint check` pass with zero warnings.
-- `make macos-build` builds `apps/macos/build/lib/libashley_ffi.a` and assembles
-  `apps/macos/build/Ashley.app`.
+- `cargo check --workspace`, `cargo test --workspace` (25 unit tests across `ashley-dict`,
+  `ashley-match`, `ashley-core`, and `ashley-ffi`), `cargo clippy --all-targets`, `cargo fmt --all
+  --check`, and `dprint check` pass with zero warnings.
+- `make macos-build` builds `apps/macos/build/lib/libashley_ffi.a`, regenerates UniFFI Swift
+  bindings, and assembles `apps/macos/build/Ashley.app`.
 - `codesign --verify --verbose=2 apps/macos/build/Ashley.app` reports a valid ad-hoc signature.
 - End-to-end self-signed certificate signing (`create-signing-cert.sh` + `make macos-sign
   MACOS_SIGN_IDENTITY=auto MACOS_SIGNING_SOURCE=env`) yields Designated Requirement `identifier
   "com.balthild.ashley" and certificate root = H"<sha1>"` and leaves `security list-keychains -d
   user` unchanged.
-- `nm apps/macos/build/Ashley.app/Contents/MacOS/Ashley | grep ashley_ffi_version` confirms
-  `_ashley_ffi_version` is linked into the executable.
-- `cargo deny check` (via `nix develop path:.`) reports `bans ok, licenses ok, sources ok`. The
-  offline-locked `serde_json 1.0.154` (build dependency via `cbindgen`) has advisories
-  `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`, fixed in `>=1.0.157` (run
-  `cargo update -p serde_json` when online).
+- `nm apps/macos/build/Ashley.app/Contents/MacOS/Ashley` confirms UniFFI symbols
+  (`uniffi_ashley_ffi_fn_func_ashley_core_version`,
+  `uniffi_ashley_ffi_fn_method_launchersession_step`) are linked into the executable.
+- `nix develop path:. -c cargo deny check` reports `advisories ok, bans ok, licenses ok, sources ok`
+  (`MPL-2.0` allowed in `deny.toml`; `RUSTSEC-2026-0374` ignored for build-time-only `basic-toml`
+  pulled by `uniffi_bindgen -> askama_derive`).
 
 What is not verified: launching `Ashley.app` interactively (`make macos-run`) and exercising
 fullscreen Space overlay, native rim highlight, and vibrancy on screen.
 
 ### Next step
 
-Begin P1: implement `ashley-match` (polyphone pinyin graph and boundary-weighted scoring) and
-`ashley-dict` (`DictEntry` and `DictionaryProvider`), followed by the `ashley-core` state machine.
+Begin P2: implement `ashley-platform::macos` (bilingual `.app` bundle discovery, Accessibility
+window enumeration/switching, `DCSCopyTextDefinition` system dictionary provider, icon caching,
+scoped file search, and global hotkey + cursor-screen placement).
 
 ## 12. Resuming in a fresh session
 

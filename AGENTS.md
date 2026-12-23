@@ -53,7 +53,7 @@ Core principles:
 | `crates/ashley-dict` | Structured dictionary entry model and provider trait. |
 | `crates/ashley-core` | Pure state machine: modes, index, frecency, view state, effects, settings schema. |
 | `crates/ashley-platform` | OS integrations: discovery, window switching, system dictionary, icons, effects. |
-| `crates/ashley-ffi` | C ABI `staticlib` (`cbindgen` header): events in, view state and effects out. |
+| `crates/ashley-ffi` | UniFFI `0.32.2` `staticlib`: events in, view state and effects out. |
 | `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `scripts/bundle.sh`. |
 
 - **One-way dependencies**: `match` and `dict` are leaves, `core` depends on both, `platform`

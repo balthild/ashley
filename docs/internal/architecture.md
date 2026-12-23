@@ -60,11 +60,14 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
   `zh_CN.lproj` / `zh-Hans.lproj` `InfoPlist.strings` and stores all names as aliases on one record.
   On Windows, discovery will combine `.lnk` localised names, executable version info, and UWP
   `AppxManifest.xml` resources.
-- **Syllable-aware polyphone matching**: `ashley-match` builds a syllable graph per Han character
-  carrying common polyphones, full pinyin, and initials. Matching walks syllable boundaries so
-  contiguous full-pinyin prefixes and consecutive initials rank highest, mixed Latin/pinyin input is
-  supported, and scattered skips are heavily penalised. English aliases are scored with
-  boundary-weighted matching, and each item keeps the highest score across its aliases.
+- **Syllable-aware polyphone matching**: Inspired by PinIn's element graph, `ashley-match` compiles
+  each candidate character once into a syllable graph carrying deduplicated `(full, initial, final)`
+  readings from `pinyin` (`plain` + `heteronym`) plus high-frequency overrides, avoiding exponential
+  Cartesian expansion. Memoized DP walks syllable boundaries so contiguous full-pinyin prefixes and
+  consecutive initials rank highest, mixed Han/Latin queries and optional fuzzy sounds are
+  supported, mid-syllable splits are rejected, and scattered skips are heavily penalised. English
+  aliases are scored with `nucleo-matcher` on a calibrated score scale, and each item keeps the
+  highest score across its aliases.
 - **Transparent frecency**: Local selection frequency and recency break ties deterministically with
   no hidden suggestion feeds.
 
@@ -105,8 +108,11 @@ source) and a `DictionaryProvider` trait.
 ## Build and packaging boundary
 
 `apps/macos` uses SwiftPM directly instead of `xtool` or a hand-maintained Xcode project.
-`Package.swift` declares the `CAshley` module map, the `AshleyBridge` target linking
-`apps/macos/build/lib/libashley_ffi.a`, and the `Ashley` executable target.
+`scripts/build-rust.sh` builds `apps/macos/build/lib/libashley_ffi.a` and runs `uniffi-bindgen`
+(`uniffi 0.32.2`, aligning with `NordSecurity/uniffi-bindgen-cs` for future Windows C# bindings)
+against the first single-architecture slice to emit `ashley_ffiFFI.h`, `module.modulemap`, and
+`ashley_ffi.swift` under `apps/macos/build/generated/`. `Package.swift` declares `ashley_ffiFFI`,
+`AshleyFFI` (linking `libashley_ffi.a`), `AshleyBridge`, and the `Ashley` executable target.
 
 Assembly and signing are split into two scripts:
 
