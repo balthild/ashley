@@ -13,7 +13,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	init(controller: LauncherController, onClose: @escaping () -> Void) {
 		self.onClose = onClose
 
-		let window = NSWindow(
+		let window = SettingsWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
 			styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
 			backing: .buffered,
@@ -55,6 +55,56 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
 	func windowWillClose(_ notification: Notification) {
 		onClose()
+	}
+}
+
+/// Settings window that clears control focus when clicking outside editable
+/// text inputs or pressing Escape.
+private final class SettingsWindow: NSWindow {
+	override func sendEvent(_ event: NSEvent) {
+		if event.type == .leftMouseDown {
+			resignFocusIfClickingOutside(event)
+		}
+		super.sendEvent(event)
+	}
+
+	override func cancelOperation(_ sender: Any?) {
+		if firstResponder !== self {
+			makeFirstResponder(nil)
+		}
+	}
+
+	private func resignFocusIfClickingOutside(_ event: NSEvent) {
+		guard firstResponder !== self else { return }
+
+		let hitView = (contentView?.superview ?? contentView)?.hitTest(event.locationInWindow)
+		if let hitView {
+			// Let clicks inside editable text inputs keep native caret/selection
+			// behavior and direct field-to-field focus transfers.
+			if Self.isInsideEditableTextInput(hitView) {
+				return
+			}
+			// Avoid redundant focus churn when clicking inside the already-focused sidebar.
+			if let tableView = firstResponder as? NSTableView, hitView.isDescendant(of: tableView) {
+				return
+			}
+		}
+
+		makeFirstResponder(nil)
+	}
+
+	private static func isInsideEditableTextInput(_ view: NSView) -> Bool {
+		var current: NSView? = view
+		while let candidate = current {
+			if let textField = candidate as? NSTextField, textField.isEditable, textField.isEnabled {
+				return true
+			}
+			if let textView = candidate as? NSTextView, textView.isEditable {
+				return true
+			}
+			current = candidate.superview
+		}
+		return false
 	}
 }
 
@@ -584,6 +634,13 @@ private struct PaddedTextField: NSViewRepresentable {
 			parent.text = field.stringValue
 		}
 
+		func controlTextDidEndEditing(_ notification: Notification) {
+			guard let field = notification.object as? NSTextField else { return }
+			if parent.text != field.stringValue {
+				parent.text = field.stringValue
+			}
+		}
+
 		func control(
 			_ control: NSControl,
 			textView: NSTextView,
@@ -592,13 +649,17 @@ private struct PaddedTextField: NSViewRepresentable {
 			if textView.hasMarkedText() {
 				return false
 			}
-			if commandSelector == #selector(NSResponder.insertNewline(_:))
-				|| commandSelector == #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:))
-			{
+			switch commandSelector {
+			case #selector(NSResponder.insertNewline(_:)),
+				#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
 				parent.onSubmit()
 				return true
+			case #selector(NSResponder.cancelOperation(_:)):
+				control.window?.makeFirstResponder(nil)
+				return true
+			default:
+				return false
 			}
-			return false
 		}
 	}
 }
