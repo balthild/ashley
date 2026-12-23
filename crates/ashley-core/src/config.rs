@@ -8,9 +8,11 @@
 use std::fmt;
 
 use ashley_match::FuzzyPinyin;
+use serde::{Deserialize, Serialize};
 
 /// Visual density preset for launcher result rows and spacing.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum UiDensity {
 	/// Tight vertical spacing fitting more rows on screen.
 	Compact,
@@ -41,7 +43,8 @@ impl UiDensity {
 }
 
 /// Serializable-friendly mirror of [`FuzzyPinyin`] stored inside [`Config`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FuzzyPinyinConfig {
 	/// Treat `zh` and `z` initials as equivalent.
 	pub zh_z: bool,
@@ -77,7 +80,8 @@ impl From<FuzzyPinyinConfig> for FuzzyPinyin {
 }
 
 /// Complete user configuration owned by `ashley-core`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
 	/// Global hotkey chord used to toggle the launcher panel.
 	pub hotkey: String,

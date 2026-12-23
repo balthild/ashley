@@ -18,6 +18,9 @@ ignore = "0.4.35"
 nucleo-matcher = "0.3.1"
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 plist = { version = "1.11.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "0.9.12"
 uniffi = "=0.32.2"
 
 [workspace.lints.rust]

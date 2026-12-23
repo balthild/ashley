@@ -68,10 +68,15 @@ impl Default for LauncherState {
 impl LauncherState {
 	/// Creates a fresh launcher state machine with the given initial configuration.
 	pub fn new(config: Config) -> Self {
+		Self::with_frecency(config, FrecencyStore::new())
+	}
+
+	/// Creates a launcher state machine seeded with persisted configuration and frecency data.
+	pub fn with_frecency(config: Config, frecency: FrecencyStore) -> Self {
 		Self {
 			config,
 			index: SearchIndex::new(),
-			frecency: FrecencyStore::new(),
+			frecency,
 			visible: false,
 			mode: ModeId::Default,
 			query: String::new(),
@@ -489,6 +494,7 @@ impl LauncherState {
 							path: path.clone(),
 							bundle_id: bundle_id.clone(),
 						});
+						effects.push(Effect::PersistFrecency);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_FOCUS_WINDOW, ItemPayload::Window { window_id, pid, .. }) => {
@@ -497,16 +503,19 @@ impl LauncherState {
 							window_id: *window_id,
 							pid: *pid,
 						});
+						effects.push(Effect::PersistFrecency);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_OPEN_FILE, ItemPayload::File { path, .. }) => {
 						self.frecency.record_use(&record.id, now_secs);
 						effects.push(Effect::OpenFile { path: path.clone() });
+						effects.push(Effect::PersistFrecency);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_REVEAL_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
 						self.frecency.record_use(&record.id, now_secs);
 						effects.push(Effect::RevealFile { path: path.clone() });
+						effects.push(Effect::PersistFrecency);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_COPY_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
@@ -521,6 +530,7 @@ impl LauncherState {
 					}
 					(ACTION_RUN_COMMAND, ItemPayload::Command { command_id }) => {
 						self.frecency.record_use(&record.id, now_secs);
+						effects.push(Effect::PersistFrecency);
 						match command_id.as_str() {
 							"open_settings" => {
 								self.settings_open = true;
@@ -561,6 +571,12 @@ impl LauncherState {
 	fn hide_after_confirm(&mut self, effects: &mut Vec<Effect>) {
 		self.visible = false;
 		self.close_action_menu();
+		// Reset transient query and prefix mode so the next summon starts fresh.
+		self.query.clear();
+		self.mode = ModeId::Default;
+		self.clear_mode_async_state();
+		self.entries.clear();
+		self.selected_index = None;
 		effects.push(Effect::HidePanel);
 	}
 
@@ -834,6 +850,7 @@ mod tests {
 
 		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 102 });
 		assert!(!view.visible);
+		assert!(view.query.is_empty());
 		assert_eq!(
 			effects,
 			vec![
@@ -841,6 +858,7 @@ mod tests {
 					path: "/Applications/微信读书.app".into(),
 					bundle_id: Some("com.tencent.weread".into()),
 				},
+				Effect::PersistFrecency,
 				Effect::HidePanel,
 			]
 		);
@@ -993,6 +1011,7 @@ mod tests {
 					window_id: 42,
 					pid: 900,
 				},
+				Effect::PersistFrecency,
 				Effect::HidePanel,
 			]
 		);

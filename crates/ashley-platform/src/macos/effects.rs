@@ -54,7 +54,8 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 		| Effect::HidePanel
 		| Effect::OpenSettingsWindow
 		| Effect::CloseSettingsWindow
-		| Effect::PersistConfig { .. } => Ok(()),
+		| Effect::PersistConfig { .. }
+		| Effect::PersistFrecency => Ok(()),
 	}
 }
 

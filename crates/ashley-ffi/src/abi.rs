@@ -918,6 +918,8 @@ pub enum Effect {
 		/// Updated configuration snapshot.
 		config: Config,
 	},
+	/// Persist updated local frecency usage history to disk.
+	PersistFrecency,
 }
 
 impl From<core::Effect> for Effect {
@@ -957,6 +959,7 @@ impl From<core::Effect> for Effect {
 			core::Effect::PersistConfig { config } => Self::PersistConfig {
 				config: config.into(),
 			},
+			core::Effect::PersistFrecency => Self::PersistFrecency,
 		}
 	}
 }
@@ -998,6 +1001,7 @@ impl From<Effect> for core::Effect {
 			Effect::PersistConfig { config } => Self::PersistConfig {
 				config: config.into(),
 			},
+			Effect::PersistFrecency => Self::PersistFrecency,
 		}
 	}
 }

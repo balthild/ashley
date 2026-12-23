@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use ashley_core::LauncherState;
 use ashley_core::dict::{DictionaryProvider, LookupRequest};
 use ashley_platform::files::{FileSearchRequest, search_files};
+use ashley_platform::storage;
 
 use crate::abi::{
 	Config, DictEntry, Effect, IndexRecord, InputEvent, PlatformError, StepOutput, ViewState,
@@ -47,6 +48,28 @@ impl LauncherSession {
 	pub fn with_config(config: Config) -> Arc<Self> {
 		Arc::new(Self {
 			state: Mutex::new(LauncherState::new(config.into())),
+		})
+	}
+
+	/// Creates a session seeded from the local persisted `config.toml` and
+	/// `frecency.json`, falling back to defaults if files are absent or unreadable.
+	#[uniffi::constructor]
+	pub fn open_persisted() -> Arc<Self> {
+		let config = storage::load_config().unwrap_or_default();
+		let frecency = storage::load_frecency().unwrap_or_default();
+		Arc::new(Self {
+			state: Mutex::new(LauncherState::with_frecency(config, frecency)),
+		})
+	}
+
+	/// Atomically writes the current frecency history to disk.
+	pub fn save_frecency(&self) -> Result<(), PlatformError> {
+		let snapshot = {
+			let state = self.state.lock().expect("launcher state mutex poisoned");
+			state.frecency().clone()
+		};
+		storage::save_frecency(&snapshot).map_err(|err| PlatformError::Message {
+			detail: err.to_string(),
 		})
 	}
 
@@ -175,6 +198,15 @@ pub fn platform_request_accessibility_permission() -> bool {
 	{
 		true
 	}
+}
+
+/// Atomically writes `config` to `config.toml` in the platform data directory.
+#[uniffi::export]
+pub fn platform_save_config(config: Config) -> Result<(), PlatformError> {
+	let core_config: ashley_core::Config = config.into();
+	storage::save_config(&core_config).map_err(|err| PlatformError::Message {
+		detail: err.to_string(),
+	})
 }
 
 /// Executes OS-level side effects (`LaunchApp`, `FocusWindow`, `OpenFile`,

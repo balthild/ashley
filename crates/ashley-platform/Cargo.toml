@@ -10,6 +10,8 @@ description = "OS-specific discovery, window switching, dictionary, and effect a
 ashley-core = { workspace = true }
 ashley-dict = { workspace = true }
 ignore = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = { workspace = true }

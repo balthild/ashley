@@ -27,7 +27,7 @@ final class LauncherController {
 	var onHotkeyChange: ((String) -> Void)?
 	var onSettingsVisibilityChange: ((Bool) -> Void)?
 
-	init(session: LauncherSession = LauncherSession()) {
+	init(session: LauncherSession = LauncherSession.openPersisted()) {
 		self.session = session
 		self.viewState = session.viewState()
 		self.config = session.config()
@@ -121,6 +121,15 @@ final class LauncherController {
 			self.config = updated
 			if updated.hotkey != previousHotkey {
 				onHotkeyChange?(updated.hotkey)
+			}
+			Task.detached(priority: .utility) {
+				try? platformSaveConfig(config: updated)
+			}
+
+		case .persistFrecency:
+			let session = self.session
+			Task.detached(priority: .utility) {
+				try? session.saveFrecency()
 			}
 
 		case .searchFiles(let requestId, let query, let paths, let excludedPaths, let limit):

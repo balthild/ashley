@@ -73,4 +73,6 @@ pub enum Effect {
 		/// Snapshot of the validated configuration.
 		config: Config,
 	},
+	/// Persist updated local frecency usage history to disk.
+	PersistFrecency,
 }

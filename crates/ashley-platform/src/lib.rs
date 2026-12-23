@@ -5,6 +5,7 @@
 //! `ashley-core` stays pure and cross-platform.
 
 pub mod files;
+pub mod storage;
 
 #[cfg(target_os = "macos")]
 pub mod macos;

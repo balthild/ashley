@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use ashley_match::{MatchConfig, MatchProfile, Matcher, TextGraph};
+use serde::{Deserialize, Serialize};
 
 /// Category of an indexed launcher item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -79,7 +80,7 @@ pub struct IndexRecord {
 }
 
 /// Recorded usage history for one item in [`FrecencyStore`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrecencyEntry {
 	/// Number of times the user confirmed this item.
 	pub count: u32,
@@ -92,7 +93,7 @@ pub struct FrecencyEntry {
 /// Scores depend solely on local confirmation count and elapsed time buckets
 /// supplied by the caller (`now_secs`), so ranking stays explainable and
 /// deterministic in tests.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrecencyStore {
 	entries: HashMap<String, FrecencyEntry>,
 }

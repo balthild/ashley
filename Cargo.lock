@@ -29,6 +29,7 @@ version = "0.0.0"
 dependencies = [
  "ashley-dict",
  "ashley-match",
+ "serde",
 ]
 
 [[package]]
@@ -60,6 +61,8 @@ dependencies = [
  "ashley-dict",
  "ignore",
  "plist",
+ "serde_json",
+ "toml",
 ]
 
 [[package]]

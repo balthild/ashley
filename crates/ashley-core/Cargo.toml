@@ -9,6 +9,7 @@ description = "Platform-independent launcher state machine and view protocol"
 [dependencies]
 ashley-dict = { workspace = true }
 ashley-match = { workspace = true }
+serde = { workspace = true }
 
 [lints]
 workspace = true
