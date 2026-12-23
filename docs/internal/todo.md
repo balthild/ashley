@@ -127,11 +127,11 @@ Dependencies point one way. `match` and `dict` are leaves.
 
 ### P3 - macOS native UI
 
-- [ ] Search bar with mode pill, IME-safe key interception, discrete compact/expanded window tiers
-- [ ] Result list with icons, secondary metadata, and match highlighting
-- [ ] Horizontal split detail pane (dictionary entry rendering with selectable text, file preview)
-- [ ] Keyboard-driven context action menu (`Cmd+K`)
-- [ ] Schema-driven settings window (created on open, destroyed on close)
+- [x] Search bar with mode pill, IME-safe key interception, discrete compact/expanded window tiers
+- [x] Result list with icons, secondary metadata, and match highlighting
+- [x] Horizontal split detail pane (dictionary entry rendering with selectable text, file preview)
+- [x] Keyboard-driven context action menu (`Cmd+K`)
+- [x] Schema-driven settings window (created on open, destroyed on close)
 
 ### P4 - Windows shell and backend
 
@@ -203,9 +203,13 @@ What exists:
   (`bindgen-cli`).
 - `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (linking
   `CoreFoundation`, `CoreServices`, `CoreGraphics`, and `ApplicationServices`), `AshleyBridge`, and
-  `Ashley` (`LauncherPanel` with cursor-screen top-anchored placement, `HotKeyManager` via Carbon,
-  `IconCache` with memory + disk PNG caching, `ContentView`, `AshleyApp`), plus `Info.plist` and
-  scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and `create-signing-cert.sh`.
+  `Ashley` (`LauncherController`, `LauncherPanel` with cursor-screen top-anchored placement and
+  discrete compact/expanded/split tiers, `HotKeyManager` via Carbon, `IconCache` with memory + disk
+  PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()`, `ResultListView` with
+  UTF-8 highlight spans, `DetailPaneView` with selectable dictionary text and file previews,
+  `ActionMenuOverlay` for `Cmd+K`, on-demand `SettingsWindowController` rendered from
+  `SettingsSchema`, `ContentView`, `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`,
+  `bundle.sh`, `sign-app.sh`, and `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
   window buttons, `isOpaque = true`, `hostingView.safeAreaRegions = []`, and an `NSVisualEffectView`
   (`hudWindow` behind window) so the native rim highlight and rounded-corner clipping stay intact.
@@ -238,14 +242,13 @@ What is verified:
   pulled by `uniffi_bindgen -> askama_derive`).
 
 What is not verified: launching `Ashley.app` interactively (`make macos-run`) and exercising
-fullscreen Space overlay, native rim highlight, and vibrancy on screen.
+fullscreen Space overlay, Chinese IME composition, Accessibility window switching across Spaces,
+`DCSCopyTextDefinition` split-pane rendering, and settings edits on screen.
 
 ### Next step
 
-Begin P3: build the macOS native UI in `apps/macos` (IME-safe search bar with mode pill, result list
-with icons and highlight spans, horizontal split detail pane for dictionary entries and file
-previews, keyboard-driven `Cmd+K` context action menu, and schema-driven settings window) wired to
-`LauncherSession` and the P2 platform adapters.
+Manual macOS interactive verification (`make macos-run`), followed by config/frecency disk
+persistence and P4 (Windows backend, cross-platform offline dictionary provider, and WinUI 3 shell).
 
 ## 12. Resuming in a fresh session
 

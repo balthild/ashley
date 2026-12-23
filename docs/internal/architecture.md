@@ -108,7 +108,15 @@ source) and a `DictionaryProvider` trait.
   - **Global hotkey and placement**: Global hotkeys use Carbon `RegisterEventHotKey` (fires over
     fullscreen Spaces without Accessibility or Input Monitoring permissions). Summoning anchors the
     panel horizontally centred near the upper third of the `NSScreen` containing
-    `NSEvent.mouseLocation`, and tier resizing keeps `frame.maxY` fixed so the search bar stays put.
+    `NSEvent.mouseLocation`, and discrete tier resizing (`compact` 680x60, `expanded` list 680x440,
+    `expanded` split detail 780x460) keeps `frame.maxY` and `frame.midX` fixed so the search bar
+    stays put.
+  - **CJK IME safety and settings lifecycle**: Search inputs wrap AppKit `NSTextField` via
+    `NSViewRepresentable` rather than SwiftUI `TextField` so `control(_:textView:doCommandBy:)` and
+    local key monitors inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`,
+    `Return`, `Escape`, or `Backspace` on empty input. The settings window is instantiated only on
+    `Effect::OpenSettingsWindow`, rendered declaratively from `SettingsSchema`, and deallocated in
+    `windowWillClose` so it uses zero idle memory.
 - **Windows (planned)**: A frameless `WS_EX_TOOLWINDOW` window using DWM Acrylic / Mica and rounded
   corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), positioned on the monitor containing the cursor.
   Window enumeration uses `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`
