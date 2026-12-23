@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 	private let controller = LauncherController()
 	private var panel: LauncherPanel?
 	private var hotKeyManager: HotKeyManager?
+	private var settingsWindowController: SettingsWindowController?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.accessory)
@@ -35,6 +36,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 			_ = self?.hotKeyManager?.register(spec: newHotkey)
 		}
 
+		controller.onSettingsVisibilityChange = { [weak self] open in
+			guard let self else { return }
+			if open {
+				self.openSettingsWindow()
+			} else {
+				self.destroySettingsWindow()
+			}
+		}
+
 		let manager = HotKeyManager { [weak self] in
 			self?.controller.togglePanel()
 		}
@@ -48,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 	func applicationWillTerminate(_ notification: Notification) {
 		hotKeyManager?.unregister()
 		panel?.teardown()
+		destroySettingsWindow()
 	}
 
 	func windowDidResignKey(_ notification: Notification) {
@@ -56,6 +67,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 				controller.hidePanel()
 			}
 		}
+	}
+
+	private func openSettingsWindow() {
+		if let existing = settingsWindowController {
+			existing.showAndActivate()
+			return
+		}
+		let windowController = SettingsWindowController(controller: controller) { [weak self] in
+			guard let self else { return }
+			self.settingsWindowController = nil
+			if self.controller.viewState.settingsOpen {
+				self.controller.dispatch(.closeSettings)
+			}
+		}
+		self.settingsWindowController = windowController
+		windowController.showAndActivate()
+	}
+
+	private func destroySettingsWindow() {
+		guard let existing = settingsWindowController else { return }
+		settingsWindowController = nil
+		existing.close()
 	}
 }
 
