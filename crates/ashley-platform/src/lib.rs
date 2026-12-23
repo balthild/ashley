@@ -1,8 +1,10 @@
 //! Operating-system integrations behind the core's platform boundary.
 //!
 //! Isolates application bundle discovery, window enumeration and switching,
-//! system dictionary access, icon extraction, and effect execution so
+//! system dictionary access, file search, and effect execution so
 //! `ashley-core` stays pure and cross-platform.
+
+pub mod files;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
