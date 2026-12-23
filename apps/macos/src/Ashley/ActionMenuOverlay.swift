@@ -44,7 +44,7 @@ struct ActionMenuOverlay: View {
 							.padding(.vertical, 6)
 							.background(
 								RoundedRectangle(cornerRadius: 6, style: .continuous)
-									.fill(isSelected ? Color.accentColor.opacity(0.24) : Color.clear)
+									.fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
 							)
 							.contentShape(Rectangle())
 							.onTapGesture {

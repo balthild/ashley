@@ -126,7 +126,7 @@ private struct ResultRowCell: View {
 		.padding(.vertical, verticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(isSelected ? Color.accentColor.opacity(0.22) : Color.clear)
+				.fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
 		)
 	}
 }
