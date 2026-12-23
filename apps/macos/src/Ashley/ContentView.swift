@@ -1,5 +1,23 @@
+import AppKit
 import AshleyBridge
 import SwiftUI
+
+/// Translucent-black neutral color tokens shared across the main launcher panel.
+///
+/// Explicit alpha-blended black avoids macOS vibrant gray compositing, which
+/// otherwise washes out over the panel's translucent white backdrop.
+enum PanelPalette {
+	static let placeholderNSColor = NSColor.black.withAlphaComponent(0.38)
+	static let secondaryText = Color.black.opacity(0.58)
+	static let tertiaryText = Color.black.opacity(0.42)
+	static let icon = Color.black.opacity(0.52)
+	static let chipFill = Color.black.opacity(0.08)
+	static let badgeFill = Color.black.opacity(0.05)
+	static let badgeFillSelected = Color.black.opacity(0.09)
+	static let selectionFill = Color.black.opacity(0.10)
+	static let divider = Color.black.opacity(0.10)
+	static let overlayBorder = Color.black.opacity(0.14)
+}
 
 /// Root launcher view rendered inside `LauncherPanel`.
 ///
@@ -18,14 +36,16 @@ struct ContentView: View {
 				searchBar(view: view)
 
 				if view.windowTier == .expanded {
-					Divider()
-						.opacity(0.45)
+					Rectangle()
+						.fill(PanelPalette.divider)
+						.frame(height: 1)
 
 					mainContent(view: view)
 						.frame(maxWidth: .infinity, maxHeight: .infinity)
 
-					Divider()
-						.opacity(0.45)
+					Rectangle()
+						.fill(PanelPalette.divider)
+						.frame(height: 1)
 
 					footerBar(view: view)
 				}
@@ -70,6 +90,7 @@ struct ContentView: View {
 				.padding(.bottom, LauncherPanel.actionMenuBottomPadding)
 			}
 		}
+		.background(Color.white.opacity(0.25))
 		.onChange(of: view.visible) { _, isVisible in
 			if isVisible {
 				searchFocusToken += 1
@@ -88,7 +109,7 @@ struct ContentView: View {
 		HStack(spacing: 10) {
 			Image(systemName: leadingIconName(for: view.mode))
 				.font(.system(size: 17, weight: .medium))
-				.foregroundStyle(.secondary)
+				.foregroundStyle(PanelPalette.icon)
 
 			if let pill = view.modePill {
 				Text(pill)
@@ -127,7 +148,7 @@ struct ContentView: View {
 			if view.windowTier == .compact {
 				Text("v\(AshleyVersion.string)")
 					.font(.system(size: 11, design: .monospaced))
-					.foregroundStyle(.tertiary)
+					.foregroundStyle(PanelPalette.tertiaryText)
 			}
 		}
 		.padding(.horizontal, 16)
@@ -141,8 +162,9 @@ struct ContentView: View {
 				resultColumn(view: view)
 					.frame(width: 310)
 
-				Divider()
-					.opacity(0.45)
+				Rectangle()
+					.fill(PanelPalette.divider)
+					.frame(width: 1)
 
 				DetailPaneView(pane: detailPane, fontSize: CGFloat(controller.config.fontSize))
 					.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -158,7 +180,7 @@ struct ContentView: View {
 			VStack(spacing: 10) {
 				Text(view.query.isEmpty ? "Start typing to search" : "No Matching Results")
 					.font(.system(size: 14, weight: .medium))
-					.foregroundStyle(.secondary)
+					.foregroundStyle(PanelPalette.secondaryText)
 
 				if view.query.isEmpty && view.mode == .default {
 					HStack(spacing: 12) {
@@ -201,7 +223,7 @@ struct ContentView: View {
 			} else if let status = view.statusMessage {
 				Text(status)
 					.font(.system(size: 11))
-					.foregroundStyle(.secondary)
+					.foregroundStyle(PanelPalette.secondaryText)
 					.lineLimit(1)
 			}
 
@@ -211,13 +233,16 @@ struct ContentView: View {
 				HStack(spacing: 4) {
 					Text(hint.label)
 						.font(.system(size: 11))
-						.foregroundStyle(.secondary)
+						.foregroundStyle(PanelPalette.secondaryText)
 					Text(hint.key)
 						.font(.system(size: 10, weight: .medium, design: .monospaced))
 						.foregroundStyle(.primary)
 						.padding(.horizontal, 5)
 						.padding(.vertical, 2)
-						.background(.quaternary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+						.background(
+							PanelPalette.chipFill,
+							in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+						)
 				}
 			}
 		}
@@ -240,10 +265,13 @@ struct ContentView: View {
 				.foregroundStyle(.primary)
 				.padding(.horizontal, 6)
 				.padding(.vertical, 2)
-				.background(.quaternary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+				.background(
+					PanelPalette.chipFill,
+					in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+				)
 			Text(label)
 				.font(.system(size: 11.5))
-				.foregroundStyle(.secondary)
+				.foregroundStyle(PanelPalette.secondaryText)
 		}
 	}
 }

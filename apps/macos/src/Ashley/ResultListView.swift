@@ -174,10 +174,10 @@ private struct ResultRowCell: View {
 					if let alias = row.matchedAlias, !alias.isEmpty {
 						Text(alias)
 							.font(.system(size: max(10, fontSize - 3), weight: .medium))
-							.foregroundStyle(.secondary)
+							.foregroundStyle(PanelPalette.secondaryText)
 							.padding(.horizontal, 5)
 							.padding(.vertical, 1)
-							.background(.quaternary, in: Capsule())
+							.background(PanelPalette.chipFill, in: Capsule())
 							.lineLimit(1)
 					}
 				}
@@ -185,7 +185,7 @@ private struct ResultRowCell: View {
 				if let subtitle = row.subtitle, !subtitle.isEmpty {
 					Text(subtitle)
 						.font(.system(size: max(10, fontSize - 2.5)))
-						.foregroundStyle(.secondary)
+						.foregroundStyle(PanelPalette.secondaryText)
 						.lineLimit(1)
 						.truncationMode(.middle)
 				}
@@ -195,19 +195,19 @@ private struct ResultRowCell: View {
 
 			Text(row.badge)
 				.font(.system(size: 11, weight: .medium))
-				.foregroundStyle(isSelected ? .primary : .secondary)
+				.foregroundStyle(isSelected ? Color.primary : PanelPalette.secondaryText)
 				.padding(.horizontal, 7)
 				.padding(.vertical, 2)
 				.background(
 					Capsule()
-						.fill(isSelected ? Color.primary.opacity(0.10) : Color.primary.opacity(0.05))
+						.fill(isSelected ? PanelPalette.badgeFillSelected : PanelPalette.badgeFill)
 				)
 		}
 		.padding(.horizontal, 10)
 		.padding(.vertical, verticalPadding)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
+				.fill(isSelected ? PanelPalette.selectionFill : Color.clear)
 		)
 	}
 }

@@ -30,7 +30,7 @@ struct SearchField: NSViewRepresentable {
 		field.focusRingType = .none
 		field.font = .systemFont(ofSize: fontSize, weight: .regular)
 		field.textColor = .labelColor
-		field.placeholderString = placeholder
+		field.placeholderAttributedString = Self.attributedPlaceholder(placeholder, fontSize: fontSize)
 		field.lineBreakMode = .byTruncatingTail
 		field.usesSingleLineMode = true
 		field.cell?.isScrollable = true
@@ -41,7 +41,10 @@ struct SearchField: NSViewRepresentable {
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
 		nsView.font = .systemFont(ofSize: fontSize, weight: .regular)
-		nsView.placeholderString = placeholder
+		let attributedPlaceholder = Self.attributedPlaceholder(placeholder, fontSize: fontSize)
+		if nsView.placeholderAttributedString != attributedPlaceholder {
+			nsView.placeholderAttributedString = attributedPlaceholder
+		}
 
 		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
 		if !isComposing && nsView.stringValue != text {
@@ -63,6 +66,19 @@ struct SearchField: NSViewRepresentable {
 				}
 			}
 		}
+	}
+
+	private static func attributedPlaceholder(
+		_ text: String,
+		fontSize: CGFloat
+	) -> NSAttributedString {
+		NSAttributedString(
+			string: text,
+			attributes: [
+				.font: NSFont.systemFont(ofSize: fontSize, weight: .regular),
+				.foregroundColor: PanelPalette.placeholderNSColor,
+			]
+		)
 	}
 
 	@MainActor

@@ -38,7 +38,7 @@ struct ActionMenuOverlay: View {
 			if menu.items.isEmpty {
 				Text("No matching actions")
 					.font(.system(size: 12))
-					.foregroundStyle(.secondary)
+					.foregroundStyle(PanelPalette.secondaryText)
 					.padding(.vertical, 18)
 					.frame(maxWidth: .infinity)
 			} else {
@@ -57,14 +57,14 @@ struct ActionMenuOverlay: View {
 								if let shortcut = item.shortcut {
 									Text(shortcut)
 										.font(.system(size: 11, weight: .medium, design: .monospaced))
-										.foregroundStyle(.secondary)
+										.foregroundStyle(PanelPalette.secondaryText)
 								}
 							}
 							.padding(.horizontal, 10)
 							.padding(.vertical, 6)
 							.background(
 								RoundedRectangle(cornerRadius: 6, style: .continuous)
-									.fill(isSelected ? Color.primary.opacity(0.10) : Color.clear)
+									.fill(isSelected ? PanelPalette.selectionFill : Color.clear)
 							)
 							.contentShape(Rectangle())
 							.onTapGesture {
@@ -78,13 +78,14 @@ struct ActionMenuOverlay: View {
 				.frame(maxHeight: 200)
 			}
 
-			Divider()
-				.opacity(0.45)
+			Rectangle()
+				.fill(PanelPalette.divider)
+				.frame(height: 1)
 
 			HStack(spacing: 6) {
 				Image(systemName: "magnifyingglass")
 					.font(.system(size: 11))
-					.foregroundStyle(.secondary)
+					.foregroundStyle(PanelPalette.icon)
 				SearchField(
 					text: menu.filterQuery,
 					placeholder: "Search actions…",
@@ -104,7 +105,7 @@ struct ActionMenuOverlay: View {
 		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 		.overlay(
 			RoundedRectangle(cornerRadius: 10, style: .continuous)
-				.strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+				.strokeBorder(PanelPalette.overlayBorder, lineWidth: 1)
 		)
 		.shadow(color: .black.opacity(0.28), radius: 14, y: 6)
 		.onGeometryChange(for: MeasuredHeight.self) { proxy in

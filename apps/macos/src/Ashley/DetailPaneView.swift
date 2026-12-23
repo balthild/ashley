@@ -27,7 +27,7 @@ struct DetailPaneView: View {
 					.font(.system(size: fontSize + 1, weight: .semibold))
 				Text(body)
 					.font(.system(size: max(11, fontSize - 1)))
-					.foregroundStyle(.secondary)
+					.foregroundStyle(PanelPalette.secondaryText)
 					.multilineTextAlignment(.center)
 					.textSelection(.enabled)
 			}
@@ -54,10 +54,10 @@ private struct DictionaryDetailView: View {
 						if let source = entry.source, !source.isEmpty {
 							Text(source)
 								.font(.system(size: 11, weight: .medium))
-								.foregroundStyle(.secondary)
+								.foregroundStyle(PanelPalette.secondaryText)
 								.padding(.horizontal, 7)
 								.padding(.vertical, 2)
-								.background(.quaternary, in: Capsule())
+								.background(PanelPalette.chipFill, in: Capsule())
 						}
 					}
 
@@ -68,11 +68,11 @@ private struct DictionaryDetailView: View {
 									if let label = phonetic.label, !label.isEmpty {
 										Text(label)
 											.font(.system(size: 11, weight: .semibold))
-											.foregroundStyle(.secondary)
+											.foregroundStyle(PanelPalette.secondaryText)
 									}
 									Text(phonetic.text)
 										.font(.system(size: max(12, fontSize - 1), design: .monospaced))
-										.foregroundStyle(.secondary)
+										.foregroundStyle(PanelPalette.secondaryText)
 								}
 							}
 						}
@@ -96,7 +96,7 @@ private struct DictionaryDetailView: View {
 									HStack(alignment: .top, spacing: 6) {
 										Text("\(senseIdx + 1).")
 											.font(.system(size: fontSize, weight: .medium))
-											.foregroundStyle(.secondary)
+											.foregroundStyle(PanelPalette.secondaryText)
 										Text(sense.definition)
 											.font(.system(size: fontSize))
 											.fixedSize(horizontal: false, vertical: true)
@@ -106,11 +106,11 @@ private struct DictionaryDetailView: View {
 										VStack(alignment: .leading, spacing: 2) {
 											Text("“\(example.text)”")
 												.font(.system(size: max(11, fontSize - 1)).italic())
-												.foregroundStyle(.secondary)
+												.foregroundStyle(PanelPalette.secondaryText)
 											if let translation = example.translation, !translation.isEmpty {
 												Text(translation)
 													.font(.system(size: max(11, fontSize - 1.5)))
-													.foregroundStyle(.tertiary)
+													.foregroundStyle(PanelPalette.tertiaryText)
 											}
 										}
 										.padding(.leading, 18)
@@ -119,7 +119,7 @@ private struct DictionaryDetailView: View {
 									if !sense.synonyms.isEmpty {
 										Text("Synonyms: \(sense.synonyms.joined(separator: ", "))")
 											.font(.system(size: max(11, fontSize - 2)))
-											.foregroundStyle(.secondary)
+											.foregroundStyle(PanelPalette.secondaryText)
 											.padding(.leading, 18)
 									}
 								}
@@ -167,8 +167,9 @@ private struct FilePreviewDetailView: View {
 					.multilineTextAlignment(.center)
 					.textSelection(.enabled)
 
-				Divider()
-					.opacity(0.45)
+				Rectangle()
+					.fill(PanelPalette.divider)
+					.frame(height: 1)
 
 				VStack(alignment: .leading, spacing: 8) {
 					metadataRow(label: "Kind", value: isDir ? "Folder" : fileExtensionKind)
@@ -201,7 +202,7 @@ private struct FilePreviewDetailView: View {
 		VStack(alignment: .leading, spacing: 2) {
 			Text(label)
 				.font(.system(size: 11, weight: .medium))
-				.foregroundStyle(.secondary)
+				.foregroundStyle(PanelPalette.secondaryText)
 			Text(value)
 				.font(.system(size: max(11.5, fontSize - 1)))
 				.foregroundStyle(.primary)
