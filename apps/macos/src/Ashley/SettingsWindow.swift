@@ -15,15 +15,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
 		let window = NSWindow(
 			contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
-			styleMask: [.titled, .closable, .miniaturizable, .resizable],
+			styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
 			backing: .buffered,
 			defer: false
 		)
 		window.title = "Ashley Settings"
-		window.minSize = NSSize(width: 540, height: 380)
+		window.toolbarStyle = .unified
+		// Keep an empty `NSToolbar` installed after `.toolbar(removing: .sidebarToggle)` removes
+		// the default sidebar toggle item, preserving the unified titlebar height and detail-pane
+		// title alignment.
+		window.toolbar = NSToolbar(identifier: "AshleySettingsToolbar")
 		window.isReleasedWhenClosed = false
+		// `NavigationSplitView` requires `.fullSizeContentView` and `NSHostingController` so its
+		// full-height sidebar and tracking divider integrate cleanly into the unified titlebar.
+		window.contentViewController = NSHostingController(
+			rootView: SettingsView(controller: controller)
+		)
+		window.setContentSize(NSSize(width: 640, height: 480))
 		window.center()
-		window.contentView = NSHostingView(rootView: SettingsView(controller: controller))
 
 		super.init(window: window)
 		window.delegate = self
@@ -55,61 +64,67 @@ private struct SettingsView: View {
 
 	var body: some View {
 		let view = controller.viewState
-		if let schema = view.settingsSchema {
-			NavigationSplitView {
-				List(schema.groups, id: \.id, selection: $selectedGroupID) { group in
-					Label(group.title, systemImage: iconName(forGroup: group.id))
-						.tag(group.id)
-				}
-				.listStyle(.sidebar)
-				.navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 210)
-			} detail: {
-				VStack(spacing: 0) {
-					if let status = view.statusMessage {
-						HStack(spacing: 8) {
-							Image(systemName: "exclamationmark.triangle.fill")
-								.foregroundStyle(.orange)
-							Text(status)
-								.font(.system(size: 12))
-							Spacer()
-						}
-						.padding(.horizontal, 16)
-						.padding(.vertical, 8)
-						.background(Color.orange.opacity(0.14))
+		Group {
+			if let schema = view.settingsSchema {
+				NavigationSplitView(columnVisibility: .constant(.all)) {
+					List(schema.groups, id: \.id, selection: $selectedGroupID) { group in
+						Label(group.title, systemImage: iconName(forGroup: group.id))
+							.tag(group.id)
 					}
+					.listStyle(.sidebar)
+					// Keep `.toolbar(removing: .sidebarToggle)` before `.navigationSplitViewColumnWidth`
+					// so SwiftUI preserves the sidebar width constraints.
+					.toolbar(removing: .sidebarToggle)
+					.navigationSplitViewColumnWidth(min: 150, ideal: 170, max: 210)
+				} detail: {
+					VStack(spacing: 0) {
+						if let status = view.statusMessage {
+							HStack(spacing: 8) {
+								Image(systemName: "exclamationmark.triangle.fill")
+									.foregroundStyle(.orange)
+								Text(status)
+									.font(.system(size: 12))
+								Spacer()
+							}
+							.padding(.horizontal, 16)
+							.padding(.vertical, 8)
+							.background(Color.orange.opacity(0.14))
+						}
 
-					if let group = activeGroup(in: schema) {
-						Form {
-							Section(group.title) {
-								ForEach(group.fields, id: \.key) { field in
-									SettingFieldRow(field: field) { newValue in
-										controller.dispatch(
-											.updateSetting(key: field.key, value: newValue)
-										)
+						if let group = activeGroup(in: schema) {
+							Form {
+								Section(group.title) {
+									ForEach(group.fields, id: \.key) { field in
+										SettingFieldRow(field: field) { newValue in
+											controller.dispatch(
+												.updateSetting(key: field.key, value: newValue)
+											)
+										}
+									}
+								}
+
+								if group.id == "general" {
+									Section("macOS Permissions") {
+										accessibilityRow
 									}
 								}
 							}
-
-							if group.id == "general" {
-								Section("macOS Permissions") {
-									accessibilityRow
-								}
-							}
+							.formStyle(.grouped)
 						}
-						.formStyle(.grouped)
 					}
 				}
-			}
-			.onAppear {
-				if selectedGroupID == nil {
-					selectedGroupID = schema.groups.first?.id
+				.onAppear {
+					if selectedGroupID == nil {
+						selectedGroupID = schema.groups.first?.id
+					}
 				}
+			} else {
+				Text("Settings unavailable")
+					.foregroundStyle(.secondary)
+					.frame(maxWidth: .infinity, maxHeight: .infinity)
 			}
-		} else {
-			Text("Settings unavailable")
-				.foregroundStyle(.secondary)
-				.frame(maxWidth: .infinity, maxHeight: .infinity)
 		}
+		.frame(minWidth: 540, minHeight: 380)
 	}
 
 	private var accessibilityRow: some View {
