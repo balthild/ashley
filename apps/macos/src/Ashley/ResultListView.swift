@@ -46,23 +46,63 @@ enum ResultListMetrics {
 	/// so `LauncherPanel` can size accurately before SwiftUI finishes layout.
 	static func estimatedHeight(for rows: [ResultRow], config: Config) -> CGFloat {
 		guard !rows.isEmpty else { return 0 }
-		let fontSize = CGFloat(config.fontSize)
-		let titleLineHeight = singleLineHeight(forSize: fontSize)
-		let subtitleLineHeight = singleLineHeight(forSize: max(10, fontSize - 2.5))
-		let icon = iconSize(for: config)
-		let pad = verticalPadding(for: config)
+		let metrics = rowFontMetrics(for: config)
 
 		var total = listVerticalPadding * 2
 		for (index, row) in rows.enumerated() {
-			let hasSubtitle = row.subtitle.map { !$0.isEmpty } ?? false
-			let textHeight =
-				hasSubtitle ? (titleLineHeight + 2 + subtitleLineHeight) : titleLineHeight
-			total += max(icon, textHeight) + (pad * 2)
+			total += estimatedRowHeight(for: row, metrics: metrics)
 			if index > 0 {
 				total += rowSpacing
 			}
 		}
 		return ceil(total)
+	}
+
+	/// Estimates the vertical range of the row at `targetIndex` inside the scroll
+	/// content coordinate space (`y = 0` at the top of `listVerticalPadding`).
+	static func estimatedRowRange(
+		at targetIndex: Int,
+		in rows: [ResultRow],
+		config: Config
+	) -> (minY: CGFloat, maxY: CGFloat)? {
+		guard rows.indices.contains(targetIndex) else { return nil }
+		let metrics = rowFontMetrics(for: config)
+
+		var y = listVerticalPadding
+		for index in 0...targetIndex {
+			let rowHeight = estimatedRowHeight(for: rows[index], metrics: metrics)
+			if index == targetIndex {
+				return (minY: y, maxY: y + rowHeight)
+			}
+			y += rowHeight + rowSpacing
+		}
+		return nil
+	}
+
+	private struct RowFontMetrics {
+		let titleLineHeight: CGFloat
+		let subtitleLineHeight: CGFloat
+		let iconSize: CGFloat
+		let verticalPadding: CGFloat
+	}
+
+	private static func rowFontMetrics(for config: Config) -> RowFontMetrics {
+		let fontSize = CGFloat(config.fontSize)
+		return RowFontMetrics(
+			titleLineHeight: singleLineHeight(forSize: fontSize),
+			subtitleLineHeight: singleLineHeight(forSize: max(10, fontSize - 2.5)),
+			iconSize: iconSize(for: config),
+			verticalPadding: verticalPadding(for: config)
+		)
+	}
+
+	private static func estimatedRowHeight(for row: ResultRow, metrics: RowFontMetrics) -> CGFloat {
+		let hasSubtitle = row.subtitle.map { !$0.isEmpty } ?? false
+		let textHeight =
+			hasSubtitle
+			? (metrics.titleLineHeight + 2 + metrics.subtitleLineHeight)
+			: metrics.titleLineHeight
+		return max(metrics.iconSize, textHeight) + (metrics.verticalPadding * 2)
 	}
 
 	private static func singleLineHeight(forSize size: CGFloat) -> CGFloat {
@@ -74,12 +114,25 @@ enum ResultListMetrics {
 /// Scrollable list of ranked `ResultRow` items with native icons, secondary
 /// metadata, matched bilingual alias indicators, and UTF-8 highlight spans.
 struct ResultListView: View {
+	private nonisolated static let contentCoordinateSpace = "resultListContent"
+
 	let rows: [ResultRow]
 	let selectedIndex: UInt32?
 	let config: Config
 	let onSelect: (UInt32) -> Void
 	let onConfirm: () -> Void
 	let onContentHeightChange: (CGFloat, ListLayoutKey) -> Void
+
+	@State private var scrollPosition = ScrollPosition()
+	@State private var scrollGeometry = ScrollGeometry(
+		contentOffset: .zero,
+		contentSize: .zero,
+		contentInsets: EdgeInsets(),
+		containerSize: .zero
+	)
+	@State private var measuredFramesKey: ListLayoutKey?
+	@State private var rowRanges: [String: (minY: CGFloat, maxY: CGFloat)] = [:]
+	@State private var pendingScrollRowID: String?
 
 	private var baseFontSize: CGFloat {
 		CGFloat(config.fontSize)
@@ -98,54 +151,151 @@ struct ResultListView: View {
 		let key: ListLayoutKey
 	}
 
+	private struct MeasuredRowRange: Equatable, Sendable {
+		let minY: CGFloat
+		let maxY: CGFloat
+		let key: ListLayoutKey
+	}
+
 	private var layoutKey: ListLayoutKey {
 		ListLayoutKey(rows: rows, config: config)
 	}
 
 	var body: some View {
 		let currentLayoutKey = layoutKey
-		ScrollViewReader { proxy in
-			ScrollView(.vertical) {
-				LazyVStack(spacing: ResultListMetrics.rowSpacing) {
-					ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-						let isSelected = selectedIndex == UInt32(index)
-						ResultRowCell(
-							row: row,
-							isSelected: isSelected,
-							fontSize: baseFontSize,
-							verticalPadding: verticalPadding,
-							iconSize: iconSize
+		ScrollView(.vertical) {
+			LazyVStack(spacing: ResultListMetrics.rowSpacing) {
+				ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+					let isSelected = selectedIndex == UInt32(index)
+					let rowID = row.id
+					ResultRowCell(
+						row: row,
+						isSelected: isSelected,
+						fontSize: baseFontSize,
+						verticalPadding: verticalPadding,
+						iconSize: iconSize
+					)
+					.id(rowID)
+					.contentShape(Rectangle())
+					.onTapGesture(count: 2) {
+						onSelect(UInt32(index))
+						onConfirm()
+					}
+					.onTapGesture(count: 1) {
+						onSelect(UInt32(index))
+					}
+					.onGeometryChange(for: MeasuredRowRange.self) { proxy in
+						let frame = proxy.frame(in: .named(Self.contentCoordinateSpace))
+						return MeasuredRowRange(
+							minY: frame.minY,
+							maxY: frame.maxY,
+							key: currentLayoutKey
 						)
-						.id(row.id)
-						.contentShape(Rectangle())
-						.onTapGesture(count: 2) {
-							onSelect(UInt32(index))
-							onConfirm()
-						}
-						.onTapGesture(count: 1) {
-							onSelect(UInt32(index))
-						}
+					} action: { measured in
+						recordRowRange(measured, for: rowID)
 					}
 				}
-				.padding(.horizontal, 8)
-				.padding(.vertical, ResultListMetrics.listVerticalPadding)
-				.onGeometryChange(for: MeasuredHeight.self) { proxy in
-					MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
-				} action: { measured in
-					onContentHeightChange(measured.height, measured.key)
-				}
 			}
-			.scrollBounceBehavior(.basedOnSize)
-			.onChange(of: selectedIndex) { _, newValue in
-				guard let idx = newValue.map(Int.init), rows.indices.contains(idx) else { return }
-				withAnimation(.easeOut(duration: 0.08)) {
-					proxy.scrollTo(rows[idx].id)
-				}
+			.padding(.horizontal, 8)
+			.padding(.vertical, ResultListMetrics.listVerticalPadding)
+			.coordinateSpace(name: Self.contentCoordinateSpace)
+			.onGeometryChange(for: MeasuredHeight.self) { proxy in
+				MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
+			} action: { measured in
+				onContentHeightChange(measured.height, measured.key)
 			}
-			.onChange(of: rows.first?.id) { _, firstID in
-				guard selectedIndex == 0, let firstID else { return }
-				proxy.scrollTo(firstID, anchor: .top)
+		}
+		.scrollPosition($scrollPosition)
+		.scrollBounceBehavior(.basedOnSize)
+		.onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, newGeometry in
+			scrollGeometry = newGeometry
+		}
+		.onChange(of: currentLayoutKey) { _, newKey in
+			if measuredFramesKey != newKey {
+				measuredFramesKey = newKey
+				rowRanges.removeAll(keepingCapacity: true)
 			}
+		}
+		.onChange(of: selectedIndex) { _, newValue in
+			guard let idx = newValue.map(Int.init), rows.indices.contains(idx) else { return }
+			scrollRowIntoView(at: idx, animated: true)
+		}
+		.onChange(of: rows.first?.id) { _, firstID in
+			guard selectedIndex == 0, firstID != nil else { return }
+			pendingScrollRowID = nil
+			scrollPosition.scrollTo(edge: .top)
+		}
+	}
+
+	private func recordRowRange(_ measured: MeasuredRowRange, for rowID: String) {
+		if measuredFramesKey != measured.key {
+			measuredFramesKey = measured.key
+			rowRanges.removeAll(keepingCapacity: true)
+		}
+		rowRanges[rowID] = (minY: measured.minY, maxY: measured.maxY)
+
+		// If keyboard navigation jumped to an unmaterialized row using estimated metrics,
+		// refine the scroll position once SwiftUI reports the row's actual frame.
+		if pendingScrollRowID == rowID,
+			let idx = selectedIndex.map(Int.init),
+			rows.indices.contains(idx),
+			rows[idx].id == rowID
+		{
+			pendingScrollRowID = nil
+			scrollRowIntoView(at: idx, animated: false)
+		}
+	}
+
+	private func scrollRowIntoView(at index: Int, animated: Bool) {
+		let rowID = rows[index].id
+		let containerHeight = scrollGeometry.containerSize.height
+		guard containerHeight > 0 else { return }
+
+		let measuredRange = measuredFramesKey == layoutKey ? rowRanges[rowID] : nil
+		let rowRange: (minY: CGFloat, maxY: CGFloat)
+		if let measuredRange {
+			rowRange = measuredRange
+			pendingScrollRowID = nil
+		} else if let estimated = ResultListMetrics.estimatedRowRange(
+			at: index,
+			in: rows,
+			config: config
+		) {
+			rowRange = estimated
+			pendingScrollRowID = rowID
+		} else {
+			return
+		}
+
+		// Add the list's vertical padding as scroll breathing room so newly revealed
+		// items never sit flush against the top or bottom scroll edges.
+		let edgeMargin = ResultListMetrics.listVerticalPadding
+		let viewportTop = scrollGeometry.visibleRect.minY
+		let viewportBottom = scrollGeometry.visibleRect.maxY
+		let maxOffset = max(0, scrollGeometry.contentSize.height - containerHeight)
+
+		let desiredTop = rowRange.minY - edgeMargin
+		let desiredBottom = rowRange.maxY + edgeMargin
+
+		let targetOffsetY: CGFloat?
+		if desiredTop < viewportTop {
+			targetOffsetY = max(0, desiredTop - scrollGeometry.contentInsets.top)
+		} else if desiredBottom > viewportBottom {
+			let bottomAligned = desiredBottom - containerHeight - scrollGeometry.contentInsets.top
+			targetOffsetY = min(maxOffset, max(0, bottomAligned))
+		} else {
+			targetOffsetY = nil
+		}
+
+		guard let targetOffsetY, abs(targetOffsetY - scrollGeometry.contentOffset.y) > 0.5 else {
+			return
+		}
+		if animated {
+			withAnimation(.easeOut(duration: 0.08)) {
+				scrollPosition.scrollTo(y: targetOffsetY)
+			}
+		} else {
+			scrollPosition.scrollTo(y: targetOffsetY)
 		}
 	}
 }
