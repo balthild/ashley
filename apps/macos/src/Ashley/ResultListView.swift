@@ -133,6 +133,8 @@ struct ResultListView: View {
 	@State private var measuredFramesKey: ListLayoutKey?
 	@State private var rowRanges: [String: (minY: CGFloat, maxY: CGFloat)] = [:]
 	@State private var pendingScrollRowID: String?
+	@State private var lastClickedRowID: String?
+	@State private var lastClickUptime: TimeInterval = 0
 
 	private var baseFontSize: CGFloat {
 		CGFloat(config.fontSize)
@@ -177,12 +179,11 @@ struct ResultListView: View {
 					)
 					.id(rowID)
 					.contentShape(Rectangle())
-					.onTapGesture(count: 2) {
-						onSelect(UInt32(index))
-						onConfirm()
-					}
-					.onTapGesture(count: 1) {
-						onSelect(UInt32(index))
+					.onTapGesture {
+						// Handle double-click inside a single tap gesture instead of pairing
+						// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
+						// selection by the system double-click interval.
+						handleRowClick(rowID: rowID, index: index, wasSelected: isSelected)
 					}
 					.onGeometryChange(for: MeasuredRowRange.self) { proxy in
 						let frame = proxy.frame(in: .named(Self.contentCoordinateSpace))
@@ -224,6 +225,22 @@ struct ResultListView: View {
 			guard selectedIndex == 0, firstID != nil else { return }
 			pendingScrollRowID = nil
 			scrollPosition.scrollTo(edge: .top)
+		}
+	}
+
+	private func handleRowClick(rowID: String, index: Int, wasSelected: Bool) {
+		let now = ProcessInfo.processInfo.systemUptime
+		let isDoubleClick =
+			wasSelected
+			&& lastClickedRowID == rowID
+			&& (now - lastClickUptime) <= NSEvent.doubleClickInterval
+		onSelect(UInt32(index))
+		if isDoubleClick {
+			lastClickedRowID = nil
+			onConfirm()
+		} else {
+			lastClickedRowID = rowID
+			lastClickUptime = now
 		}
 	}
 
