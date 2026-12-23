@@ -92,13 +92,14 @@ source) and a `DictionaryProvider` trait.
   are hidden so it still presents as a floating launcher card.
   - **Window rim highlight, rounded clipping, and Liquid Glass**: `.titled`, `.fullSizeContentView`,
     and `isOpaque = true` are required on macOS 15 to preserve the native rim highlight and let the
-    window clip a `.behindWindow` `NSVisualEffectView` (`hudWindow` material) to its own rounded
-    corners. `.borderless` and `isOpaque = false` drop the rim highlight, and `layer.cornerRadius`
-    does not clip the behind-window material. On macOS 26+, `LauncherPanel` checks `#available(macOS
-    26.0, *)` at runtime and embeds the `NSHostingView` via `NSGlassEffectView.contentView` (with
-    `isOpaque = false`, `backgroundColor = .clear`) instead of `addSubview` so glass z-ordering
-    stays intact. Because `.fullSizeContentView` makes AppKit report the hidden title bar as a
-    safe-area inset, `NSHostingView.safeAreaRegions` must be cleared to `[]` on both OS versions.
+    window clip a `.behindWindow` `NSVisualEffectView` (`popover` material, matching high-contrast
+    floating panels over dark backgrounds) to its own rounded corners. `.borderless` and `isOpaque =
+    false` drop the rim highlight, and `layer.cornerRadius` does not clip the behind-window
+    material. On macOS 26+, `LauncherPanel` checks `#available(macOS 26.0, *)` at runtime and embeds
+    the `NSHostingView` via `NSGlassEffectView.contentView` (with `isOpaque = false`,
+    `backgroundColor = .clear`) instead of `addSubview` so glass z-ordering stays intact. Because
+    `.fullSizeContentView` makes AppKit report the hidden title bar as a safe-area inset,
+    `NSHostingView.safeAreaRegions` must be cleared to `[]` on both OS versions.
   - **LaunchServices and TCC**: Always launch the bundled app via LaunchServices (`open -n`, as
     `make macos-run` does). Running `Ashley.app/Contents/MacOS/Ashley` directly bypasses
     LaunchServices and can silently suppress macOS TCC permission prompts.

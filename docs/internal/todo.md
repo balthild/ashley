@@ -215,8 +215,8 @@ What exists:
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
   window buttons, and `hostingView.safeAreaRegions = []`. On macOS 26+ it embeds the SwiftUI host in
   `NSGlassEffectView.contentView`; on macOS 15 it keeps `isOpaque = true` + `.behindWindow`
-  `NSVisualEffectView` (`hudWindow`) so the native rim highlight and rounded-corner clipping stay
-  intact.
+  `NSVisualEffectView` (`popover`) so the native rim highlight, rounded-corner clipping, and
+  contrast over dark windows stay intact.
 - `Makefile` drives builds, signing (`macos-signing-cert`, `macos-app`, `macos-sign`,
   `macos-build`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
   (`macos-reset-permissions`).

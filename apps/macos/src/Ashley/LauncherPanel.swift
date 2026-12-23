@@ -58,23 +58,19 @@ final class LauncherPanel: NSPanel {
 			contentView = glassView
 		} else {
 			// On macOS 15, an opaque titled window preserves the native rim highlight while
-			// letting a `.behindWindow` `NSVisualEffectView` clip cleanly to the window shape.
+			// letting a `.behindWindow` `NSVisualEffectView` (`.popover`) clip cleanly to
+			// the window shape and stay legible over dark windows.
 			isOpaque = true
 			backgroundColor = .windowBackgroundColor
 
 			let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: contentRect.size))
-			visualEffect.material = .hudWindow
+			visualEffect.material = .popover
 			visualEffect.blendingMode = .behindWindow
 			visualEffect.state = .active
 
-			hostingView.translatesAutoresizingMaskIntoConstraints = false
+			hostingView.frame = visualEffect.bounds
+			hostingView.autoresizingMask = [.width, .height]
 			visualEffect.addSubview(hostingView)
-			NSLayoutConstraint.activate([
-				hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-				hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
-				hostingView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-				hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
-			])
 
 			contentView = visualEffect
 		}
