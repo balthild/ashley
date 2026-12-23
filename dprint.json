@@ -2,6 +2,7 @@
 	"excludes": [
 		"!/.vscode",
 		"*.lock",
+		"apps/macos/build",
 	],
 	"useTabs": true,
 	"indentWidth": 2,

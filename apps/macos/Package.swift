@@ -18,12 +18,20 @@ let package = Package(
 		.executable(name: "Ashley", targets: ["Ashley"])
 	],
 	targets: [
-		.systemLibrary(name: "CAshley", path: "src/CAshley"),
+		.systemLibrary(name: "ashley_ffiFFI", path: "build/generated/CAshley"),
+		.target(
+			name: "AshleyFFI",
+			dependencies: ["ashley_ffiFFI"],
+			path: "build/generated/AshleyFFI",
+			linkerSettings: [
+				.unsafeFlags(["-L", rustLibraryDirectory]),
+				.linkedLibrary("ashley_ffi"),
+			]
+		),
 		.target(
 			name: "AshleyBridge",
-			dependencies: ["CAshley"],
-			path: "src/Bridge",
-			linkerSettings: [.unsafeFlags(["-L", rustLibraryDirectory])]
+			dependencies: ["AshleyFFI"],
+			path: "src/Bridge"
 		),
 		.executableTarget(
 			name: "Ashley",

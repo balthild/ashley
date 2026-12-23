@@ -16,6 +16,7 @@ ashley-match = { path = "crates/ashley-match" }
 ashley-platform = { path = "crates/ashley-platform" }
 nucleo-matcher = "0.3.1"
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
+uniffi = "=0.32.2"
 
 [workspace.lints.rust]
 missing_docs = "warn"

@@ -7,6 +7,13 @@ targets = [
 	"aarch64-pc-windows-msvc",
 ]
 
+[advisories]
+ignore = [
+	# Transitive build-time-only dep of uniffi_bindgen 0.32.2 via askama_derive
+	# (not linked into libashley_ffi.a); no upstream upgrade available yet.
+	{ id = "RUSTSEC-2026-0374", reason = "unmaintained basic-toml pulled only by uniffi_bindgen -> askama_derive" },
+]
+
 [bans]
 multiple-versions = "allow"
 std-replacements.level = "warn"

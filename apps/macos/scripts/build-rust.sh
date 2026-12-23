@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Builds the Rust static library for macOS into
-# apps/macos/build/lib/libashley_ffi.a. `make macos-rust` supplies ARCHS and
+# apps/macos/build/lib/libashley_ffi.a and regenerates UniFFI Swift bindings
+# under apps/macos/build/generated/. `make macos-rust` supplies ARCHS and
 # CONFIGURATION. The fallbacks below only apply when it is run by hand.
 
 set -euo pipefail
@@ -54,3 +55,29 @@ out_dir="$root/apps/macos/build/lib"
 mkdir -p "$out_dir"
 
 lipo -create "${slices[@]}" -output "$out_dir/libashley_ffi.a"
+
+# Generate Swift bindings from the first single-architecture slice (universal
+# archives are not parsed directly by uniffi-bindgen).
+generated_root="$root/apps/macos/build/generated"
+tmp_dir="$generated_root/.tmp"
+c_dir="$generated_root/CAshley"
+swift_dir="$generated_root/AshleyFFI"
+
+rm -rf "$tmp_dir" "$c_dir" "$swift_dir"
+mkdir -p "$tmp_dir" "$c_dir" "$swift_dir"
+
+(
+	cd "$root" && "$cargo" run \
+		--package ashley-ffi \
+		--features bindgen-cli \
+		--bin uniffi-bindgen -- \
+		generate \
+		--library "${slices[0]}" \
+		--language swift \
+		--out-dir "$tmp_dir"
+)
+
+mv "$tmp_dir/ashley_ffiFFI.h" "$c_dir/ashley_ffiFFI.h"
+mv "$tmp_dir/ashley_ffiFFI.modulemap" "$c_dir/module.modulemap"
+mv "$tmp_dir/ashley_ffi.swift" "$swift_dir/ashley_ffi.swift"
+rm -rf "$tmp_dir"

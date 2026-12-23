@@ -16,6 +16,7 @@ pub mod mode;
 pub mod state;
 pub mod view;
 
+pub use ashley_dict as dict;
 pub use config::{
 	Config, ConfigError, FuzzyPinyinConfig, SettingField, SettingGroup, SettingKind, SettingOption,
 	SettingValue, SettingsSchema, UiDensity,
