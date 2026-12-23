@@ -14,8 +14,10 @@ ashley-dict = { path = "crates/ashley-dict" }
 ashley-ffi = { path = "crates/ashley-ffi" }
 ashley-match = { path = "crates/ashley-match" }
 ashley-platform = { path = "crates/ashley-platform" }
+ignore = "0.4.35"
 nucleo-matcher = "0.3.1"
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
+plist = { version = "1.11.0", default-features = false }
 uniffi = "=0.32.2"
 
 [workspace.lints.rust]

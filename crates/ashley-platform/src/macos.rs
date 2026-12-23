@@ -1,6 +1,8 @@
 //! macOS platform backend.
 //!
-//! Planned responsibilities: bilingual `.app` bundle scanning (`Info.plist`
-//! plus `en.lproj` / `zh_CN.lproj` / `zh-Hans.lproj` `InfoPlist.strings`),
-//! window switching via Accessibility (`AXUIElement`), system dictionary
-//! lookups via `DCSCopyTextDefinition`, icon extraction, and effect dispatch.
+//! Provides bilingual `.app` bundle scanning (`Info.plist`, `InfoPlist.loctable`,
+//! and `.lproj/InfoPlist.strings`), window switching via Accessibility
+//! (`AXUIElement`), system dictionary lookups via `DCSCopyTextDefinition`,
+//! and side-effect execution.
+
+pub mod apps;
