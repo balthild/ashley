@@ -89,8 +89,6 @@ Dependencies point one way. `match` and `dict` are leaves.
 
 ## 5. Choices not yet wired in
 
-- **Global hotkey**: Carbon `RegisterEventHotKey` or `global-hotkey` crate on macOS;
-  `RegisterHotKey` on Windows.
 - **Offline cross-platform dictionary**: SQLite (ECDICT) or MDX provider behind `DictionaryProvider`
   alongside macOS `DCSCopyTextDefinition`.
 - **Persistence**: TOML or JSON config file in the platform config directory, plus local frecency
@@ -119,12 +117,13 @@ Dependencies point one way. `match` and `dict` are leaves.
 
 ### P2 - macOS platform backend
 
-- [ ] Bilingual `.app` bundle scanner (`Info.plist` + `en.lproj` / `zh_CN.lproj` / `zh-Hans.lproj`)
-- [ ] Window enumeration and switching via Accessibility (`AXUIElement` + `AXRaise` / `AXMain`)
-- [ ] System dictionary provider via `DCSCopyTextDefinition`
-- [ ] App and file icon extraction with disk/memory caching
-- [ ] File search backend for `f ` mode
-- [ ] Global hotkey registration and multi-monitor cursor-screen placement
+- [x] Bilingual `.app` bundle scanner (`Info.plist` + `InfoPlist.loctable` + `en.lproj` /
+      `zh_CN.lproj` / `zh-Hans.lproj`)
+- [x] Window enumeration and switching via Accessibility (`AXUIElement` + `AXRaise` / `AXMain`)
+- [x] System dictionary provider via `DCSCopyTextDefinition`
+- [x] App and file icon extraction with disk/memory caching
+- [x] File search backend for `f ` mode
+- [x] Global hotkey registration and multi-monitor cursor-screen placement
 
 ### P3 - macOS native UI
 
@@ -195,12 +194,18 @@ What exists:
   validation, `InputEvent` / `ViewState` / `Effect` models, and the pure `LauncherState::step` state
   machine (including request-ID stale-response dropping, split detail panes, and filterable context
   action menus).
-- `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version` and `LauncherSession`
-  over UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).
-- `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (under
-  `apps/macos/build/generated/`), `AshleyBridge`, and `Ashley` (`LauncherPanel`, `ContentView`,
-  `AshleyApp`), plus `Info.plist` and scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and
-  `create-signing-cert.sh`.
+- `ashley-platform` implements macOS bilingual `.app` discovery (`Info.plist`, `InfoPlist.loctable`,
+  and `.lproj/InfoPlist.strings`), Accessibility window enumeration and switching
+  (`CGWindowListCopyWindowInfo` + `AXUIElement`), `MacSystemDictionary` (`DCSCopyTextDefinition`),
+  cross-platform `ignore`-backed scoped file search, and macOS side-effect execution.
+- `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version`, `LauncherSession`,
+  and `platform_*` adapters over UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary
+  (`bindgen-cli`).
+- `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (linking
+  `CoreFoundation`, `CoreServices`, `CoreGraphics`, and `ApplicationServices`), `AshleyBridge`, and
+  `Ashley` (`LauncherPanel` with cursor-screen top-anchored placement, `HotKeyManager` via Carbon,
+  `IconCache` with memory + disk PNG caching, `ContentView`, `AshleyApp`), plus `Info.plist` and
+  scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
   window buttons, `isOpaque = true`, `hostingView.safeAreaRegions = []`, and an `NSVisualEffectView`
   (`hudWindow` behind window) so the native rim highlight and rounded-corner clipping stay intact.
@@ -213,9 +218,11 @@ What exists:
 
 What is verified:
 
-- `cargo check --workspace`, `cargo test --workspace` (25 unit tests across `ashley-dict`,
-  `ashley-match`, `ashley-core`, and `ashley-ffi`), `cargo clippy --all-targets`, `cargo fmt --all
-  --check`, and `dprint check` pass with zero warnings.
+- `cargo check --workspace`, `cargo test --workspace` (31 unit tests across `ashley-dict`,
+  `ashley-match`, `ashley-core`, `ashley-platform`, and `ashley-ffi`, including live macOS checks
+  for `Calculator.app`/`Finder.app` bilingual aliases, `DCSCopyTextDefinition`, window enumeration,
+  and file search), `cargo clippy --all-targets`, `cargo fmt --all --check`, and `dprint check` pass
+  with zero warnings.
 - `make macos-build` builds `apps/macos/build/lib/libashley_ffi.a`, regenerates UniFFI Swift
   bindings, and assembles `apps/macos/build/Ashley.app`.
 - `codesign --verify --verbose=2 apps/macos/build/Ashley.app` reports a valid ad-hoc signature.
@@ -235,9 +242,10 @@ fullscreen Space overlay, native rim highlight, and vibrancy on screen.
 
 ### Next step
 
-Begin P2: implement `ashley-platform::macos` (bilingual `.app` bundle discovery, Accessibility
-window enumeration/switching, `DCSCopyTextDefinition` system dictionary provider, icon caching,
-scoped file search, and global hotkey + cursor-screen placement).
+Begin P3: build the macOS native UI in `apps/macos` (IME-safe search bar with mode pill, result list
+with icons and highlight spans, horizontal split detail pane for dictionary entries and file
+previews, keyboard-driven `Cmd+K` context action menu, and schema-driven settings window) wired to
+`LauncherSession` and the P2 platform adapters.
 
 ## 12. Resuming in a fresh session
 

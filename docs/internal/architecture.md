@@ -56,10 +56,12 @@ preserving 100% native window behavior, zero WebView overhead, and first-class C
 Existing launchers often fail bilingual users in two ways: they drop localised application names,
 and they feed flattened pinyin strings into generic fuzzy matchers.
 
-- **Bilingual app records**: On macOS, discovery reads `Info.plist` plus `en.lproj` and
-  `zh_CN.lproj` / `zh-Hans.lproj` `InfoPlist.strings` and stores all names as aliases on one record.
-  On Windows, discovery will combine `.lnk` localised names, executable version info, and UWP
-  `AppxManifest.xml` resources.
+- **Bilingual app records**: On macOS, discovery reads `Info.plist`, modern
+  `Contents/Resources/InfoPlist.loctable` binary plists (used by system apps such as Finder and
+  Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8
+  `.strings`) across English and Chinese locales, storing all distinct names as aliases on one
+  record. On Windows, discovery will combine `.lnk` localised names, executable version info, and
+  UWP `AppxManifest.xml` resources.
 - **Syllable-aware polyphone matching**: Inspired by PinIn's element graph, `ashley-match` compiles
   each candidate character once into a syllable graph carrying deduplicated `(full, initial, final)`
   readings from `pinyin` (`plain` + `heteronym`) plus high-frequency overrides, avoiding exponential
@@ -98,8 +100,15 @@ source) and a `DictionaryProvider` trait.
   - **LaunchServices and TCC**: Always launch the bundled app via LaunchServices (`open -n`, as
     `make macos-run` does). Running `Ashley.app/Contents/MacOS/Ashley` directly bypasses
     LaunchServices and can silently suppress macOS TCC permission prompts.
-  - **Window switching**: True window switching requires Accessibility permission and `AXUIElement`
-    (`AXRaise` / `AXMain`) paired with `NSRunningApplication.activate`.
+  - **Window switching**: Window enumeration combines `CGWindowListCopyWindowInfo` (standard desktop
+    layer `0` across Spaces) with Accessibility `AXWindows` (`AXUIElement`) when trusted so real
+    window titles and minimised or off-Space windows are discovered without requiring Screen
+    Recording permission. Raising a window unminimises `AXMinimized`, sets `AXMain`, performs
+    `AXRaise`, and sets `AXFrontmost` on the owning process via `_AXUIElementGetWindow` mapping.
+  - **Global hotkey and placement**: Global hotkeys use Carbon `RegisterEventHotKey` (fires over
+    fullscreen Spaces without Accessibility or Input Monitoring permissions). Summoning anchors the
+    panel horizontally centred near the upper third of the `NSScreen` containing
+    `NSEvent.mouseLocation`, and tier resizing keeps `frame.maxY` fixed so the search bar stays put.
 - **Windows (planned)**: A frameless `WS_EX_TOOLWINDOW` window using DWM Acrylic / Mica and rounded
   corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), positioned on the monitor containing the cursor.
   Window enumeration uses `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`
