@@ -218,7 +218,7 @@ struct ResultListView: View {
 		}
 		.onChange(of: selectedIndex) { _, newValue in
 			guard let idx = newValue.map(Int.init), rows.indices.contains(idx) else { return }
-			scrollRowIntoView(at: idx, animated: true)
+			scrollRowIntoView(at: idx)
 		}
 		.onChange(of: rows.first?.id) { _, firstID in
 			guard selectedIndex == 0, firstID != nil else { return }
@@ -242,11 +242,11 @@ struct ResultListView: View {
 			rows[idx].id == rowID
 		{
 			pendingScrollRowID = nil
-			scrollRowIntoView(at: idx, animated: false)
+			scrollRowIntoView(at: idx)
 		}
 	}
 
-	private func scrollRowIntoView(at index: Int, animated: Bool) {
+	private func scrollRowIntoView(at index: Int) {
 		let rowID = rows[index].id
 		let containerHeight = scrollGeometry.containerSize.height
 		guard containerHeight > 0 else { return }
@@ -290,13 +290,7 @@ struct ResultListView: View {
 		guard let targetOffsetY, abs(targetOffsetY - scrollGeometry.contentOffset.y) > 0.5 else {
 			return
 		}
-		if animated {
-			withAnimation(.easeOut(duration: 0.08)) {
-				scrollPosition.scrollTo(y: targetOffsetY)
-			}
-		} else {
-			scrollPosition.scrollTo(y: targetOffsetY)
-		}
+		scrollPosition.scrollTo(y: targetOffsetY)
 	}
 }
 
