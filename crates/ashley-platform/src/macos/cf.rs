@@ -9,9 +9,12 @@ use core::ptr::{self, NonNull};
 pub(crate) type CFTypeRef = *const c_void;
 pub(crate) type CFIndex = isize;
 pub(crate) type CFStringEncoding = u32;
+pub(crate) type CFNumberType = isize;
 
 /// UTF-8 encoding constant (`kCFStringEncodingUTF8`).
 pub(crate) const K_CF_STRING_ENCODING_UTF8: CFStringEncoding = 0x0800_0100;
+/// Signed 64-bit integer number type (`kCFNumberSInt64Type`).
+pub(crate) const K_CF_NUMBER_SINT64_TYPE: CFNumberType = 4;
 
 /// CoreFoundation `CFRange` measured in UTF-16 code units for `CFString`.
 #[repr(C)]
@@ -23,6 +26,11 @@ pub(crate) struct CFRange {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+	pub(crate) static kCFBooleanTrue: CFTypeRef;
+	pub(crate) static kCFBooleanFalse: CFTypeRef;
+	pub(crate) static kCFTypeDictionaryKeyCallBacks: c_void;
+	pub(crate) static kCFTypeDictionaryValueCallBacks: c_void;
+
 	pub(crate) fn CFRelease(cf: CFTypeRef);
 	pub(crate) fn CFGetTypeID(cf: CFTypeRef) -> usize;
 
@@ -45,6 +53,31 @@ unsafe extern "C" {
 		max_buf_len: CFIndex,
 		used_buf_len: *mut CFIndex,
 	) -> CFIndex;
+
+	pub(crate) fn CFArrayGetTypeID() -> usize;
+	pub(crate) fn CFArrayGetCount(the_array: CFTypeRef) -> CFIndex;
+	pub(crate) fn CFArrayGetValueAtIndex(the_array: CFTypeRef, idx: CFIndex) -> CFTypeRef;
+
+	pub(crate) fn CFDictionaryGetTypeID() -> usize;
+	pub(crate) fn CFDictionaryCreate(
+		allocator: CFTypeRef,
+		keys: *const CFTypeRef,
+		values: *const CFTypeRef,
+		num_values: CFIndex,
+		key_callbacks: *const c_void,
+		value_callbacks: *const c_void,
+	) -> CFTypeRef;
+	pub(crate) fn CFDictionaryGetValue(the_dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef;
+
+	pub(crate) fn CFNumberGetTypeID() -> usize;
+	pub(crate) fn CFNumberGetValue(
+		number: CFTypeRef,
+		the_type: CFNumberType,
+		value_ptr: *mut c_void,
+	) -> u8;
+
+	pub(crate) fn CFBooleanGetTypeID() -> usize;
+	pub(crate) fn CFBooleanGetValue(boolean: CFTypeRef) -> u8;
 }
 
 /// Owned CoreFoundation reference released via `CFRelease` on drop.
@@ -108,7 +141,6 @@ pub(crate) unsafe fn cf_string_to_rust(cf: CFTypeRef) -> Option<String> {
 	if cf.is_null() {
 		return None;
 	}
-	// SAFETY: caller guarantees `cf` is a valid CFTypeRef.
 	if unsafe { CFGetTypeID(cf) != CFStringGetTypeID() } {
 		return None;
 	}
@@ -156,4 +188,91 @@ pub(crate) unsafe fn cf_string_to_rust(cf: CFTypeRef) -> Option<String> {
 	}
 	buf.truncate(written as usize);
 	String::from_utf8(buf).ok()
+}
+
+/// Reads an `i64` from a borrowed `CFNumberRef`.
+///
+/// # Safety
+/// `cf` must either be null or a valid CoreFoundation object pointer.
+pub(crate) unsafe fn cf_number_to_i64(cf: CFTypeRef) -> Option<i64> {
+	if cf.is_null() {
+		return None;
+	}
+	if unsafe { CFGetTypeID(cf) != CFNumberGetTypeID() } {
+		return None;
+	}
+	let mut out: i64 = 0;
+	let ok = unsafe { CFNumberGetValue(cf, K_CF_NUMBER_SINT64_TYPE, (&raw mut out).cast()) };
+	(ok != 0).then_some(out)
+}
+
+/// Reads a `bool` from a borrowed `CFBooleanRef`.
+///
+/// # Safety
+/// `cf` must either be null or a valid CoreFoundation object pointer.
+pub(crate) unsafe fn cf_bool_to_rust(cf: CFTypeRef) -> Option<bool> {
+	if cf.is_null() {
+		return None;
+	}
+	if unsafe { CFGetTypeID(cf) != CFBooleanGetTypeID() } {
+		return None;
+	}
+	Some(unsafe { CFBooleanGetValue(cf) != 0 })
+}
+
+/// Returns the number of elements in a borrowed `CFArrayRef`, or `None` if not an array.
+///
+/// # Safety
+/// `cf` must either be null or a valid CoreFoundation object pointer.
+pub(crate) unsafe fn cf_array_len(cf: CFTypeRef) -> Option<CFIndex> {
+	if cf.is_null() {
+		return None;
+	}
+	if unsafe { CFGetTypeID(cf) != CFArrayGetTypeID() } {
+		return None;
+	}
+	Some(unsafe { CFArrayGetCount(cf) })
+}
+
+/// Returns the element at `idx` from a borrowed `CFArrayRef`.
+///
+/// # Safety
+/// `cf` must be a valid `CFArrayRef` and `0 <= idx < CFArrayGetCount(cf)`.
+pub(crate) unsafe fn cf_array_get(cf: CFTypeRef, idx: CFIndex) -> CFTypeRef {
+	unsafe { CFArrayGetValueAtIndex(cf, idx) }
+}
+
+/// Looks up `key` in a borrowed `CFDictionaryRef`.
+///
+/// # Safety
+/// `dict` must either be null or a valid CoreFoundation object pointer, and `key`
+/// must be a valid `CFTypeRef`.
+pub(crate) unsafe fn cf_dict_get(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef {
+	if dict.is_null() {
+		return ptr::null();
+	}
+	if unsafe { CFGetTypeID(dict) != CFDictionaryGetTypeID() } {
+		return ptr::null();
+	}
+	unsafe { CFDictionaryGetValue(dict, key) }
+}
+
+/// Builds a single-entry owned `CFDictionary`.
+///
+/// # Safety
+/// `key` and `value` must be valid `CFTypeRef` pointers.
+pub(crate) unsafe fn cf_dict_single(key: CFTypeRef, value: CFTypeRef) -> Option<CFRef> {
+	let keys = [key];
+	let values = [value];
+	let raw = unsafe {
+		CFDictionaryCreate(
+			ptr::null(),
+			keys.as_ptr(),
+			values.as_ptr(),
+			1,
+			&raw const kCFTypeDictionaryKeyCallBacks,
+			&raw const kCFTypeDictionaryValueCallBacks,
+		)
+	};
+	unsafe { CFRef::from_owned(raw) }
 }
