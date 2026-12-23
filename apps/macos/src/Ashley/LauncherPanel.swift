@@ -3,6 +3,10 @@ import SwiftUI
 
 @MainActor
 final class LauncherPanel: NSPanel {
+	/// Fraction down from the top of the cursor screen's visible frame where the
+	/// panel's top edge anchors when summoned.
+	private static let topAnchorRatio: CGFloat = 0.22
+
 	init(contentRect: NSRect) {
 		// `.titled` and `.fullSizeContentView` are required to keep the native window rim highlight
 		// and rounded-corner clipping for `.behindWindow` materials. The title bar and window buttons
@@ -56,4 +60,51 @@ final class LauncherPanel: NSPanel {
 	}
 
 	override var canBecomeKey: Bool { true }
+
+	/// Positions the panel horizontally centered on the screen containing the
+	/// current mouse cursor, anchored near the upper third so expanding grows
+	/// downward cleanly across multi-monitor setups.
+	func positionOnCursorScreen() {
+		let mouseLocation = NSEvent.mouseLocation
+		let targetScreen =
+			NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+			?? NSScreen.main
+			?? NSScreen.screens.first
+		guard let visibleFrame = targetScreen?.visibleFrame else {
+			center()
+			return
+		}
+
+		let width = frame.width
+		let height = frame.height
+		let x = visibleFrame.midX - (width / 2)
+		let topY = visibleFrame.maxY - (visibleFrame.height * Self.topAnchorRatio)
+		let y = max(visibleFrame.minY, topY - height)
+		setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+	}
+
+	/// Resizes the panel while keeping its top edge fixed so compact-to-expanded
+	/// tier transitions do not shift the search bar vertically.
+	func resizeKeepingTopAnchor(to newSize: NSSize) {
+		var next = frame
+		let topY = next.maxY
+		next.size = newSize
+		next.origin.y = topY - newSize.height
+		setFrame(next, display: true)
+	}
+
+	/// Summons the panel on the cursor's screen and makes it key.
+	func showOnCursorScreen() {
+		positionOnCursorScreen()
+		makeKeyAndOrderFront(nil)
+	}
+
+	/// Toggles panel visibility between shown on the cursor screen and hidden.
+	func toggleVisibility() {
+		if isVisible {
+			orderOut(nil)
+		} else {
+			showOnCursorScreen()
+		}
+	}
 }
