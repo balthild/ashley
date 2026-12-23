@@ -40,7 +40,8 @@ dropped for the stated reason.
 | Build from scratch, reuse crates | Core launcher logic is small; UI, ranking, and mode switching are tightly coupled to plugin architectures in existing launchers | Forking Gauntlet / Asyar / Kunkun - high coupling to Deno/Web extension platforms and wrong UI/ranking assumptions |
 | Unified Rust state machine + dumb native shells | Zero WebView overhead, native vibrancy/Acrylic, native `NSPanel`, first-class CJK IME, and UI logic stays single-sourced across platforms | Tauri v2 / WebView - user prefers avoiding WebView overhead and DOM/WebView separation. Pure Rust GUI (GPUI, Iced, Slint, Dioxus Blitz) - CJK IME, rich text selection, and `NSPanel` gaps make daily-driver quality costly. Qt 6 / Flutter - heavier runtimes and extra C++/Dart toolchains |
 | Schema-driven settings and declarative views | Keeps settings, action menus, mode pills, and split detail layout defined once in Rust | Independent UI logic per platform - doubles maintenance burden as interactions grow |
-| `staticlib` only for `ashley-ffi` | Native shells link a static archive directly, avoiding an extra dynamic link step and keeping the app bundle self-contained | `cdylib` - adds link/runtime complexity with no benefit for the bundled app |
+| `uniffi` (`0.32.2`) over `staticlib` for `ashley-ffi` | Generates type-safe Swift bindings (`.h`, `.modulemap`, `.swift`) directly from `libashley_ffi.a` for nested enums/records without hand-written C memory management, and aligns with `NordSecurity/uniffi-bindgen-cs` (`v0.12.1+v0.32.2`) for Windows C# later | `cbindgen` + manual `repr(C)` or JSON snapshots - either high C boilerplate/free-management or duplicated Swift/C# mirror types. `cdylib` - adds link/runtime complexity with no benefit for the bundled app |
+| `pinyin` (`plain` + `heteronym`) + PinIn-style syllable graph + `nucleo-matcher` | Avoids combinatorial polyphone expansion via per-character syllable/phoneme graphs (`pinyin` crate + high-frequency overrides) while reusing `nucleo-matcher` for Latin fuzzy matching on a calibrated score scale | Hand-built subset table - misses uncommon Han characters in files and window titles. Flattening all polyphone permutations - exponential blowup |
 | SwiftPM + `bundle.sh` for `apps/macos` | SwiftPM natively compiles macOS executables; `Package.swift` stays the single source of truth and `bundle.sh` assembles and signs `Ashley.app` | `xtool` - does not support macOS targets. Hand-maintained `.xcodeproj` / XcodeGen - duplicates the target graph and drifts easily |
 | Nightly Rust; unstable features allowed | No downstream consumers, so no compatibility obligation. Enable unstable features per crate where they genuinely help | Pinning stable - no reason to pay for it |
 | `GPL-3.0-or-later` | Single copyright holder leaves future licensing flexibility open | `AGPL-3.0-or-later` - Ashley is a local desktop launcher, not a network service, so AGPL adds no benefit. Premature CLA or dual-licensing machinery |
@@ -84,16 +85,10 @@ Dependencies point one way. `match` and `dict` are leaves.
 | `ashley-dict` | Structured dictionary entry model and `DictionaryProvider` trait | depend on platform UI frameworks |
 | `ashley-core` | Modes, unified index, frecency, state machine, `ViewState`, `Effect`, settings schema | perform I/O or call OS APIs |
 | `ashley-platform` | OS discovery, window switching, system dictionary, icons, effect execution | own UI interaction state |
-| `ashley-ffi` | C ABI (`cbindgen` header) over `ashley-core` and `ashley-platform` | contain business logic |
+| `ashley-ffi` | `uniffi` (`0.32.2`) bindings over `ashley-core` and `ashley-platform` (`staticlib`) | contain business logic |
 
 ## 5. Choices not yet wired in
 
-- **FFI transport**: `cbindgen` for the C entrypoints; evaluate `uniffi` or a compact binary/JSON
-  snapshot encoding once `ViewState` and `Effect` stabilise.
-- **Pinyin data**: compact built-in syllable table with common polyphones (evaluate `pinyin` crate
-  plus custom overrides for high-frequency app/command polyphones).
-- **English fuzzy matching**: evaluate `nucleo` (or a small in-house boundary scorer aligned with
-  `ashley-match`).
 - **Global hotkey**: Carbon `RegisterEventHotKey` or `global-hotkey` crate on macOS;
   `RegisterHotKey` on Windows.
 - **Offline cross-platform dictionary**: SQLite (ECDICT) or MDX provider behind `DictionaryProvider`
@@ -167,13 +162,11 @@ Dependencies point one way. `match` and `dict` are leaves.
 
 ## 9. Open questions
 
-1. **Exact `ViewState` FFI encoding**: manual `repr(C)` structs vs `uniffi` vs JSON/binary snapshot
-   for the rich detail and settings schema surfaces?
-2. **Minimum macOS version and Liquid Glass**: keep macOS 15 as the deployment target with runtime
+1. **Minimum macOS version and Liquid Glass**: keep macOS 15 as the deployment target with runtime
    adoption of Liquid Glass on newer releases.
-3. **Accessibility permission UX**: guide the user to System Settings cleanly and gracefully fall
+2. **Accessibility permission UX**: guide the user to System Settings cleanly and gracefully fall
    back to app activation when permission is not granted.
-4. **Settings window toolkit**: pure SwiftUI `Settings` / `NSWindow` rendered from the Rust schema.
+3. **Settings window toolkit**: pure SwiftUI `Settings` / `NSWindow` rendered from the Rust schema.
 
 ## 10. Licensing
 
