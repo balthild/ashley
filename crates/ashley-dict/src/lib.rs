@@ -8,3 +8,9 @@
 
 pub mod entry;
 pub mod provider;
+
+pub use entry::{DictEntry, Example, PartOfSpeechGroup, Phonetic, Sense};
+pub use provider::{
+	CompositeDictionaryProvider, DEFAULT_LOOKUP_LIMIT, DictionaryProvider, InMemoryDictionary,
+	LookupError, LookupRequest,
+};
