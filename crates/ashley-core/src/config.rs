@@ -4,3 +4,563 @@
 //! sources, search paths, and exclusions) live here alongside declarative
 //! form descriptors that native shells render without duplicating settings
 //! logic.
+
+use std::fmt;
+
+use ashley_match::FuzzyPinyin;
+
+/// Visual density preset for launcher result rows and spacing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UiDensity {
+	/// Tight vertical spacing fitting more rows on screen.
+	Compact,
+	/// Balanced default spacing.
+	#[default]
+	Comfortable,
+	/// Generous padding for larger displays.
+	Spacious,
+}
+
+impl UiDensity {
+	fn as_key(self) -> &'static str {
+		match self {
+			Self::Compact => "compact",
+			Self::Comfortable => "comfortable",
+			Self::Spacious => "spacious",
+		}
+	}
+
+	fn from_key(key: &str) -> Option<Self> {
+		match key {
+			"compact" => Some(Self::Compact),
+			"comfortable" => Some(Self::Comfortable),
+			"spacious" => Some(Self::Spacious),
+			_ => None,
+		}
+	}
+}
+
+/// Serializable-friendly mirror of [`FuzzyPinyin`] stored inside [`Config`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FuzzyPinyinConfig {
+	/// Treat `zh` and `z` initials as equivalent.
+	pub zh_z: bool,
+	/// Treat `ch` and `c` initials as equivalent.
+	pub ch_c: bool,
+	/// Treat `sh` and `s` initials as equivalent.
+	pub sh_s: bool,
+	/// Treat `l` and `n` initials as equivalent.
+	pub l_n: bool,
+	/// Treat `f` and `h` initials as equivalent.
+	pub f_h: bool,
+	/// Treat `an` and `ang` finals as equivalent.
+	pub an_ang: bool,
+	/// Treat `en` and `eng` finals as equivalent.
+	pub en_eng: bool,
+	/// Treat `in` and `ing` finals as equivalent.
+	pub in_ing: bool,
+}
+
+impl From<FuzzyPinyinConfig> for FuzzyPinyin {
+	fn from(cfg: FuzzyPinyinConfig) -> Self {
+		Self {
+			zh_z: cfg.zh_z,
+			ch_c: cfg.ch_c,
+			sh_s: cfg.sh_s,
+			l_n: cfg.l_n,
+			f_h: cfg.f_h,
+			an_ang: cfg.an_ang,
+			en_eng: cfg.en_eng,
+			in_ing: cfg.in_ing,
+		}
+	}
+}
+
+/// Complete user configuration owned by `ashley-core`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Config {
+	/// Global hotkey chord used to toggle the launcher panel.
+	pub hotkey: String,
+	/// Maximum number of result rows emitted per query.
+	pub max_results: u32,
+	/// Row density preset.
+	pub density: UiDensity,
+	/// Base font size in points.
+	pub font_size: u32,
+	/// Vertical row padding in points.
+	pub row_padding: u32,
+	/// Prefix string that switches into file search mode.
+	pub file_mode_prefix: String,
+	/// Prefix string that switches into dictionary mode.
+	pub dictionary_mode_prefix: String,
+	/// Optional fuzzy-sound pinyin rules.
+	pub fuzzy_pinyin: FuzzyPinyinConfig,
+	/// Root directories scanned for files in file-search mode.
+	pub search_paths: Vec<String>,
+	/// Directory or path patterns excluded from file indexing/search.
+	pub excluded_paths: Vec<String>,
+	/// Ordered dictionary provider IDs enabled for lookup.
+	pub dictionary_sources: Vec<String>,
+}
+
+impl Default for Config {
+	fn default() -> Self {
+		Self {
+			hotkey: "Alt+Space".into(),
+			max_results: 20,
+			density: UiDensity::Comfortable,
+			font_size: 14,
+			row_padding: 8,
+			file_mode_prefix: "f ".into(),
+			dictionary_mode_prefix: "d ".into(),
+			fuzzy_pinyin: FuzzyPinyinConfig::default(),
+			search_paths: vec!["~".into()],
+			excluded_paths: vec![".git".into(), "node_modules".into(), "target".into()],
+			dictionary_sources: vec!["system".into()],
+		}
+	}
+}
+
+/// Option shown in a [`SettingKind::Select`] dropdown or segmented control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingOption {
+	/// Machine value submitted in [`SettingValue::Text`].
+	pub value: String,
+	/// Human-readable display label.
+	pub label: String,
+}
+
+/// Widget kind and constraints for a declarative setting field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingKind {
+	/// Boolean toggle switch.
+	Toggle,
+	/// Integer slider with inclusive bounds and step size.
+	Slider {
+		/// Minimum allowed value.
+		min: i32,
+		/// Maximum allowed value.
+		max: i32,
+		/// Step increment.
+		step: i32,
+	},
+	/// Single choice from a fixed set of options.
+	Select {
+		/// Available choices.
+		options: Vec<SettingOption>,
+	},
+	/// Free-form text input.
+	Text,
+	/// Global keyboard shortcut recorder.
+	Hotkey,
+	/// Ordered list of path or source strings.
+	StringList,
+}
+
+/// Typed value carried in schema snapshots and setting update events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingValue {
+	/// Boolean value for [`SettingKind::Toggle`].
+	Bool(bool),
+	/// Integer value for [`SettingKind::Slider`].
+	Int(i32),
+	/// String value for [`SettingKind::Text`], [`SettingKind::Hotkey`], or [`SettingKind::Select`].
+	Text(String),
+	/// String list value for [`SettingKind::StringList`].
+	StringList(Vec<String>),
+}
+
+/// Declarative descriptor for a single configurable field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingField {
+	/// Stable dot-separated identifier (for example, `"appearance.font_size"`).
+	pub key: String,
+	/// Human-readable field label.
+	pub label: String,
+	/// Short helper copy shown below or beside the control.
+	pub description: String,
+	/// Control widget kind and validation constraints.
+	pub kind: SettingKind,
+	/// Current value of this setting.
+	pub value: SettingValue,
+}
+
+/// Logical section grouping related [`SettingField`] entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingGroup {
+	/// Stable group identifier.
+	pub id: String,
+	/// Section heading rendered by the native settings window.
+	pub title: String,
+	/// Ordered fields belonging to this section.
+	pub fields: Vec<SettingField>,
+}
+
+/// Complete declarative settings form emitted by `ashley-core`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsSchema {
+	/// Ordered settings groups.
+	pub groups: Vec<SettingGroup>,
+}
+
+/// Validation failure returned by [`Config::apply_setting`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+	/// The requested setting key does not exist.
+	UnknownKey(String),
+	/// The provided [`SettingValue`] variant does not match the field's [`SettingKind`].
+	TypeMismatch {
+		/// Setting key that was targeted.
+		key: String,
+	},
+	/// The provided value violated field constraints.
+	InvalidValue {
+		/// Setting key that was targeted.
+		key: String,
+		/// Human-readable reason the value was rejected.
+		reason: String,
+	},
+}
+
+impl fmt::Display for ConfigError {
+	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+		match self {
+			Self::UnknownKey(key) => write!(f, "unknown setting key: {key}"),
+			Self::TypeMismatch { key } => write!(f, "type mismatch for setting: {key}"),
+			Self::InvalidValue { key, reason } => write!(f, "invalid value for {key}: {reason}"),
+		}
+	}
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+	/// Builds the declarative [`SettingsSchema`] populated with current values.
+	pub fn schema(&self) -> SettingsSchema {
+		SettingsSchema {
+			groups: vec![
+				SettingGroup {
+					id: "general".into(),
+					title: "General".into(),
+					fields: vec![
+						SettingField {
+							key: "general.hotkey".into(),
+							label: "Global Hotkey".into(),
+							description: "Shortcut to summon or dismiss Ashley.".into(),
+							kind: SettingKind::Hotkey,
+							value: SettingValue::Text(self.hotkey.clone()),
+						},
+						SettingField {
+							key: "general.max_results".into(),
+							label: "Maximum Results".into(),
+							description: "Maximum rows shown in the launcher list.".into(),
+							kind: SettingKind::Slider {
+								min: 5,
+								max: 50,
+								step: 1,
+							},
+							value: SettingValue::Int(self.max_results as i32),
+						},
+						SettingField {
+							key: "general.file_mode_prefix".into(),
+							label: "File Search Prefix".into(),
+							description: "Prefix that enters file search mode.".into(),
+							kind: SettingKind::Text,
+							value: SettingValue::Text(self.file_mode_prefix.clone()),
+						},
+						SettingField {
+							key: "general.dictionary_mode_prefix".into(),
+							label: "Dictionary Prefix".into(),
+							description: "Prefix that enters dictionary lookup mode.".into(),
+							kind: SettingKind::Text,
+							value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
+						},
+					],
+				},
+				SettingGroup {
+					id: "appearance".into(),
+					title: "Appearance".into(),
+					fields: vec![
+						SettingField {
+							key: "appearance.density".into(),
+							label: "Density".into(),
+							description: "Overall row density preset.".into(),
+							kind: SettingKind::Select {
+								options: vec![
+									SettingOption {
+										value: "compact".into(),
+										label: "Compact".into(),
+									},
+									SettingOption {
+										value: "comfortable".into(),
+										label: "Comfortable".into(),
+									},
+									SettingOption {
+										value: "spacious".into(),
+										label: "Spacious".into(),
+									},
+								],
+							},
+							value: SettingValue::Text(self.density.as_key().into()),
+						},
+						SettingField {
+							key: "appearance.font_size".into(),
+							label: "Font Size".into(),
+							description: "Base typography size in points.".into(),
+							kind: SettingKind::Slider {
+								min: 11,
+								max: 22,
+								step: 1,
+							},
+							value: SettingValue::Int(self.font_size as i32),
+						},
+						SettingField {
+							key: "appearance.row_padding".into(),
+							label: "Row Padding".into(),
+							description: "Vertical padding inside each result row.".into(),
+							kind: SettingKind::Slider {
+								min: 4,
+								max: 16,
+								step: 1,
+							},
+							value: SettingValue::Int(self.row_padding as i32),
+						},
+					],
+				},
+				SettingGroup {
+					id: "matching".into(),
+					title: "Pinyin Matching".into(),
+					fields: vec![
+						toggle_field(
+							"matching.fuzzy.zh_z",
+							"Fuzzy zh / z",
+							"Treat zh and z initials as equivalent.",
+							self.fuzzy_pinyin.zh_z,
+						),
+						toggle_field(
+							"matching.fuzzy.ch_c",
+							"Fuzzy ch / c",
+							"Treat ch and c initials as equivalent.",
+							self.fuzzy_pinyin.ch_c,
+						),
+						toggle_field(
+							"matching.fuzzy.sh_s",
+							"Fuzzy sh / s",
+							"Treat sh and s initials as equivalent.",
+							self.fuzzy_pinyin.sh_s,
+						),
+						toggle_field(
+							"matching.fuzzy.l_n",
+							"Fuzzy l / n",
+							"Treat l and n initials as equivalent.",
+							self.fuzzy_pinyin.l_n,
+						),
+						toggle_field(
+							"matching.fuzzy.f_h",
+							"Fuzzy f / h",
+							"Treat f and h initials as equivalent.",
+							self.fuzzy_pinyin.f_h,
+						),
+						toggle_field(
+							"matching.fuzzy.an_ang",
+							"Fuzzy an / ang",
+							"Treat an and ang finals as equivalent.",
+							self.fuzzy_pinyin.an_ang,
+						),
+						toggle_field(
+							"matching.fuzzy.en_eng",
+							"Fuzzy en / eng",
+							"Treat en and eng finals as equivalent.",
+							self.fuzzy_pinyin.en_eng,
+						),
+						toggle_field(
+							"matching.fuzzy.in_ing",
+							"Fuzzy in / ing",
+							"Treat in and ing finals as equivalent.",
+							self.fuzzy_pinyin.in_ing,
+						),
+					],
+				},
+				SettingGroup {
+					id: "files".into(),
+					title: "File Search".into(),
+					fields: vec![
+						SettingField {
+							key: "files.search_paths".into(),
+							label: "Search Paths".into(),
+							description: "Directories searched when file mode is active.".into(),
+							kind: SettingKind::StringList,
+							value: SettingValue::StringList(self.search_paths.clone()),
+						},
+						SettingField {
+							key: "files.excluded_paths".into(),
+							label: "Excluded Paths".into(),
+							description: "Folder names or paths skipped during file search.".into(),
+							kind: SettingKind::StringList,
+							value: SettingValue::StringList(self.excluded_paths.clone()),
+						},
+					],
+				},
+				SettingGroup {
+					id: "dictionary".into(),
+					title: "Dictionary".into(),
+					fields: vec![SettingField {
+						key: "dictionary.sources".into(),
+						label: "Dictionary Sources".into(),
+						description: "Ordered dictionary providers queried in dictionary mode.".into(),
+						kind: SettingKind::StringList,
+						value: SettingValue::StringList(self.dictionary_sources.clone()),
+					}],
+				},
+			],
+		}
+	}
+
+	/// Validates and applies a single setting update emitted from the native settings UI.
+	pub fn apply_setting(&mut self, key: &str, value: SettingValue) -> Result<(), ConfigError> {
+		match (key, value) {
+			("general.hotkey", SettingValue::Text(v)) => {
+				if v.trim().is_empty() {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "hotkey cannot be empty".into(),
+					});
+				}
+				self.hotkey = v;
+			}
+			("general.max_results", SettingValue::Int(v)) => {
+				if !(5..=50).contains(&v) {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "must be between 5 and 50".into(),
+					});
+				}
+				self.max_results = v as u32;
+			}
+			("general.file_mode_prefix", SettingValue::Text(v)) => {
+				if v.is_empty() || v == self.dictionary_mode_prefix {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "prefix must be non-empty and distinct from dictionary prefix".into(),
+					});
+				}
+				self.file_mode_prefix = v;
+			}
+			("general.dictionary_mode_prefix", SettingValue::Text(v)) => {
+				if v.is_empty() || v == self.file_mode_prefix {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "prefix must be non-empty and distinct from file prefix".into(),
+					});
+				}
+				self.dictionary_mode_prefix = v;
+			}
+			("appearance.density", SettingValue::Text(v)) => {
+				let Some(density) = UiDensity::from_key(&v) else {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "expected compact, comfortable, or spacious".into(),
+					});
+				};
+				self.density = density;
+			}
+			("appearance.font_size", SettingValue::Int(v)) => {
+				if !(11..=22).contains(&v) {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "must be between 11 and 22".into(),
+					});
+				}
+				self.font_size = v as u32;
+			}
+			("appearance.row_padding", SettingValue::Int(v)) => {
+				if !(4..=16).contains(&v) {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: "must be between 4 and 16".into(),
+					});
+				}
+				self.row_padding = v as u32;
+			}
+			("matching.fuzzy.zh_z", SettingValue::Bool(v)) => self.fuzzy_pinyin.zh_z = v,
+			("matching.fuzzy.ch_c", SettingValue::Bool(v)) => self.fuzzy_pinyin.ch_c = v,
+			("matching.fuzzy.sh_s", SettingValue::Bool(v)) => self.fuzzy_pinyin.sh_s = v,
+			("matching.fuzzy.l_n", SettingValue::Bool(v)) => self.fuzzy_pinyin.l_n = v,
+			("matching.fuzzy.f_h", SettingValue::Bool(v)) => self.fuzzy_pinyin.f_h = v,
+			("matching.fuzzy.an_ang", SettingValue::Bool(v)) => self.fuzzy_pinyin.an_ang = v,
+			("matching.fuzzy.en_eng", SettingValue::Bool(v)) => self.fuzzy_pinyin.en_eng = v,
+			("matching.fuzzy.in_ing", SettingValue::Bool(v)) => self.fuzzy_pinyin.in_ing = v,
+			("files.search_paths", SettingValue::StringList(v)) => self.search_paths = v,
+			("files.excluded_paths", SettingValue::StringList(v)) => self.excluded_paths = v,
+			("dictionary.sources", SettingValue::StringList(v)) => self.dictionary_sources = v,
+			(
+				"general.hotkey"
+				| "general.max_results"
+				| "general.file_mode_prefix"
+				| "general.dictionary_mode_prefix"
+				| "appearance.density"
+				| "appearance.font_size"
+				| "appearance.row_padding"
+				| "matching.fuzzy.zh_z"
+				| "matching.fuzzy.ch_c"
+				| "matching.fuzzy.sh_s"
+				| "matching.fuzzy.l_n"
+				| "matching.fuzzy.f_h"
+				| "matching.fuzzy.an_ang"
+				| "matching.fuzzy.en_eng"
+				| "matching.fuzzy.in_ing"
+				| "files.search_paths"
+				| "files.excluded_paths"
+				| "dictionary.sources",
+				_,
+			) => {
+				return Err(ConfigError::TypeMismatch { key: key.into() });
+			}
+			_ => return Err(ConfigError::UnknownKey(key.into())),
+		}
+		Ok(())
+	}
+}
+
+fn toggle_field(key: &str, label: &str, description: &str, value: bool) -> SettingField {
+	SettingField {
+		key: key.into(),
+		label: label.into(),
+		description: description.into(),
+		kind: SettingKind::Toggle,
+		value: SettingValue::Bool(value),
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn schema_round_trips_and_validates_bounds() {
+		let mut config = Config::default();
+		config
+			.apply_setting("appearance.font_size", SettingValue::Int(18))
+			.unwrap();
+		assert_eq!(config.font_size, 18);
+
+		let err = config
+			.apply_setting("appearance.font_size", SettingValue::Int(40))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
+		let err = config
+			.apply_setting("general.file_mode_prefix", SettingValue::Text("d ".into()))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
+		let schema = config.schema();
+		let font_field = schema
+			.groups
+			.iter()
+			.flat_map(|g| &g.fields)
+			.find(|f| f.key == "appearance.font_size")
+			.unwrap();
+		assert_eq!(font_field.value, SettingValue::Int(18));
+	}
+}

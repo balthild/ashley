@@ -3,3 +3,495 @@
 //! Applications, open windows, files, and commands share one index record
 //! format carrying primary labels and bilingual aliases. Ranking uses an
 //! explicit local frecency score with no opaque recommendations.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use ashley_match::{MatchConfig, MatchProfile, Matcher, TextGraph};
+
+/// Category of an indexed launcher item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ItemKind {
+	/// Installed application bundle or executable.
+	App,
+	/// Currently open application window.
+	Window,
+	/// File or directory on disk.
+	File,
+	/// Built-in launcher command (for example, opening settings).
+	Command,
+}
+
+/// Kind-specific metadata carried by an [`IndexRecord`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemPayload {
+	/// Installed application metadata.
+	App {
+		/// Bundle identifier on macOS (or AppUserModelID on Windows), when available.
+		bundle_id: Option<String>,
+		/// Canonical filesystem path to the application bundle or executable.
+		path: String,
+	},
+	/// Open OS window metadata.
+	Window {
+		/// OS-specific window identifier.
+		window_id: u64,
+		/// Owning application's display name.
+		app_name: String,
+		/// Owning process identifier.
+		pid: u32,
+	},
+	/// Filesystem entry metadata.
+	File {
+		/// Canonical or display path on disk.
+		path: String,
+		/// Whether this entry is a directory.
+		is_dir: bool,
+		/// File size in bytes when known.
+		size_bytes: Option<u64>,
+		/// Last modification timestamp in Unix seconds when known.
+		modified_unix_secs: Option<i64>,
+	},
+	/// Built-in launcher command metadata.
+	Command {
+		/// Stable command identifier handled by `ashley-core`.
+		command_id: String,
+	},
+}
+
+/// Unified record stored in [`SearchIndex`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexRecord {
+	/// Stable unique identifier used for selection tracking and frecency storage.
+	pub id: String,
+	/// Item category.
+	pub kind: ItemKind,
+	/// Primary display label shown in the result list.
+	pub title: String,
+	/// Secondary metadata line (bundle path, app name for a window, parent directory).
+	pub subtitle: Option<String>,
+	/// Additional searchable names (such as localized English/Chinese app names).
+	pub aliases: Vec<String>,
+	/// Opaque icon lookup key resolved by the native platform shell.
+	pub icon_key: String,
+	/// Actionable kind-specific payload.
+	pub payload: ItemPayload,
+}
+
+/// Recorded usage history for one item in [`FrecencyStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrecencyEntry {
+	/// Number of times the user confirmed this item.
+	pub count: u32,
+	/// Unix timestamp (seconds) of the most recent confirmation.
+	pub last_used_secs: u64,
+}
+
+/// Transparent, deterministic local frecency store.
+///
+/// Scores depend solely on local confirmation count and elapsed time buckets
+/// supplied by the caller (`now_secs`), so ranking stays explainable and
+/// deterministic in tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrecencyStore {
+	entries: HashMap<String, FrecencyEntry>,
+}
+
+const SECS_PER_HOUR: u64 = 3_600;
+const SECS_PER_DAY: u64 = 86_400;
+const SECS_PER_WEEK: u64 = 7 * SECS_PER_DAY;
+const SECS_PER_MONTH: u64 = 30 * SECS_PER_DAY;
+
+/// Upper bound on the frecency tie-breaking bonus added to non-empty query match scores.
+///
+/// Keeping this bounded prevents a frequently used item with a weak fuzzy match
+/// from outranking a crisp prefix match on a different item.
+const MAX_QUERY_FRECENCY_BONUS: u32 = 36;
+
+impl FrecencyStore {
+	/// Creates an empty frecency store.
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// Records a user confirmation of `item_id` at `now_secs`.
+	pub fn record_use(&mut self, item_id: &str, now_secs: u64) {
+		let entry = self
+			.entries
+			.entry(item_id.to_owned())
+			.or_insert(FrecencyEntry {
+				count: 0,
+				last_used_secs: now_secs,
+			});
+		entry.count = entry.count.saturating_add(1);
+		entry.last_used_secs = entry.last_used_secs.max(now_secs);
+	}
+
+	/// Returns the stored usage record for `item_id`, if any.
+	pub fn get(&self, item_id: &str) -> Option<FrecencyEntry> {
+		self.entries.get(item_id).copied()
+	}
+
+	/// Computes the raw transparent frecency score at `now_secs`.
+	///
+	/// Formula: `recency_bucket_weight * count`, where buckets are:
+	/// - `< 1 hour`: 100
+	/// - `< 1 day`: 70
+	/// - `< 1 week`: 40
+	/// - `< 1 month`: 20
+	/// - older: 10
+	pub fn score(&self, item_id: &str, now_secs: u64) -> u32 {
+		let Some(entry) = self.entries.get(item_id) else {
+			return 0;
+		};
+		let age = now_secs.saturating_sub(entry.last_used_secs);
+		let bucket_weight: u32 = if age < SECS_PER_HOUR {
+			100
+		} else if age < SECS_PER_DAY {
+			70
+		} else if age < SECS_PER_WEEK {
+			40
+		} else if age < SECS_PER_MONTH {
+			20
+		} else {
+			10
+		};
+		bucket_weight.saturating_mul(entry.count)
+	}
+
+	/// Computes the bounded tie-break bonus added to non-empty query scores.
+	pub fn query_bonus(&self, item_id: &str, now_secs: u64) -> u32 {
+		let raw = self.score(item_id, now_secs);
+		if raw == 0 {
+			return 0;
+		}
+		// Logarithmic-ish stepped compression onto 1..=MAX_QUERY_FRECENCY_BONUS.
+		let scaled = (raw / 25).saturating_add(4);
+		scaled.min(MAX_QUERY_FRECENCY_BONUS)
+	}
+}
+
+/// Compiled entry pairing an [`IndexRecord`] with prebuilt pinyin [`TextGraph`]s.
+#[derive(Debug, Clone)]
+struct CompiledRecord {
+	record: IndexRecord,
+	/// Index 0 corresponds to `record.title`, subsequent entries to `record.aliases`.
+	alias_graphs: Vec<TextGraph>,
+}
+
+impl CompiledRecord {
+	fn compile(record: IndexRecord) -> Self {
+		let mut alias_graphs = Vec::with_capacity(1 + record.aliases.len());
+		alias_graphs.push(TextGraph::new(&record.title));
+		for alias in &record.aliases {
+			alias_graphs.push(TextGraph::new(alias));
+		}
+		Self {
+			record,
+			alias_graphs,
+		}
+	}
+
+	fn alias_text(&self, alias_index: usize) -> &str {
+		if alias_index == 0 {
+			&self.record.title
+		} else {
+			&self.record.aliases[alias_index - 1]
+		}
+	}
+}
+
+/// Ranked search hit produced by [`SearchIndex::search`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+	/// Matched index record.
+	pub record: IndexRecord,
+	/// Combined match + frecency score.
+	pub score: u32,
+	/// Highlight spans on `record.title` when the primary title won; empty when a secondary alias won.
+	pub title_spans: Vec<Range<usize>>,
+	/// Secondary alias text that matched, when an alias outscored the primary title.
+	pub matched_alias: Option<String>,
+}
+
+/// In-memory searchable index of applications, open windows, and built-in commands.
+#[derive(Debug, Default)]
+pub struct SearchIndex {
+	apps: Vec<CompiledRecord>,
+	windows: Vec<CompiledRecord>,
+	commands: Vec<CompiledRecord>,
+}
+
+impl SearchIndex {
+	/// Creates a new index seeded with built-in commands.
+	pub fn new() -> Self {
+		let mut index = Self::default();
+		index.set_commands(default_commands());
+		index
+	}
+
+	/// Replaces the indexed application list.
+	pub fn set_apps(&mut self, items: Vec<IndexRecord>) {
+		self.apps = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Replaces the live open-window list.
+	pub fn set_windows(&mut self, items: Vec<IndexRecord>) {
+		self.windows = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Replaces the built-in command list.
+	pub fn set_commands(&mut self, items: Vec<IndexRecord>) {
+		self.commands = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Searches apps, windows, and commands for `query`, ranked by match score and frecency.
+	///
+	/// When `query` is empty, returns open windows first followed by recently used
+	/// items ordered by frecency.
+	pub fn search(
+		&self,
+		query: &str,
+		match_config: MatchConfig,
+		frecency: &FrecencyStore,
+		now_secs: u64,
+		limit: usize,
+	) -> Vec<SearchHit> {
+		if limit == 0 {
+			return Vec::new();
+		}
+
+		let trimmed = query.trim();
+		if trimmed.is_empty() {
+			return self.empty_query_results(frecency, now_secs, limit);
+		}
+
+		let mut matcher = Matcher::new(match_config);
+		let mut hits = Vec::new();
+
+		for entry in self.windows.iter().chain(&self.apps).chain(&self.commands) {
+			if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
+				hits.push(hit);
+			}
+		}
+
+		hits.sort_by(|a, b| {
+			b.score
+				.cmp(&a.score)
+				.then_with(|| kind_tie_priority(a.record.kind).cmp(&kind_tie_priority(b.record.kind)))
+				.then_with(|| a.record.title.cmp(&b.record.title))
+				.then_with(|| a.record.id.cmp(&b.record.id))
+		});
+		hits.truncate(limit);
+		hits
+	}
+
+	/// Ranks an externally supplied list of file records for `query` using the path profile.
+	pub fn rank_files(
+		query: &str,
+		files: &[IndexRecord],
+		mut match_config: MatchConfig,
+		frecency: &FrecencyStore,
+		now_secs: u64,
+		limit: usize,
+	) -> Vec<SearchHit> {
+		if limit == 0 {
+			return Vec::new();
+		}
+		match_config.profile = MatchProfile::Path;
+		let trimmed = query.trim();
+		let mut matcher = Matcher::new(match_config);
+		let mut hits = Vec::new();
+
+		for record in files {
+			let compiled = CompiledRecord::compile(record.clone());
+			if trimmed.is_empty() {
+				hits.push(SearchHit {
+					score: frecency.score(&record.id, now_secs),
+					record: record.clone(),
+					title_spans: Vec::new(),
+					matched_alias: None,
+				});
+			} else if let Some(hit) =
+				score_compiled_record(&mut matcher, trimmed, &compiled, frecency, now_secs)
+			{
+				hits.push(hit);
+			}
+		}
+
+		hits.sort_by(|a, b| {
+			b.score
+				.cmp(&a.score)
+				.then_with(|| a.record.title.cmp(&b.record.title))
+				.then_with(|| a.record.id.cmp(&b.record.id))
+		});
+		hits.truncate(limit);
+		hits
+	}
+
+	fn empty_query_results(
+		&self,
+		frecency: &FrecencyStore,
+		now_secs: u64,
+		limit: usize,
+	) -> Vec<SearchHit> {
+		let mut hits: Vec<SearchHit> = Vec::new();
+
+		for entry in &self.windows {
+			let frec = frecency.score(&entry.record.id, now_secs);
+			hits.push(SearchHit {
+				record: entry.record.clone(),
+				// Open windows surface first on an empty prompt for instant window switching.
+				score: 10_000u32.saturating_add(frec),
+				title_spans: Vec::new(),
+				matched_alias: None,
+			});
+		}
+
+		for entry in self.apps.iter().chain(&self.commands) {
+			let frec = frecency.score(&entry.record.id, now_secs);
+			if frec > 0 {
+				hits.push(SearchHit {
+					record: entry.record.clone(),
+					score: frec,
+					title_spans: Vec::new(),
+					matched_alias: None,
+				});
+			}
+		}
+
+		hits.sort_by(|a, b| {
+			b.score
+				.cmp(&a.score)
+				.then_with(|| a.record.title.cmp(&b.record.title))
+				.then_with(|| a.record.id.cmp(&b.record.id))
+		});
+		hits.truncate(limit);
+		hits
+	}
+}
+
+fn score_compiled_record(
+	matcher: &mut Matcher,
+	query: &str,
+	compiled: &CompiledRecord,
+	frecency: &FrecencyStore,
+	now_secs: u64,
+) -> Option<SearchHit> {
+	let mut best_alias_idx: Option<usize> = None;
+	let mut best_score = 0u32;
+	let mut best_spans: Vec<Range<usize>> = Vec::new();
+
+	for (idx, graph) in compiled.alias_graphs.iter().enumerate() {
+		let text = compiled.alias_text(idx);
+		if let Some(matched) = matcher.match_compiled(query, text, graph)
+			&& (best_alias_idx.is_none() || matched.score > best_score)
+		{
+			best_alias_idx = Some(idx);
+			best_score = matched.score;
+			best_spans = matched.spans;
+		}
+	}
+
+	let alias_idx = best_alias_idx?;
+	let bonus = frecency.query_bonus(&compiled.record.id, now_secs);
+
+	let (title_spans, matched_alias) = if alias_idx == 0 {
+		(best_spans, None)
+	} else {
+		(Vec::new(), Some(compiled.alias_text(alias_idx).to_owned()))
+	};
+
+	Some(SearchHit {
+		record: compiled.record.clone(),
+		score: best_score.saturating_add(bonus),
+		title_spans,
+		matched_alias,
+	})
+}
+
+fn kind_tie_priority(kind: ItemKind) -> u8 {
+	match kind {
+		ItemKind::Window => 0,
+		ItemKind::App => 1,
+		ItemKind::Command => 2,
+		ItemKind::File => 3,
+	}
+}
+
+/// Built-in commands always available in the default launcher mode.
+pub fn default_commands() -> Vec<IndexRecord> {
+	vec![
+		IndexRecord {
+			id: "cmd:open-settings".into(),
+			kind: ItemKind::Command,
+			title: "Ashley Settings".into(),
+			subtitle: Some("Configure hotkeys, appearance, and search paths".into()),
+			aliases: vec!["设置".into(), "偏好设置".into(), "Preferences".into()],
+			icon_key: "symbol:gearshape".into(),
+			payload: ItemPayload::Command {
+				command_id: "open_settings".into(),
+			},
+		},
+		IndexRecord {
+			id: "cmd:refresh-index".into(),
+			kind: ItemKind::Command,
+			title: "Refresh Index".into(),
+			subtitle: Some("Rescan installed applications and open windows".into()),
+			aliases: vec!["刷新索引".into(), "重新扫描".into()],
+			icon_key: "symbol:arrow.clockwise".into(),
+			payload: ItemPayload::Command {
+				command_id: "refresh_index".into(),
+			},
+		},
+	]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn sample_app(id: &str, title: &str, aliases: &[&str]) -> IndexRecord {
+		IndexRecord {
+			id: id.into(),
+			kind: ItemKind::App,
+			title: title.into(),
+			subtitle: Some(format!("/Applications/{title}.app")),
+			aliases: aliases.iter().map(|s| (*s).to_owned()).collect(),
+			icon_key: format!("app:{id}"),
+			payload: ItemPayload::App {
+				bundle_id: Some(id.into()),
+				path: format!("/Applications/{title}.app"),
+			},
+		}
+	}
+
+	#[test]
+	fn frecency_decays_across_recency_buckets_and_breaks_ties() {
+		let mut frec = FrecencyStore::new();
+		frec.record_use("app:a", 1_000);
+		frec.record_use("app:b", 1_000);
+		frec.record_use("app:b", 5_000);
+
+		assert!(frec.score("app:b", 5_100) > frec.score("app:a", 5_100));
+		assert!(frec.score("app:a", 1_100) > frec.score("app:a", 1_000 + 2 * SECS_PER_WEEK));
+	}
+
+	#[test]
+	fn bilingual_index_matches_both_chinese_and_english_aliases() {
+		let mut index = SearchIndex::new();
+		index.set_apps(vec![
+			sample_app("com.tencent.xinWeChat", "微信", &["WeChat"]),
+			sample_app("com.apple.finder", "Finder", &["访达"]),
+		]);
+
+		let frec = FrecencyStore::new();
+		let by_pinyin = index.search("fangda", MatchConfig::default(), &frec, 1_000, 10);
+		assert_eq!(by_pinyin[0].record.title, "Finder");
+		assert_eq!(by_pinyin[0].matched_alias.as_deref(), Some("访达"));
+
+		let by_en = index.search("wechat", MatchConfig::default(), &frec, 1_000, 10);
+		assert_eq!(by_en[0].record.title, "微信");
+		assert_eq!(by_en[0].matched_alias.as_deref(), Some("WeChat"));
+	}
+}
