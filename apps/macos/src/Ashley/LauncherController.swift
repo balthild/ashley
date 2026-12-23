@@ -1,0 +1,217 @@
+import AppKit
+import AshleyBridge
+import Foundation
+import Observation
+
+/// Thin `@MainActor` coordinator bridging `LauncherSession` (Rust state machine)
+/// to native AppKit/SwiftUI views and `ashley-platform` background adapters.
+///
+/// Owns no ranking, prefix parsing, or action rules: it forwards `InputEvent`s
+/// to Rust, publishes the resulting `ViewState`, and executes returned `Effect`s.
+@MainActor
+@Observable
+final class LauncherController {
+	private let session: LauncherSession
+
+	private(set) var viewState: ViewState
+	private(set) var config: Config
+	private(set) var accessibilityTrusted: Bool
+
+	private var fileSearchTask: Task<Void, Never>?
+	private var dictLookupTask: Task<Void, Never>?
+	private var refreshAppsTask: Task<Void, Never>?
+	private var refreshWindowsTask: Task<Void, Never>?
+
+	var onPanelVisibilityChange: ((Bool) -> Void)?
+	var onWindowTierChange: ((WindowTier, Bool) -> Void)?
+	var onHotkeyChange: ((String) -> Void)?
+	var onSettingsVisibilityChange: ((Bool) -> Void)?
+
+	init(session: LauncherSession = LauncherSession()) {
+		self.session = session
+		self.viewState = session.viewState()
+		self.config = session.config()
+		self.accessibilityTrusted = platformIsAccessibilityTrusted()
+	}
+
+	/// Current Unix timestamp in seconds for deterministic Rust frecency updates.
+	static func nowSecs() -> UInt64 {
+		UInt64(max(0, Date().timeIntervalSince1970))
+	}
+
+	/// Performs initial discovery of installed applications and open windows.
+	func bootstrapIndex() {
+		refreshApps()
+		refreshWindows()
+	}
+
+	/// Shows the launcher panel and refreshes live open windows.
+	func showPanel() {
+		accessibilityTrusted = platformIsAccessibilityTrusted()
+		refreshWindows()
+		dispatch(.panelShown(nowSecs: Self.nowSecs()))
+		onPanelVisibilityChange?(true)
+	}
+
+	/// Hides the launcher panel and updates Rust state.
+	func hidePanel() {
+		cancelAsyncQueries()
+		dispatch(.panelHidden)
+		onPanelVisibilityChange?(false)
+	}
+
+	/// Toggles panel visibility (bound to the global hotkey).
+	func togglePanel() {
+		if viewState.visible {
+			hidePanel()
+		} else {
+			showPanel()
+		}
+	}
+
+	/// Prompts macOS for Accessibility permission and refreshes trust state.
+	func requestAccessibilityPermission() {
+		accessibilityTrusted = platformRequestAccessibilityPermission()
+		if accessibilityTrusted {
+			refreshWindows()
+		}
+	}
+
+	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.
+	func dispatch(_ event: InputEvent) {
+		let previousTier = viewState.windowTier
+		let previousHasDetail = viewState.detailPane != nil
+		let previousSettingsOpen = viewState.settingsOpen
+
+		let output = session.step(event: event)
+		self.viewState = output.view
+		self.config = session.config()
+
+		let hasDetail = output.view.detailPane != nil
+		if output.view.windowTier != previousTier || hasDetail != previousHasDetail {
+			onWindowTierChange?(output.view.windowTier, hasDetail)
+		}
+		if output.view.settingsOpen != previousSettingsOpen {
+			onSettingsVisibilityChange?(output.view.settingsOpen)
+		}
+
+		for effect in output.effects {
+			handleEffect(effect)
+		}
+	}
+
+	private func handleEffect(_ effect: Effect) {
+		switch effect {
+		case .hidePanel:
+			cancelAsyncQueries()
+			onPanelVisibilityChange?(false)
+
+		case .openSettingsWindow:
+			onSettingsVisibilityChange?(true)
+
+		case .closeSettingsWindow:
+			onSettingsVisibilityChange?(false)
+
+		case .refreshIndex:
+			refreshApps()
+			refreshWindows()
+
+		case .persistConfig(let updated):
+			let previousHotkey = config.hotkey
+			self.config = updated
+			if updated.hotkey != previousHotkey {
+				onHotkeyChange?(updated.hotkey)
+			}
+
+		case .searchFiles(let requestId, let query, let paths, let excludedPaths, let limit):
+			fileSearchTask?.cancel()
+			fileSearchTask = Task { @MainActor [weak self] in
+				let items = await Task.detached(priority: .userInitiated) {
+					platformSearchFiles(
+						query: query,
+						paths: paths,
+						excludedPaths: excludedPaths,
+						limit: limit
+					)
+				}.value
+				guard !Task.isCancelled else { return }
+				self?.dispatch(
+					.fileSearchResults(
+						requestId: requestId,
+						items: items,
+						nowSecs: Self.nowSecs()
+					)
+				)
+			}
+
+		case .queryDictionary(let requestId, let query, let limit):
+			dictLookupTask?.cancel()
+			dictLookupTask = Task { @MainActor [weak self] in
+				let result: Result<[DictEntry], Error> = await Task.detached(priority: .userInitiated) {
+					Result { try platformLookupDictionary(query: query, limit: limit) }
+				}.value
+				guard !Task.isCancelled else { return }
+				switch result {
+				case .success(let entries):
+					self?.dispatch(
+						.dictionaryResults(requestId: requestId, entries: entries, error: nil)
+					)
+				case .failure(let error):
+					self?.dispatch(
+						.dictionaryResults(
+							requestId: requestId,
+							entries: [],
+							error: error.localizedDescription
+						)
+					)
+				}
+			}
+
+		case .focusWindow(_, let pid):
+			do {
+				try platformExecuteEffect(effect: effect)
+			} catch PlatformError.AccessibilityRequired {
+				accessibilityTrusted = platformRequestAccessibilityPermission()
+				NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+			} catch {
+				NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+			}
+
+		case .launchApp, .openFile, .revealFile, .copyText:
+			do {
+				try platformExecuteEffect(effect: effect)
+			} catch {
+				// Keep panel dismissal non-blocking if an external command fails.
+			}
+		}
+	}
+
+	private func refreshApps() {
+		refreshAppsTask?.cancel()
+		refreshAppsTask = Task { @MainActor [weak self] in
+			let items = await Task.detached(priority: .utility) {
+				platformDiscoverApps()
+			}.value
+			guard !Task.isCancelled else { return }
+			self?.dispatch(.appsUpdated(items: items, nowSecs: Self.nowSecs()))
+		}
+	}
+
+	private func refreshWindows() {
+		refreshWindowsTask?.cancel()
+		refreshWindowsTask = Task { @MainActor [weak self] in
+			let items = await Task.detached(priority: .userInitiated) {
+				platformEnumerateWindows()
+			}.value
+			guard !Task.isCancelled else { return }
+			self?.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
+		}
+	}
+
+	private func cancelAsyncQueries() {
+		fileSearchTask?.cancel()
+		fileSearchTask = nil
+		dictLookupTask?.cancel()
+		dictLookupTask = nil
+	}
+}
