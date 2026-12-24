@@ -156,6 +156,7 @@ final class LauncherController {
 	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.
 	func dispatch(_ event: InputEvent) {
 		let previousSettingsOpen = viewState.settingsOpen
+		let previousHotkey = config.hotkey
 
 		let output = session.step(event: event)
 		self.viewState = output.view
@@ -164,6 +165,9 @@ final class LauncherController {
 		onPanelLayoutChange?(output.view, self.config)
 		if output.view.settingsOpen != previousSettingsOpen {
 			onSettingsVisibilityChange?(output.view.settingsOpen)
+		}
+		if self.config.hotkey != previousHotkey {
+			onHotkeyChange?(self.config.hotkey)
 		}
 
 		for effect in output.effects {
@@ -192,11 +196,6 @@ final class LauncherController {
 			fetchExchangeRates()
 
 		case .persistConfig(let updated):
-			let previousHotkey = config.hotkey
-			self.config = updated
-			if updated.hotkey != previousHotkey {
-				onHotkeyChange?(updated.hotkey)
-			}
 			Task.detached(priority: .utility) {
 				try? platformSaveConfig(config: updated)
 			}
