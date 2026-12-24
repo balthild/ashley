@@ -149,12 +149,14 @@ private struct SettingsView: View {
 
 						if let group = activeGroup(in: schema) {
 							Form {
-								Section(group.title) {
-									ForEach(group.fields, id: \.key) { field in
-										SettingFieldRow(field: field) { newValue in
-											controller.dispatch(
-												.updateSetting(key: field.key, value: newValue)
-											)
+								ForEach(group.sections, id: \.id) { section in
+									Section(section.title) {
+										ForEach(section.fields, id: \.key) { field in
+											SettingFieldRow(field: field) { newValue in
+												controller.dispatch(
+													.updateSetting(key: field.key, value: newValue)
+												)
+											}
 										}
 									}
 								}

@@ -10,7 +10,9 @@ use ashley_match::{MatchConfig, MatchProfile, Matcher};
 use crate::config::{Config, InputSource};
 use crate::effect::Effect;
 use crate::event::InputEvent;
-use crate::index::{FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex};
+use crate::index::{
+	EmptyQueryOptions, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex,
+};
 use crate::mode::{ModeId, parse_prefix};
 use crate::view::{
 	ActionItem, ActionMenuView, DetailPane, FooterHint, HighlightSpan, ResultRow, RowKind, ViewState,
@@ -418,10 +420,22 @@ impl LauncherState {
 			fuzzy_pinyin: self.config.fuzzy_pinyin.into(),
 		};
 
+		let empty_query = EmptyQueryOptions {
+			show_windows: self.config.show_windows_on_empty_query,
+			show_recent: self.config.show_recent_on_empty_query,
+		};
+
 		self.entries = match self.mode {
 			ModeId::Default => self
 				.index
-				.search(&self.query, match_config, &self.frecency, now_secs, limit)
+				.search(
+					&self.query,
+					match_config,
+					&self.frecency,
+					now_secs,
+					limit,
+					empty_query,
+				)
 				.into_iter()
 				.map(ActiveEntry::Indexed)
 				.collect(),
@@ -1278,6 +1292,100 @@ mod tests {
 				},
 				Effect::HidePanel,
 			]
+		);
+	}
+
+	#[test]
+	fn empty_query_visibility_toggles_control_default_list_and_compact_tier() {
+		let mut frecency = FrecencyStore::default();
+		frecency.record_use("com.apple.Safari", 100);
+
+		let mut state = LauncherState::with_frecency(Config::default(), frecency);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![window_record("win:42", "Rust Docs", 42, 900)],
+			now_secs: 100,
+		});
+
+		// Default: both open windows and recent apps appear on an empty query.
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:42", "com.apple.Safari"]
+		);
+
+		// Disable empty-query windows: only recent apps remain, while typed search still finds windows.
+		let (view, _) = state.step(InputEvent::UpdateSetting {
+			key: "general.show_windows_on_empty_query".into(),
+			value: SettingValue::Bool(false),
+		});
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["com.apple.Safari"]
+		);
+
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "rust".into(),
+			now_secs: 102,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].id, "win:42");
+
+		// Clearing the query returns to recent-only empty state.
+		let (view, _) = state.step(InputEvent::Cancel);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["com.apple.Safari"]
+		);
+
+		// Disable recent items too: empty query collapses to Compact tier, even after window refreshes.
+		let (view, _) = state.step(InputEvent::UpdateSetting {
+			key: "general.show_recent_on_empty_query".into(),
+			value: SettingValue::Bool(false),
+		});
+		assert!(view.results.is_empty());
+		assert_eq!(view.window_tier, WindowTier::Compact);
+
+		let (view, _) = state.step(InputEvent::WindowsUpdated {
+			items: vec![window_record("win:99", "Another Window", 99, 901)],
+			now_secs: 103,
+		});
+		assert!(view.results.is_empty());
+		assert_eq!(view.window_tier, WindowTier::Compact);
+
+		// Re-enabling windows only shows open windows without recent apps.
+		let (view, _) = state.step(InputEvent::UpdateSetting {
+			key: "general.show_windows_on_empty_query".into(),
+			value: SettingValue::Bool(true),
+		});
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:99"]
 		);
 	}
 }

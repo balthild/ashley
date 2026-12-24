@@ -202,6 +202,24 @@ impl CompiledRecord {
 	}
 }
 
+/// Controls which item groups appear in default mode when the search query is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyQueryOptions {
+	/// Include currently open windows.
+	pub show_windows: bool,
+	/// Include recently used apps and commands.
+	pub show_recent: bool,
+}
+
+impl Default for EmptyQueryOptions {
+	fn default() -> Self {
+		Self {
+			show_windows: true,
+			show_recent: true,
+		}
+	}
+}
+
 /// Ranked search hit produced by [`SearchIndex::search`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
@@ -248,8 +266,8 @@ impl SearchIndex {
 
 	/// Searches apps, windows, and commands for `query`, ranked by match score and frecency.
 	///
-	/// When `query` is empty, returns open windows first followed by recently used
-	/// items ordered by frecency.
+	/// When `query` is empty, returns open windows and/or recently used items according
+	/// to `empty_query`.
 	pub fn search(
 		&self,
 		query: &str,
@@ -257,6 +275,7 @@ impl SearchIndex {
 		frecency: &FrecencyStore,
 		now_secs: u64,
 		limit: usize,
+		empty_query: EmptyQueryOptions,
 	) -> Vec<SearchHit> {
 		if limit == 0 {
 			return Vec::new();
@@ -264,7 +283,7 @@ impl SearchIndex {
 
 		let trimmed = query.trim();
 		if trimmed.is_empty() {
-			return self.empty_query_results(frecency, now_secs, limit);
+			return self.empty_query_results(frecency, now_secs, limit, empty_query);
 		}
 
 		let mut matcher = Matcher::new(match_config);
@@ -335,29 +354,38 @@ impl SearchIndex {
 		frecency: &FrecencyStore,
 		now_secs: u64,
 		limit: usize,
+		options: EmptyQueryOptions,
 	) -> Vec<SearchHit> {
-		let mut hits: Vec<SearchHit> = Vec::new();
-
-		for entry in &self.windows {
-			let frec = frecency.score(&entry.record.id, now_secs);
-			hits.push(SearchHit {
-				record: entry.record.clone(),
-				// Open windows surface first on an empty prompt for instant window switching.
-				score: 10_000u32.saturating_add(frec),
-				title_spans: Vec::new(),
-				matched_alias: None,
-			});
+		if !options.show_windows && !options.show_recent {
+			return Vec::new();
 		}
 
-		for entry in self.apps.iter().chain(&self.commands) {
-			let frec = frecency.score(&entry.record.id, now_secs);
-			if frec > 0 {
+		let mut hits: Vec<SearchHit> = Vec::new();
+
+		if options.show_windows {
+			for entry in &self.windows {
+				let frec = frecency.score(&entry.record.id, now_secs);
 				hits.push(SearchHit {
 					record: entry.record.clone(),
-					score: frec,
+					// Open windows surface first on an empty prompt for instant window switching.
+					score: 10_000u32.saturating_add(frec),
 					title_spans: Vec::new(),
 					matched_alias: None,
 				});
+			}
+		}
+
+		if options.show_recent {
+			for entry in self.apps.iter().chain(&self.commands) {
+				let frec = frecency.score(&entry.record.id, now_secs);
+				if frec > 0 {
+					hits.push(SearchHit {
+						record: entry.record.clone(),
+						score: frec,
+						title_spans: Vec::new(),
+						matched_alias: None,
+					});
+				}
 			}
 		}
 
@@ -487,12 +515,132 @@ mod tests {
 		]);
 
 		let frec = FrecencyStore::new();
-		let by_pinyin = index.search("fangda", MatchConfig::default(), &frec, 1_000, 10);
+		let by_pinyin = index.search(
+			"fangda",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions::default(),
+		);
 		assert_eq!(by_pinyin[0].record.title, "Finder");
 		assert_eq!(by_pinyin[0].matched_alias.as_deref(), Some("访达"));
 
-		let by_en = index.search("wechat", MatchConfig::default(), &frec, 1_000, 10);
+		let by_en = index.search(
+			"wechat",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions::default(),
+		);
 		assert_eq!(by_en[0].record.title, "微信");
 		assert_eq!(by_en[0].matched_alias.as_deref(), Some("WeChat"));
+	}
+
+	#[test]
+	fn empty_query_results_respect_visibility_options() {
+		let mut index = SearchIndex::new();
+		index.set_apps(vec![sample_app("com.apple.Safari", "Safari", &[])]);
+		index.set_windows(vec![IndexRecord {
+			id: "win:1".into(),
+			kind: ItemKind::Window,
+			title: "Safari Docs".into(),
+			subtitle: Some("Safari".into()),
+			aliases: Vec::new(),
+			icon_key: "app:com.apple.Safari".into(),
+			payload: ItemPayload::Window {
+				window_id: 1,
+				app_name: "Safari".into(),
+				pid: 100,
+			},
+		}]);
+
+		let mut frec = FrecencyStore::new();
+		frec.record_use("com.apple.Safari", 900);
+
+		let both = index.search(
+			"",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions {
+				show_windows: true,
+				show_recent: true,
+			},
+		);
+		assert_eq!(
+			both
+				.iter()
+				.map(|h| h.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:1", "com.apple.Safari"]
+		);
+
+		let windows_only = index.search(
+			"",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions {
+				show_windows: true,
+				show_recent: false,
+			},
+		);
+		assert_eq!(
+			windows_only
+				.iter()
+				.map(|h| h.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:1"]
+		);
+
+		let recent_only = index.search(
+			"",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions {
+				show_windows: false,
+				show_recent: true,
+			},
+		);
+		assert_eq!(
+			recent_only
+				.iter()
+				.map(|h| h.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["com.apple.Safari"]
+		);
+
+		let neither = index.search(
+			"",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions {
+				show_windows: false,
+				show_recent: false,
+			},
+		);
+		assert!(neither.is_empty());
+
+		// Non-empty queries still match both open windows and apps regardless of empty-query options.
+		let typed = index.search(
+			"safari",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions {
+				show_windows: false,
+				show_recent: false,
+			},
+		);
+		assert_eq!(typed.len(), 2);
 	}
 }

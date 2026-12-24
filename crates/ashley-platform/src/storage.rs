@@ -163,6 +163,8 @@ mod tests {
 		let mut config = Config {
 			hotkey: "Cmd+Space".into(),
 			panel_input_source: Some("com.apple.keylayout.ABC".into()),
+			show_windows_on_empty_query: false,
+			show_recent_on_empty_query: false,
 			density: UiDensity::Compact,
 			font_size: 16,
 			..Config::default()
@@ -170,6 +172,12 @@ mod tests {
 		config.fuzzy_pinyin.zh_z = true;
 		save_config_to(&config_path, &config).unwrap();
 		assert_eq!(load_config_from(&config_path).unwrap(), config);
+
+		// Existing config files omitting the empty-query visibility flags default both to true.
+		fs::write(&config_path, "hotkey = \"Cmd+Space\"\n").unwrap();
+		let partial = load_config_from(&config_path).unwrap();
+		assert!(partial.show_windows_on_empty_query);
+		assert!(partial.show_recent_on_empty_query);
 
 		let mut frec = FrecencyStore::new();
 		frec.record_use("app:com.apple.finder", 123_456);

@@ -19,12 +19,13 @@ pub mod view;
 pub use ashley_dict as dict;
 pub use config::{
 	Config, ConfigError, FuzzyPinyinConfig, InputSource, SettingField, SettingGroup, SettingKind,
-	SettingOption, SettingValue, SettingsSchema, UiDensity,
+	SettingOption, SettingSection, SettingValue, SettingsSchema, UiDensity,
 };
 pub use effect::Effect;
 pub use event::InputEvent;
 pub use index::{
-	FrecencyEntry, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex,
+	EmptyQueryOptions, FrecencyEntry, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit,
+	SearchIndex,
 };
 pub use mode::{ModeId, ModeSpec};
 pub use state::LauncherState;

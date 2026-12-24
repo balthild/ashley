@@ -97,6 +97,10 @@ pub struct Config {
 	pub hotkey: String,
 	/// Optional OS input source ID selected automatically when the launcher panel opens.
 	pub panel_input_source: Option<String>,
+	/// Whether open windows appear when the default search field is empty.
+	pub show_windows_on_empty_query: bool,
+	/// Whether recently used apps and commands appear when the default search field is empty.
+	pub show_recent_on_empty_query: bool,
 	/// Maximum number of result rows emitted per query.
 	pub max_results: u32,
 	/// Row density preset.
@@ -124,6 +128,8 @@ impl Default for Config {
 		Self {
 			hotkey: "Alt+Space".into(),
 			panel_input_source: None,
+			show_windows_on_empty_query: true,
+			show_recent_on_empty_query: true,
 			max_results: 20,
 			density: UiDensity::Comfortable,
 			font_size: 14,
@@ -202,15 +208,26 @@ pub struct SettingField {
 	pub value: SettingValue,
 }
 
-/// Logical section grouping related [`SettingField`] entries.
+/// Sub-section rendered inside a [`SettingGroup`] form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingSection {
+	/// Stable section identifier within its group.
+	pub id: String,
+	/// Heading rendered above this form section.
+	pub title: String,
+	/// Ordered fields belonging to this section.
+	pub fields: Vec<SettingField>,
+}
+
+/// Logical page grouping related [`SettingSection`] blocks in the settings sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingGroup {
 	/// Stable group identifier.
 	pub id: String,
-	/// Section heading rendered by the native settings window.
+	/// Sidebar label rendered by the native settings window.
 	pub title: String,
-	/// Ordered fields belonging to this section.
-	pub fields: Vec<SettingField>,
+	/// Ordered form sections belonging to this group.
+	pub sections: Vec<SettingSection>,
 }
 
 /// Complete declarative settings form emitted by `ashley-core`.
@@ -293,184 +310,224 @@ impl Config {
 				SettingGroup {
 					id: "general".into(),
 					title: "General".into(),
-					fields: vec![
-						SettingField {
-							key: "general.hotkey".into(),
-							label: "Global Hotkey".into(),
-							description: "Shortcut to summon or dismiss Ashley.".into(),
-							kind: SettingKind::Hotkey,
-							value: SettingValue::Text(self.hotkey.clone()),
+					sections: vec![
+						SettingSection {
+							id: "general".into(),
+							title: "General".into(),
+							fields: vec![
+								SettingField {
+									key: "general.hotkey".into(),
+									label: "Global Hotkey".into(),
+									description: "Shortcut to summon or dismiss Ashley.".into(),
+									kind: SettingKind::Hotkey,
+									value: SettingValue::Text(self.hotkey.clone()),
+								},
+								SettingField {
+									key: "general.panel_input_source".into(),
+									label: "Input Source on Open".into(),
+									description:
+										"Switch to this input method when the panel opens, and restore on close.".into(),
+									kind: SettingKind::Select {
+										options: input_source_options,
+									},
+									value: SettingValue::Text(self.panel_input_source.clone().unwrap_or_default()),
+								},
+								SettingField {
+									key: "general.max_results".into(),
+									label: "Maximum Results".into(),
+									description: "Maximum rows shown in the launcher list.".into(),
+									kind: SettingKind::Slider {
+										min: 5,
+										max: 50,
+										step: 1,
+									},
+									value: SettingValue::Int(self.max_results as i32),
+								},
+								SettingField {
+									key: "general.file_mode_prefix".into(),
+									label: "File Search Prefix".into(),
+									description: "Prefix that enters file search mode.".into(),
+									kind: SettingKind::Text,
+									value: SettingValue::Text(self.file_mode_prefix.clone()),
+								},
+								SettingField {
+									key: "general.dictionary_mode_prefix".into(),
+									label: "Dictionary Prefix".into(),
+									description: "Prefix that enters dictionary lookup mode.".into(),
+									kind: SettingKind::Text,
+									value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
+								},
+							],
 						},
-						SettingField {
-							key: "general.panel_input_source".into(),
-							label: "Input Source on Open".into(),
-							description:
-								"Switch to this input method when the panel opens, and restore on close.".into(),
-							kind: SettingKind::Select {
-								options: input_source_options,
-							},
-							value: SettingValue::Text(self.panel_input_source.clone().unwrap_or_default()),
-						},
-						SettingField {
-							key: "general.max_results".into(),
-							label: "Maximum Results".into(),
-							description: "Maximum rows shown in the launcher list.".into(),
-							kind: SettingKind::Slider {
-								min: 5,
-								max: 50,
-								step: 1,
-							},
-							value: SettingValue::Int(self.max_results as i32),
-						},
-						SettingField {
-							key: "general.file_mode_prefix".into(),
-							label: "File Search Prefix".into(),
-							description: "Prefix that enters file search mode.".into(),
-							kind: SettingKind::Text,
-							value: SettingValue::Text(self.file_mode_prefix.clone()),
-						},
-						SettingField {
-							key: "general.dictionary_mode_prefix".into(),
-							label: "Dictionary Prefix".into(),
-							description: "Prefix that enters dictionary lookup mode.".into(),
-							kind: SettingKind::Text,
-							value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
+						SettingSection {
+							id: "empty_query".into(),
+							title: "Empty Query".into(),
+							fields: vec![
+								toggle_field(
+									"general.show_windows_on_empty_query",
+									"Show Open Windows",
+									"List open windows when the search field is empty.",
+									self.show_windows_on_empty_query,
+								),
+								toggle_field(
+									"general.show_recent_on_empty_query",
+									"Show Recent Items",
+									"List recently used apps and commands when the search field is empty.",
+									self.show_recent_on_empty_query,
+								),
+							],
 						},
 					],
 				},
 				SettingGroup {
 					id: "appearance".into(),
 					title: "Appearance".into(),
-					fields: vec![
-						SettingField {
-							key: "appearance.density".into(),
-							label: "Density".into(),
-							description: "Overall row density preset.".into(),
-							kind: SettingKind::Select {
-								options: vec![
-									SettingOption {
-										value: "compact".into(),
-										label: "Compact".into(),
-									},
-									SettingOption {
-										value: "comfortable".into(),
-										label: "Comfortable".into(),
-									},
-									SettingOption {
-										value: "spacious".into(),
-										label: "Spacious".into(),
-									},
-								],
+					sections: vec![SettingSection {
+						id: "appearance".into(),
+						title: "Appearance".into(),
+						fields: vec![
+							SettingField {
+								key: "appearance.density".into(),
+								label: "Density".into(),
+								description: "Overall row density preset.".into(),
+								kind: SettingKind::Select {
+									options: vec![
+										SettingOption {
+											value: "compact".into(),
+											label: "Compact".into(),
+										},
+										SettingOption {
+											value: "comfortable".into(),
+											label: "Comfortable".into(),
+										},
+										SettingOption {
+											value: "spacious".into(),
+											label: "Spacious".into(),
+										},
+									],
+								},
+								value: SettingValue::Text(self.density.as_key().into()),
 							},
-							value: SettingValue::Text(self.density.as_key().into()),
-						},
-						SettingField {
-							key: "appearance.font_size".into(),
-							label: "Font Size".into(),
-							description: "Base typography size in points.".into(),
-							kind: SettingKind::Slider {
-								min: 11,
-								max: 22,
-								step: 1,
+							SettingField {
+								key: "appearance.font_size".into(),
+								label: "Font Size".into(),
+								description: "Base typography size in points.".into(),
+								kind: SettingKind::Slider {
+									min: 11,
+									max: 22,
+									step: 1,
+								},
+								value: SettingValue::Int(self.font_size as i32),
 							},
-							value: SettingValue::Int(self.font_size as i32),
-						},
-						SettingField {
-							key: "appearance.row_padding".into(),
-							label: "Row Padding".into(),
-							description: "Vertical padding inside each result row.".into(),
-							kind: SettingKind::Slider {
-								min: 4,
-								max: 16,
-								step: 1,
+							SettingField {
+								key: "appearance.row_padding".into(),
+								label: "Row Padding".into(),
+								description: "Vertical padding inside each result row.".into(),
+								kind: SettingKind::Slider {
+									min: 4,
+									max: 16,
+									step: 1,
+								},
+								value: SettingValue::Int(self.row_padding as i32),
 							},
-							value: SettingValue::Int(self.row_padding as i32),
-						},
-					],
+						],
+					}],
 				},
 				SettingGroup {
 					id: "matching".into(),
 					title: "Pinyin Matching".into(),
-					fields: vec![
-						toggle_field(
-							"matching.fuzzy.zh_z",
-							"Fuzzy zh / z",
-							"Treat zh and z initials as equivalent.",
-							self.fuzzy_pinyin.zh_z,
-						),
-						toggle_field(
-							"matching.fuzzy.ch_c",
-							"Fuzzy ch / c",
-							"Treat ch and c initials as equivalent.",
-							self.fuzzy_pinyin.ch_c,
-						),
-						toggle_field(
-							"matching.fuzzy.sh_s",
-							"Fuzzy sh / s",
-							"Treat sh and s initials as equivalent.",
-							self.fuzzy_pinyin.sh_s,
-						),
-						toggle_field(
-							"matching.fuzzy.l_n",
-							"Fuzzy l / n",
-							"Treat l and n initials as equivalent.",
-							self.fuzzy_pinyin.l_n,
-						),
-						toggle_field(
-							"matching.fuzzy.f_h",
-							"Fuzzy f / h",
-							"Treat f and h initials as equivalent.",
-							self.fuzzy_pinyin.f_h,
-						),
-						toggle_field(
-							"matching.fuzzy.an_ang",
-							"Fuzzy an / ang",
-							"Treat an and ang finals as equivalent.",
-							self.fuzzy_pinyin.an_ang,
-						),
-						toggle_field(
-							"matching.fuzzy.en_eng",
-							"Fuzzy en / eng",
-							"Treat en and eng finals as equivalent.",
-							self.fuzzy_pinyin.en_eng,
-						),
-						toggle_field(
-							"matching.fuzzy.in_ing",
-							"Fuzzy in / ing",
-							"Treat in and ing finals as equivalent.",
-							self.fuzzy_pinyin.in_ing,
-						),
-					],
+					sections: vec![SettingSection {
+						id: "matching".into(),
+						title: "Pinyin Matching".into(),
+						fields: vec![
+							toggle_field(
+								"matching.fuzzy.zh_z",
+								"Fuzzy zh / z",
+								"Treat zh and z initials as equivalent.",
+								self.fuzzy_pinyin.zh_z,
+							),
+							toggle_field(
+								"matching.fuzzy.ch_c",
+								"Fuzzy ch / c",
+								"Treat ch and c initials as equivalent.",
+								self.fuzzy_pinyin.ch_c,
+							),
+							toggle_field(
+								"matching.fuzzy.sh_s",
+								"Fuzzy sh / s",
+								"Treat sh and s initials as equivalent.",
+								self.fuzzy_pinyin.sh_s,
+							),
+							toggle_field(
+								"matching.fuzzy.l_n",
+								"Fuzzy l / n",
+								"Treat l and n initials as equivalent.",
+								self.fuzzy_pinyin.l_n,
+							),
+							toggle_field(
+								"matching.fuzzy.f_h",
+								"Fuzzy f / h",
+								"Treat f and h initials as equivalent.",
+								self.fuzzy_pinyin.f_h,
+							),
+							toggle_field(
+								"matching.fuzzy.an_ang",
+								"Fuzzy an / ang",
+								"Treat an and ang finals as equivalent.",
+								self.fuzzy_pinyin.an_ang,
+							),
+							toggle_field(
+								"matching.fuzzy.en_eng",
+								"Fuzzy en / eng",
+								"Treat en and eng finals as equivalent.",
+								self.fuzzy_pinyin.en_eng,
+							),
+							toggle_field(
+								"matching.fuzzy.in_ing",
+								"Fuzzy in / ing",
+								"Treat in and ing finals as equivalent.",
+								self.fuzzy_pinyin.in_ing,
+							),
+						],
+					}],
 				},
 				SettingGroup {
 					id: "files".into(),
 					title: "File Search".into(),
-					fields: vec![
-						SettingField {
-							key: "files.search_paths".into(),
-							label: "Search Paths".into(),
-							description: "Directories searched when file mode is active.".into(),
-							kind: SettingKind::StringList,
-							value: SettingValue::StringList(self.search_paths.clone()),
-						},
-						SettingField {
-							key: "files.excluded_paths".into(),
-							label: "Excluded Paths".into(),
-							description: "Folder names or paths skipped during file search.".into(),
-							kind: SettingKind::StringList,
-							value: SettingValue::StringList(self.excluded_paths.clone()),
-						},
-					],
+					sections: vec![SettingSection {
+						id: "files".into(),
+						title: "File Search".into(),
+						fields: vec![
+							SettingField {
+								key: "files.search_paths".into(),
+								label: "Search Paths".into(),
+								description: "Directories searched when file mode is active.".into(),
+								kind: SettingKind::StringList,
+								value: SettingValue::StringList(self.search_paths.clone()),
+							},
+							SettingField {
+								key: "files.excluded_paths".into(),
+								label: "Excluded Paths".into(),
+								description: "Folder names or paths skipped during file search.".into(),
+								kind: SettingKind::StringList,
+								value: SettingValue::StringList(self.excluded_paths.clone()),
+							},
+						],
+					}],
 				},
 				SettingGroup {
 					id: "dictionary".into(),
 					title: "Dictionary".into(),
-					fields: vec![SettingField {
-						key: "dictionary.sources".into(),
-						label: "Dictionary Sources".into(),
-						description: "Ordered dictionary providers queried in dictionary mode.".into(),
-						kind: SettingKind::StringList,
-						value: SettingValue::StringList(self.dictionary_sources.clone()),
+					sections: vec![SettingSection {
+						id: "dictionary".into(),
+						title: "Dictionary".into(),
+						fields: vec![SettingField {
+							key: "dictionary.sources".into(),
+							label: "Dictionary Sources".into(),
+							description: "Ordered dictionary providers queried in dictionary mode.".into(),
+							kind: SettingKind::StringList,
+							value: SettingValue::StringList(self.dictionary_sources.clone()),
+						}],
 					}],
 				},
 			],
@@ -492,6 +549,12 @@ impl Config {
 			("general.panel_input_source", SettingValue::Text(v)) => {
 				let trimmed = v.trim();
 				self.panel_input_source = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+			}
+			("general.show_windows_on_empty_query", SettingValue::Bool(v)) => {
+				self.show_windows_on_empty_query = v;
+			}
+			("general.show_recent_on_empty_query", SettingValue::Bool(v)) => {
+				self.show_recent_on_empty_query = v;
 			}
 			("general.max_results", SettingValue::Int(v)) => {
 				if !(5..=50).contains(&v) {
@@ -561,6 +624,8 @@ impl Config {
 			(
 				"general.hotkey"
 				| "general.panel_input_source"
+				| "general.show_windows_on_empty_query"
+				| "general.show_recent_on_empty_query"
 				| "general.max_results"
 				| "general.file_mode_prefix"
 				| "general.dictionary_mode_prefix"
@@ -624,7 +689,8 @@ mod tests {
 		let font_field = schema
 			.groups
 			.iter()
-			.flat_map(|g| &g.fields)
+			.flat_map(|g| &g.sections)
+			.flat_map(|s| &s.fields)
 			.find(|f| f.key == "appearance.font_size")
 			.unwrap();
 		assert_eq!(font_field.value, SettingValue::Int(18));
@@ -657,7 +723,8 @@ mod tests {
 		let field = schema
 			.groups
 			.iter()
-			.flat_map(|g| &g.fields)
+			.flat_map(|g| &g.sections)
+			.flat_map(|s| &s.fields)
 			.find(|f| f.key == "general.panel_input_source")
 			.unwrap();
 		assert_eq!(
@@ -690,6 +757,68 @@ mod tests {
 
 		let err = config
 			.apply_setting("general.panel_input_source", SettingValue::Bool(true))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
+	}
+
+	#[test]
+	fn empty_query_visibility_settings_round_trip_and_validate_types() {
+		let mut config = Config::default();
+		assert!(config.show_windows_on_empty_query);
+		assert!(config.show_recent_on_empty_query);
+
+		config
+			.apply_setting(
+				"general.show_windows_on_empty_query",
+				SettingValue::Bool(false),
+			)
+			.unwrap();
+		config
+			.apply_setting(
+				"general.show_recent_on_empty_query",
+				SettingValue::Bool(false),
+			)
+			.unwrap();
+		assert!(!config.show_windows_on_empty_query);
+		assert!(!config.show_recent_on_empty_query);
+
+		let schema = config.schema();
+		let general = schema.groups.iter().find(|g| g.id == "general").unwrap();
+		let empty_query_section = general
+			.sections
+			.iter()
+			.find(|s| s.id == "empty_query")
+			.unwrap();
+		assert_eq!(
+			empty_query_section
+				.fields
+				.iter()
+				.map(|f| f.key.as_str())
+				.collect::<Vec<_>>(),
+			vec![
+				"general.show_windows_on_empty_query",
+				"general.show_recent_on_empty_query",
+			]
+		);
+
+		let windows_field = &empty_query_section.fields[0];
+		assert_eq!(windows_field.kind, SettingKind::Toggle);
+		assert_eq!(windows_field.value, SettingValue::Bool(false));
+
+		let recent_field = &empty_query_section.fields[1];
+		assert_eq!(recent_field.kind, SettingKind::Toggle);
+		assert_eq!(recent_field.value, SettingValue::Bool(false));
+
+		let err = config
+			.apply_setting("general.show_windows_on_empty_query", SettingValue::Int(0))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
+
+		let err = config
+			.apply_setting(
+				"general.show_recent_on_empty_query",
+				SettingValue::Text("no".into()),
+			)
 			.unwrap_err();
 		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
 	}

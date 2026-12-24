@@ -309,6 +309,10 @@ pub struct Config {
 	pub hotkey: String,
 	/// Optional OS input source ID selected when the launcher panel opens.
 	pub panel_input_source: Option<String>,
+	/// Whether open windows appear when the default search field is empty.
+	pub show_windows_on_empty_query: bool,
+	/// Whether recently used apps and commands appear when the default search field is empty.
+	pub show_recent_on_empty_query: bool,
 	/// Maximum result rows emitted per query.
 	pub max_results: u32,
 	/// Row density preset.
@@ -336,6 +340,8 @@ impl From<core::Config> for Config {
 		Self {
 			hotkey: value.hotkey,
 			panel_input_source: value.panel_input_source,
+			show_windows_on_empty_query: value.show_windows_on_empty_query,
+			show_recent_on_empty_query: value.show_recent_on_empty_query,
 			max_results: value.max_results,
 			density: value.density.into(),
 			font_size: value.font_size,
@@ -355,6 +361,8 @@ impl From<Config> for core::Config {
 		Self {
 			hotkey: value.hotkey,
 			panel_input_source: value.panel_input_source,
+			show_windows_on_empty_query: value.show_windows_on_empty_query,
+			show_recent_on_empty_query: value.show_recent_on_empty_query,
 			max_results: value.max_results,
 			density: value.density.into(),
 			font_size: value.font_size,
@@ -503,15 +511,36 @@ impl From<core::SettingField> for SettingField {
 	}
 }
 
-/// Logical section grouping related setting fields.
+/// Sub-section rendered inside a [`SettingGroup`] form.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SettingGroup {
-	/// Stable section identifier.
+pub struct SettingSection {
+	/// Stable section identifier within its group.
 	pub id: String,
-	/// Section heading.
+	/// Heading rendered above this form section.
 	pub title: String,
 	/// Ordered fields in this section.
 	pub fields: Vec<SettingField>,
+}
+
+impl From<core::SettingSection> for SettingSection {
+	fn from(value: core::SettingSection) -> Self {
+		Self {
+			id: value.id,
+			title: value.title,
+			fields: value.fields.into_iter().map(Into::into).collect(),
+		}
+	}
+}
+
+/// Logical page grouping related [`SettingSection`] blocks in the settings sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SettingGroup {
+	/// Stable group identifier.
+	pub id: String,
+	/// Sidebar label.
+	pub title: String,
+	/// Ordered form sections in this group.
+	pub sections: Vec<SettingSection>,
 }
 
 impl From<core::SettingGroup> for SettingGroup {
@@ -519,7 +548,7 @@ impl From<core::SettingGroup> for SettingGroup {
 		Self {
 			id: value.id,
 			title: value.title,
-			fields: value.fields.into_iter().map(Into::into).collect(),
+			sections: value.sections.into_iter().map(Into::into).collect(),
 		}
 	}
 }
