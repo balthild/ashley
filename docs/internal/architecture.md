@@ -104,12 +104,17 @@ without adding a second async or effect runtime:
   `Currency`). Physical units combine case-sensitive SI decimal and IEC binary prefixes (`5000 MiB /
   50 Mbps` -> `838.8608 s`), while currency codes/aliases (`usd`, `cny`, `rmb`, `$`, `€`, `£`)
   resolve dynamically against an immutable `EvalContext::exchange_rates` snapshot.
-- **External-data dependency contract**: Rather than embedding networking or a separate effect
-  system inside `ashley-calc`, missing exchange rates return
+- **External-data dependency contract and Frankfurter v2 integration**: Rather than embedding
+  networking or a separate effect system inside `ashley-calc`, missing exchange rates return
   `CalcError::MissingExternalData(ExternalDataKind::ExchangeRates)` and expired cached snapshots
-  still evaluate immediately while flagging `EvalResult::needs_refresh`. `ashley-core` can therefore
-  drive background fetches and disk caching through its existing `InputEvent -> (ViewState,
-  Vec<Effect>)` loop.
+  (default 6-hour TTL) still evaluate immediately while flagging `EvalResult::needs_refresh`.
+  `ashley-core` deduplicates in-flight fetches (with a 60-second failure retry cooldown and an
+  explicit retry action) and emits `Effect::FetchExchangeRates`. The native shell performs the HTTPS
+  GET to `https://api.frankfurter.dev/v2/rates?base=USD` via its OS network stack (`URLSession` on
+  macOS, respecting system proxies and TLS without adding a Rust HTTP/TLS dependency tree), passes
+  the JSON payload back to `ashley-platform::exchange_rates::parse_frankfurter_v2_rates` and atomic
+  `exchange_rates.json` caching, and dispatches `InputEvent::ExchangeRatesUpdated`. Cached rates
+  load at startup in `LauncherSession::open_persisted` so currency expressions work offline.
 - **Launcher guardrails**: `ashley-calc` classifies bare numbers, bare single-letter constants
   (`e`), and bare units (`min`, `s`) as trivial so default-mode app search is not hijacked, while
   non-trivial calculations surface at index `0` with `Copy Result` (`↩`) and `Copy Number Only` /

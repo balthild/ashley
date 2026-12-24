@@ -23,6 +23,7 @@ final class LauncherController {
 
 	private var fileSearchTask: Task<Void, Never>?
 	private var dictLookupTask: Task<Void, Never>?
+	private var exchangeRatesTask: Task<Void, Never>?
 	private var refreshAppsTask: Task<Void, Never>?
 	private var refreshWindowsTask: Task<Void, Never>?
 	private var pendingShowTask: Task<Void, Never>?
@@ -187,6 +188,9 @@ final class LauncherController {
 			refreshApps()
 			refreshWindows()
 
+		case .fetchExchangeRates:
+			fetchExchangeRates()
+
 		case .persistConfig(let updated):
 			let previousHotkey = config.hotkey
 			self.config = updated
@@ -284,6 +288,73 @@ final class LauncherController {
 			}.value
 			guard !Task.isCancelled else { return }
 			self?.dispatch(.appsUpdated(items: items, nowSecs: Self.nowSecs()))
+		}
+	}
+
+	private func fetchExchangeRates() {
+		guard exchangeRatesTask == nil else { return }
+		let urlString = platformExchangeRatesUrl()
+
+		exchangeRatesTask = Task { @MainActor [weak self] in
+			defer { self?.exchangeRatesTask = nil }
+
+			guard let url = URL(string: urlString) else {
+				self?.dispatch(
+					.exchangeRatesUpdated(
+						rates: nil,
+						error: "Invalid exchange-rate endpoint URL",
+						nowSecs: Self.nowSecs()
+					)
+				)
+				return
+			}
+
+			var request = URLRequest(url: url)
+			request.timeoutInterval = 10
+			request.cachePolicy = .reloadIgnoringLocalCacheData
+
+			do {
+				let (data, response) = try await URLSession.shared.data(for: request)
+				if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+					self?.dispatch(
+						.exchangeRatesUpdated(
+							rates: nil,
+							error: "HTTP \(http.statusCode)",
+							nowSecs: Self.nowSecs()
+						)
+					)
+					return
+				}
+				guard let json = String(data: data, encoding: .utf8) else {
+					self?.dispatch(
+						.exchangeRatesUpdated(
+							rates: nil,
+							error: "Invalid UTF-8 exchange-rate response",
+							nowSecs: Self.nowSecs()
+						)
+					)
+					return
+				}
+				let fetchedAt = Self.nowSecs()
+				let parsed = try await Task.detached(priority: .utility) {
+					try platformParseAndCacheExchangeRates(json: json, fetchedAtSecs: fetchedAt)
+				}.value
+				self?.dispatch(
+					.exchangeRatesUpdated(
+						rates: parsed,
+						error: nil,
+						nowSecs: Self.nowSecs()
+					)
+				)
+			} catch {
+				self?.dispatch(
+					.exchangeRatesUpdated(
+						rates: nil,
+						error: error.localizedDescription,
+						nowSecs: Self.nowSecs()
+					)
+				)
+			}
 		}
 	}
 

@@ -16,6 +16,7 @@
 //! | Postfix factorial (`!`) | `l_bp = 60` | `2^3!`, `-3!`, `sin 3!` |
 
 use crate::CalcError;
+use crate::context::ExchangeRates;
 use crate::lexer::{Token, TokenKind};
 use crate::units::UnitRegistry;
 
@@ -154,7 +155,11 @@ pub struct ParsedExpr {
 }
 
 /// Parses a token slice into a [`ParsedExpr`].
-pub fn parse(tokens: &[Token], units: &UnitRegistry) -> Result<ParsedExpr, CalcError> {
+pub fn parse(
+	tokens: &[Token],
+	units: &UnitRegistry,
+	rates: Option<&ExchangeRates>,
+) -> Result<ParsedExpr, CalcError> {
 	if tokens.is_empty() {
 		return Err(CalcError::EmptyInput);
 	}
@@ -162,6 +167,7 @@ pub fn parse(tokens: &[Token], units: &UnitRegistry) -> Result<ParsedExpr, CalcE
 		tokens,
 		pos: 0,
 		units,
+		rates,
 	};
 	let expr = parser.parse_expr(0)?;
 	if let Some(extra) = parser.peek() {
@@ -201,6 +207,7 @@ struct Parser<'a> {
 	tokens: &'a [Token],
 	pos: usize,
 	units: &'a UnitRegistry,
+	rates: Option<&'a ExchangeRates>,
 }
 
 impl<'a> Parser<'a> {
@@ -364,7 +371,7 @@ impl<'a> Parser<'a> {
 		}
 
 		// 4. Units (physical or currency).
-		if self.units.is_unit(name) {
+		if self.units.is_unit_with_rates(name, self.rates) {
 			return Ok(Expr::Unit(name.to_owned()));
 		}
 
@@ -512,7 +519,7 @@ impl<'a> Parser<'a> {
 		if lookup_constant(name).is_some() {
 			return false;
 		}
-		self.units.is_unit(name)
+		self.units.is_unit_with_rates(name, self.rates)
 	}
 }
 

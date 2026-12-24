@@ -174,7 +174,40 @@ impl Engine {
 			return Err(CalcError::EmptyInput);
 		}
 		let tokens = lexer::tokenize(trimmed)?;
-		let parsed = parser::parse(&tokens, &self.units)?;
+		let parsed = parser::parse(&tokens, &self.units, ctx.exchange_rates.as_ref())?;
+		self.finish_eval(trimmed, parsed, ctx)
+	}
+
+	/// Evaluates `input` for inline launcher search, returning `None` before
+	/// evaluation when the parsed input is trivial (bare number, bare single-letter
+	/// constant, or bare unit) so queries like `"usd"` or `"2025"` never trigger
+	/// external data fetches or hijack app search.
+	pub fn eval_inline(
+		&self,
+		input: &str,
+		ctx: &EvalContext,
+	) -> Option<Result<EvalResult, CalcError>> {
+		let trimmed = input.trim();
+		if trimmed.is_empty() {
+			return None;
+		}
+		let tokens = lexer::tokenize(trimmed).ok()?;
+		let parsed = parser::parse(&tokens, &self.units, ctx.exchange_rates.as_ref()).ok()?;
+		match parsed.triviality {
+			InputTriviality::BareNumber
+			| InputTriviality::BareSingleLetterConstant
+			| InputTriviality::BareUnit => return None,
+			InputTriviality::NonTrivial | InputTriviality::BareWordConstant => {}
+		}
+		Some(self.finish_eval(trimmed, parsed, ctx))
+	}
+
+	fn finish_eval(
+		&self,
+		trimmed: &str,
+		parsed: parser::ParsedExpr,
+		ctx: &EvalContext,
+	) -> Result<EvalResult, CalcError> {
 		let evaluated = eval::eval_expr(&parsed.expr, &self.units, ctx)?;
 
 		let currency_base = ctx

@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex};
 
 use ashley_core::LauncherState;
 use ashley_core::dict::{DictionaryProvider, LookupRequest};
+use ashley_platform::exchange_rates::{FRANKFURTER_V2_RATES_URL, parse_frankfurter_v2_rates};
 use ashley_platform::files::{FileSearchRequest, search_files};
 use ashley_platform::storage;
 
 use crate::abi::{
-	Config, DictEntry, Effect, IndexRecord, InputEvent, InputSource, PlatformError, StepOutput,
-	ViewState,
+	Config, DictEntry, Effect, ExchangeRates, IndexRecord, InputEvent, InputSource, PlatformError,
+	StepOutput, ViewState,
 };
 
 uniffi::setup_scaffolding!();
@@ -53,15 +54,19 @@ impl LauncherSession {
 	}
 
 	/// Creates a session seeded from the local persisted `config.toml`,
-	/// `frecency.json`, and `history.json`, falling back to defaults if files are
-	/// absent or unreadable.
+	/// `frecency.json`, `history.json`, and cached `exchange_rates.json`,
+	/// falling back to defaults if files are absent or unreadable.
 	#[uniffi::constructor]
 	pub fn open_persisted() -> Arc<Self> {
 		let config = storage::load_config().unwrap_or_default();
 		let frecency = storage::load_frecency().unwrap_or_default();
 		let history = storage::load_history().unwrap_or_default();
+		let mut state = LauncherState::with_persisted(config, frecency, history);
+		if let Ok(Some(rates)) = storage::load_exchange_rates() {
+			state.set_exchange_rates(rates);
+		}
 		Arc::new(Self {
-			state: Mutex::new(LauncherState::with_persisted(config, frecency, history)),
+			state: Mutex::new(state),
 		})
 	}
 
@@ -261,6 +266,26 @@ pub fn platform_current_input_source() -> Option<String> {
 	{
 		None
 	}
+}
+
+/// Returns the Frankfurter v2 HTTPS endpoint URL used to fetch latest exchange rates.
+#[uniffi::export]
+pub fn platform_exchange_rates_url() -> String {
+	FRANKFURTER_V2_RATES_URL.to_owned()
+}
+
+/// Parses a Frankfurter v2 JSON payload and atomically caches the resulting snapshot on disk.
+#[uniffi::export]
+pub fn platform_parse_and_cache_exchange_rates(
+	json: String,
+	fetched_at_secs: u64,
+) -> Result<ExchangeRates, PlatformError> {
+	let rates =
+		parse_frankfurter_v2_rates(&json, fetched_at_secs).map_err(|err| PlatformError::Message {
+			detail: err.to_string(),
+		})?;
+	let _ = storage::save_exchange_rates(&rates);
+	Ok(rates.into())
 }
 
 /// Atomically writes `config` to `config.toml` in the platform data directory.

@@ -4,6 +4,7 @@
 //! action-menu toggles, panel visibility changes, and asynchronous platform
 //! results as plain data events.
 
+use ashley_calc::ExchangeRates;
 use ashley_dict::DictEntry;
 
 use crate::config::{InputSource, SettingValue};
@@ -11,7 +12,7 @@ use crate::index::IndexRecord;
 use crate::mode::ModeId;
 
 /// Events delivered from native shells or platform adapters into [`crate::state::LauncherState`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
 	/// Launcher panel became visible.
 	PanelShown {
@@ -125,5 +126,15 @@ pub enum InputEvent {
 	InputSourcesUpdated {
 		/// Selectable keyboard layouts and input methods reported by the OS.
 		sources: Vec<InputSource>,
+	},
+	/// Platform adapter delivered an updated currency exchange-rate snapshot
+	/// for a prior [`crate::effect::Effect::FetchExchangeRates`].
+	ExchangeRatesUpdated {
+		/// Parsed exchange-rate snapshot when fetching succeeded.
+		rates: Option<ExchangeRates>,
+		/// Optional error message when fetching failed.
+		error: Option<String>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
 	},
 }

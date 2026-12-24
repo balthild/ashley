@@ -93,9 +93,6 @@ Dependencies point one way. `calc`, `match`, and `dict` are leaves.
 
 - **Offline cross-platform dictionary**: SQLite (ECDICT) or MDX provider behind `DictionaryProvider`
   alongside macOS `DCSCopyTextDefinition` (deferred with Windows P4).
-- **Live currency exchange rates**: `ashley-calc` already supports `Dimension::CURRENCY` and
-  `EvalContext::exchange_rates` with stale/missing data signals; wiring `Effect::FetchExchangeRates`
-  and cached API fetching in `ashley-platform` remains a follow-up step.
 - **Dedicated calculator card UI**: Default mode currently renders inline `RowKind::Calculator`
   results using standard `ResultRow` cells; a dedicated Raycast-style split expression/result card
   can be layered on later without changing `ashley-calc`.
@@ -213,8 +210,10 @@ What exists:
   switching (`TISCreateInputSourceList` / `TISCopyCurrentKeyboardInputSource` /
   `TISSelectInputSource`), `MacSystemDictionary` (`DCSCopyTextDefinition` with Oxford
   English-Chinese & Chinese-English structured parsing), cross-platform `ignore`-backed scoped file
-  search, atomic local persistence (`config.toml`, `frecency.json`, and `history.json` under
-  `~/Library/Application Support/Ashley/`), and macOS side-effect execution.
+  search, Frankfurter v2 exchange-rate JSON parsing
+  (`https://api.frankfurter.dev/v2/rates?base=USD`), atomic local persistence (`config.toml`,
+  `frecency.json`, `history.json`, and `exchange_rates.json` under `~/Library/Application
+  Support/Ashley/`), and macOS side-effect execution.
 - `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version`, `LauncherSession`
   (including `open_persisted`, `save_frecency`, and `save_history`), and `platform_*` adapters over
   UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).

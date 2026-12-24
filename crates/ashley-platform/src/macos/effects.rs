@@ -60,6 +60,7 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 		Effect::QueryDictionary { .. }
 		| Effect::SearchFiles { .. }
 		| Effect::RefreshIndex
+		| Effect::FetchExchangeRates
 		| Effect::HidePanel
 		| Effect::OpenSettingsWindow
 		| Effect::CloseSettingsWindow

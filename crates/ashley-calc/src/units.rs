@@ -7,6 +7,7 @@
 
 use std::f64::consts::PI;
 
+use crate::context::ExchangeRates;
 use crate::dimension::Dimension;
 
 /// Resolved unit entry returned by [`UnitRegistry::lookup`].
@@ -390,6 +391,25 @@ const BUILTIN_CURRENCIES: &[(&str, &str)] = &[
 	("myr", "MYR"),
 	("idr", "IDR"),
 	("php", "PHP"),
+	("aed", "AED"),
+	("sar", "SAR"),
+	("zar", "ZAR"),
+	("czk", "CZK"),
+	("huf", "HUF"),
+	("ils", "ILS"),
+	("ars", "ARS"),
+	("clp", "CLP"),
+	("cop", "COP"),
+	("uah", "UAH"),
+	("btc", "BTC"),
+	("bitcoin", "BTC"),
+	("eth", "ETH"),
+	("ethereum", "ETH"),
+	("sol", "SOL"),
+	("usdc", "USDC"),
+	("usdt", "USDT"),
+	("xau", "XAU"),
+	("xag", "XAG"),
 ];
 
 /// Extensible unit lookup registry covering physical units and currencies.
@@ -414,10 +434,25 @@ impl UnitRegistry {
 		self.lookup(ident).is_some()
 	}
 
-	/// Resolves an identifier token to a [`ResolvedUnit`], checking custom units,
-	/// exact physical units, `(prefix, physical_symbol)` combinations, and finally
-	/// case-insensitive currency codes/aliases.
+	/// Returns `true` when `ident` resolves to a built-in unit or any currency
+	/// code present in `rates`.
+	pub fn is_unit_with_rates(&self, ident: &str, rates: Option<&ExchangeRates>) -> bool {
+		self.lookup_with_rates(ident, rates).is_some()
+	}
+
+	/// Resolves an identifier token to a [`ResolvedUnit`] without dynamic exchange-rate codes.
 	pub fn lookup(&self, ident: &str) -> Option<ResolvedUnit> {
+		self.lookup_with_rates(ident, None)
+	}
+
+	/// Resolves an identifier token to a [`ResolvedUnit`], checking custom units,
+	/// exact physical units, `(prefix, physical_symbol)` combinations, built-in
+	/// currency aliases, and finally any 3-5 letter code loaded in `rates`.
+	pub fn lookup_with_rates(
+		&self,
+		ident: &str,
+		rates: Option<&ExchangeRates>,
+	) -> Option<ResolvedUnit> {
 		if let Some(custom) = self.custom.iter().find(|u| u.symbol == ident) {
 			return Some(ResolvedUnit::Fixed(custom.clone()));
 		}
@@ -472,6 +507,17 @@ impl UnitRegistry {
 				return Some(ResolvedUnit::Currency {
 					code: code.to_owned(),
 				});
+			}
+		}
+
+		// 4. Any additional asset/currency code present in the loaded rate table.
+		if let Some(table) = rates
+			&& (3..=5).contains(&ident.len())
+			&& ident.bytes().all(|b| b.is_ascii_alphabetic())
+		{
+			let upper = ident.to_ascii_uppercase();
+			if table.rates.contains_key(&upper) {
+				return Some(ResolvedUnit::Currency { code: upper });
 			}
 		}
 

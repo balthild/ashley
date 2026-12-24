@@ -4,7 +4,10 @@
 //! state, and detail pane visibility. Transitions are deterministic and free
 //! of OS calls, so interaction flows are testable as plain data in and out.
 
-use ashley_calc::{Engine as CalcEngine, EvalContext, EvalResult, ExchangeRates, InputTriviality};
+use ashley_calc::{
+	CalcError, Engine as CalcEngine, EvalContext, EvalResult, ExchangeRates, ExternalDataKind,
+	InputTriviality,
+};
 use ashley_dict::DictEntry;
 use ashley_match::{MatchConfig, MatchProfile, Matcher};
 
@@ -34,8 +37,19 @@ const ACTION_COPY_DEFINITION: &str = "dict.copy_definition";
 const ACTION_CALC_COPY_RESULT: &str = "calc.copy_result";
 const ACTION_CALC_COPY_VALUE: &str = "calc.copy_value";
 const ACTION_CALC_COPY_EXPRESSION: &str = "calc.copy_expression";
+const ACTION_CALC_RETRY_RATES: &str = "calc.retry_rates";
 
 const CALC_ROW_ID: &str = "calc:result";
+/// Minimum cooldown in seconds before retrying a failed exchange-rate fetch automatically.
+const EXCHANGE_RATES_RETRY_COOLDOWN_SECS: u64 = 60;
+
+/// Status placeholder shown when a currency calculation needs exchange rates.
+#[derive(Debug, Clone)]
+struct CalcStatusEntry {
+	expression: String,
+	loading: bool,
+	error: Option<String>,
+}
 
 /// Backing item for one displayed row in the current result list.
 #[derive(Debug, Clone)]
@@ -43,6 +57,7 @@ enum ActiveEntry {
 	Indexed(SearchHit),
 	Dictionary(DictEntry),
 	Calculator(EvalResult),
+	CalculatorStatus(CalcStatusEntry),
 }
 
 /// Input source switch applied when opening the launcher panel.
@@ -58,6 +73,10 @@ pub struct LauncherState {
 	config: Config,
 	calc_engine: CalcEngine,
 	calc_context: EvalContext,
+	exchange_rates_in_flight: bool,
+	exchange_rates_error: Option<String>,
+	last_exchange_rates_failure_secs: Option<u64>,
+	pending_exchange_rates_fetch: bool,
 	index: SearchIndex,
 	frecency: FrecencyStore,
 	history: HistoryStore,
@@ -113,6 +132,10 @@ impl LauncherState {
 			config,
 			calc_engine: CalcEngine::new(),
 			calc_context: EvalContext::default(),
+			exchange_rates_in_flight: false,
+			exchange_rates_error: None,
+			last_exchange_rates_failure_secs: None,
+			pending_exchange_rates_fetch: false,
 			index: SearchIndex::new(),
 			frecency,
 			history,
@@ -406,7 +429,31 @@ impl LauncherState {
 			InputEvent::InputSourcesUpdated { sources } => {
 				self.input_sources = sources;
 			}
+			InputEvent::ExchangeRatesUpdated {
+				rates,
+				error,
+				now_secs,
+			} => {
+				self.last_now_secs = now_secs;
+				self.exchange_rates_in_flight = false;
+				if let Some(rates) = rates {
+					self.calc_context.exchange_rates = Some(rates);
+					self.exchange_rates_error = None;
+					self.last_exchange_rates_failure_secs = None;
+				} else {
+					self.exchange_rates_error =
+						Some(error.unwrap_or_else(|| "Unable to load exchange rates".into()));
+					self.last_exchange_rates_failure_secs = Some(now_secs);
+				}
+				if self.mode == ModeId::Default && !self.query.trim().is_empty() {
+					self.recompute_entries(now_secs);
+				}
+				// Never immediately re-emit a fetch in direct response to a completed update.
+				self.pending_exchange_rates_fetch = false;
+			}
 		}
+
+		self.flush_calc_effects(&mut effects);
 
 		(self.view_state(), effects)
 	}
@@ -555,6 +602,7 @@ impl LauncherState {
 	}
 
 	fn recompute_entries(&mut self, now_secs: u64) {
+		self.pending_exchange_rates_fetch = false;
 		let previous_id = self.selected_entry_id().map(str::to_owned);
 		let limit = self.config.max_results as usize;
 		let match_config = MatchConfig {
@@ -585,24 +633,54 @@ impl LauncherState {
 
 				if !self.query.trim().is_empty() {
 					self.calc_context.now_secs = now_secs;
-					if let Ok(result) = self
+					match self
 						.calc_engine
-						.eval_with_context(&self.query, &self.calc_context)
+						.eval_inline(&self.query, &self.calc_context)
 					{
-						match result.triviality {
-							InputTriviality::NonTrivial => {
-								entries.insert(0, ActiveEntry::Calculator(result));
-								entries.truncate(limit);
+						Some(Ok(result)) => {
+							if result
+								.needs_refresh
+								.contains(&ExternalDataKind::ExchangeRates)
+							{
+								self.pending_exchange_rates_fetch = true;
 							}
-							InputTriviality::BareWordConstant => {
-								if entries.len() < limit {
-									entries.push(ActiveEntry::Calculator(result));
+							match result.triviality {
+								InputTriviality::NonTrivial => {
+									entries.insert(0, ActiveEntry::Calculator(result));
+									entries.truncate(limit);
 								}
+								InputTriviality::BareWordConstant => {
+									if entries.len() < limit {
+										entries.push(ActiveEntry::Calculator(result));
+									}
+								}
+								InputTriviality::BareNumber
+								| InputTriviality::BareSingleLetterConstant
+								| InputTriviality::BareUnit => {}
 							}
-							InputTriviality::BareNumber
-							| InputTriviality::BareSingleLetterConstant
-							| InputTriviality::BareUnit => {}
 						}
+						Some(Err(CalcError::MissingExternalData(ExternalDataKind::ExchangeRates))) => {
+							let should_fetch = self.can_fetch_exchange_rates(now_secs);
+							if should_fetch {
+								self.pending_exchange_rates_fetch = true;
+							}
+							let loading = self.exchange_rates_in_flight || should_fetch;
+							let error = if loading {
+								None
+							} else {
+								self.exchange_rates_error.clone()
+							};
+							entries.insert(
+								0,
+								ActiveEntry::CalculatorStatus(CalcStatusEntry {
+									expression: self.query.trim().to_owned(),
+									loading,
+									error,
+								}),
+							);
+							entries.truncate(limit);
+						}
+						Some(Err(_)) | None => {}
 					}
 				}
 				entries
@@ -721,6 +799,17 @@ impl LauncherState {
 				}
 				actions.push(action(ACTION_CALC_COPY_EXPRESSION, "Copy Expression", None));
 				actions
+			}
+			ActiveEntry::CalculatorStatus(status) => {
+				if status.loading {
+					Vec::new()
+				} else {
+					vec![action(
+						ACTION_CALC_RETRY_RATES,
+						"Retry Loading Exchange Rates",
+						Some("↩"),
+					)]
+				}
 			}
 		}
 	}
@@ -864,6 +953,16 @@ impl LauncherState {
 					}
 					effects.push(Effect::CopyText { text });
 					self.hide_after_confirm(effects);
+				}
+			}
+			ActiveEntry::CalculatorStatus(_) => {
+				if action_id == ACTION_CALC_RETRY_RATES && !self.exchange_rates_in_flight {
+					self.exchange_rates_error = None;
+					self.last_exchange_rates_failure_secs = None;
+					self.exchange_rates_in_flight = true;
+					effects.push(Effect::FetchExchangeRates);
+					self.recompute_entries(now_secs);
+					self.pending_exchange_rates_fetch = false;
 				}
 			}
 		}
@@ -1072,6 +1171,27 @@ impl LauncherState {
 		self.dict_error = None;
 	}
 
+	fn can_fetch_exchange_rates(&self, now_secs: u64) -> bool {
+		if self.exchange_rates_in_flight {
+			return false;
+		}
+		if let Some(last_fail) = self.last_exchange_rates_failure_secs
+			&& now_secs.saturating_sub(last_fail) < EXCHANGE_RATES_RETRY_COOLDOWN_SECS
+		{
+			return false;
+		}
+		true
+	}
+
+	fn flush_calc_effects(&mut self, effects: &mut Vec<Effect>) {
+		if self.pending_exchange_rates_fetch && self.can_fetch_exchange_rates(self.last_now_secs) {
+			self.pending_exchange_rates_fetch = false;
+			self.exchange_rates_in_flight = true;
+			self.exchange_rates_error = None;
+			effects.push(Effect::FetchExchangeRates);
+		}
+	}
+
 	fn alloc_request_id(&mut self) -> u64 {
 		let id = self.next_request_id;
 		self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
@@ -1083,7 +1203,7 @@ fn entry_id(entry: &ActiveEntry) -> &str {
 	match entry {
 		ActiveEntry::Indexed(hit) => &hit.record.id,
 		ActiveEntry::Dictionary(dict) => &dict.headword,
-		ActiveEntry::Calculator(_) => CALC_ROW_ID,
+		ActiveEntry::Calculator(_) | ActiveEntry::CalculatorStatus(_) => CALC_ROW_ID,
 	}
 }
 
@@ -1134,6 +1254,34 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 			highlights: Vec::new(),
 			matched_alias: None,
 		},
+		ActiveEntry::CalculatorStatus(status) => {
+			if status.loading {
+				ResultRow {
+					id: CALC_ROW_ID.into(),
+					kind: RowKind::Calculator,
+					title: "Loading exchange rates…".into(),
+					subtitle: Some(status.expression.clone()),
+					badge: "Currency".into(),
+					icon_key: "symbol:arrow.triangle.2.circlepath".into(),
+					highlights: Vec::new(),
+					matched_alias: None,
+				}
+			} else {
+				ResultRow {
+					id: CALC_ROW_ID.into(),
+					kind: RowKind::Calculator,
+					title: "Exchange rates unavailable".into(),
+					subtitle: status
+						.error
+						.clone()
+						.or_else(|| Some(status.expression.clone())),
+					badge: "Currency".into(),
+					icon_key: "symbol:exclamationmark.triangle".into(),
+					highlights: Vec::new(),
+					matched_alias: None,
+				}
+			}
+		}
 	}
 }
 
@@ -2121,5 +2269,73 @@ mod tests {
 		assert_eq!(view.results[0].kind, RowKind::Calculator);
 		assert_eq!(view.results[0].title, "6.71 CNY");
 		assert_eq!(view.results[0].badge, "Currency");
+	}
+
+	#[test]
+	fn currency_queries_trigger_fetch_deduplicate_and_refresh_when_stale() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 1_000,
+			current_input_source: None,
+		});
+
+		// Bare currency unit `usd` must not trigger a network fetch.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "usd".into(),
+			now_secs: 1_000,
+		});
+		assert!(view.results.is_empty());
+		assert!(effects.is_empty());
+
+		// Real currency expression emits FetchExchangeRates and renders a loading row.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "1 usd in rmb".into(),
+			now_secs: 1_001,
+		});
+		assert_eq!(effects, vec![Effect::FetchExchangeRates]);
+		assert_eq!(view.results[0].title, "Loading exchange rates…");
+		assert_eq!(view.results[0].badge, "Currency");
+
+		// Additional edits while in flight do not emit duplicate fetches.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "10 usd in rmb".into(),
+			now_secs: 1_002,
+		});
+		assert!(effects.is_empty());
+		assert_eq!(view.results[0].title, "Loading exchange rates…");
+
+		// Fetch failure surfaces an error row with a Retry action and suppresses auto-refetch during cooldown.
+		let (view, effects) = state.step(InputEvent::ExchangeRatesUpdated {
+			rates: None,
+			error: Some("offline".into()),
+			now_secs: 1_003,
+		});
+		assert!(effects.is_empty());
+		assert_eq!(view.results[0].title, "Exchange rates unavailable");
+		assert_eq!(view.results[0].subtitle.as_deref(), Some("offline"));
+
+		// Confirming the error row retries immediately.
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 1_004 });
+		assert_eq!(effects, vec![Effect::FetchExchangeRates]);
+		assert_eq!(view.results[0].title, "Loading exchange rates…");
+
+		// Successful response updates the visible result immediately.
+		let rates = ExchangeRates::new("USD", [("CNY".into(), 6.71)], 1_005);
+		let (view, effects) = state.step(InputEvent::ExchangeRatesUpdated {
+			rates: Some(rates),
+			error: None,
+			now_secs: 1_005,
+		});
+		assert!(effects.is_empty());
+		assert_eq!(view.results[0].title, "67.1 CNY");
+
+		// Stale cached rates still evaluate immediately while triggering a background refresh.
+		let stale_now = 1_005 + ashley_calc::DEFAULT_EXCHANGE_RATE_TTL_SECS + 10;
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "1 usd in rmb".into(),
+			now_secs: stale_now,
+		});
+		assert_eq!(view.results[0].title, "6.71 CNY");
+		assert_eq!(effects, vec![Effect::FetchExchangeRates]);
 	}
 }

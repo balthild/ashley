@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 /// Default time-to-live for cached exchange-rate snapshots (6 hours).
 pub const DEFAULT_EXCHANGE_RATE_TTL_SECS: u64 = 6 * 3600;
 
@@ -33,7 +35,7 @@ pub enum ExternalDataKind {
 /// Each entry `rates[code]` gives how many units of `code` equal `1.0` unit of
 /// `base` (the standard convention used by ECB / Frankfurter / Open Exchange
 /// APIs; for example, `base = "USD"`, `rates["CNY"] = 6.71`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExchangeRates {
 	/// Canonical uppercase ISO-4217 base currency code (for example, `"USD"`).
 	pub base: String,
@@ -42,7 +44,12 @@ pub struct ExchangeRates {
 	/// Unix timestamp in seconds when this snapshot was fetched.
 	pub updated_at_secs: u64,
 	/// Maximum age in seconds before callers should refresh in the background.
+	#[serde(default = "default_ttl_secs")]
 	pub ttl_secs: u64,
+}
+
+const fn default_ttl_secs() -> u64 {
+	DEFAULT_EXCHANGE_RATE_TTL_SECS
 }
 
 impl ExchangeRates {

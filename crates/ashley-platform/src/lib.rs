@@ -4,6 +4,7 @@
 //! system dictionary access, file search, and effect execution so
 //! `ashley-core` stays pure and cross-platform.
 
+pub mod exchange_rates;
 pub mod files;
 pub mod storage;
 

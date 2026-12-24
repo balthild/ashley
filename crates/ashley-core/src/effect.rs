@@ -62,6 +62,8 @@ pub enum Effect {
 	},
 	/// Ask the platform layer to rescan installed applications and open windows.
 	RefreshIndex,
+	/// Ask the platform layer to fetch and cache the latest currency exchange rates.
+	FetchExchangeRates,
 	/// Hide the floating launcher panel.
 	HidePanel,
 	/// Create and display the schema-driven settings window.

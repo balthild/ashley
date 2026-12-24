@@ -156,7 +156,7 @@ impl EvalState<'_> {
 			Expr::Convert { expr, target } => {
 				let lhs = self.eval(expr)?;
 				let target_qty = self.eval(target)?;
-				let target_label = format_target_unit(target, self.units);
+				let target_label = format_target_unit(target, self.units, self.ctx.exchange_rates.as_ref());
 				self.eval_convert(lhs, target_qty, target_label)
 			}
 		}
@@ -165,7 +165,7 @@ impl EvalState<'_> {
 	fn eval_unit(&mut self, ident: &str) -> Result<Quantity, CalcError> {
 		let resolved = self
 			.units
-			.lookup(ident)
+			.lookup_with_rates(ident, self.ctx.exchange_rates.as_ref())
 			.ok_or_else(|| CalcError::UnknownIdentifier(ident.to_owned()))?;
 		match resolved {
 			ResolvedUnit::Fixed(def) => Ok(Quantity {
@@ -844,9 +844,13 @@ fn permutations(n: u64, k: u64) -> Result<f64, CalcError> {
 }
 
 /// Derives a clean unit label from a conversion target AST (e.g. `m/s`, `CNY`, `m^2`).
-fn format_target_unit(expr: &Expr, units: &UnitRegistry) -> Option<String> {
+fn format_target_unit(
+	expr: &Expr,
+	units: &UnitRegistry,
+	rates: Option<&crate::context::ExchangeRates>,
+) -> Option<String> {
 	match expr {
-		Expr::Unit(ident) => match units.lookup(ident)? {
+		Expr::Unit(ident) => match units.lookup_with_rates(ident, rates)? {
 			ResolvedUnit::Fixed(def) => Some(def.symbol),
 			ResolvedUnit::Currency { code } => Some(code),
 		},
@@ -856,8 +860,8 @@ fn format_target_unit(expr: &Expr, units: &UnitRegistry) -> Option<String> {
 			rhs,
 		} => Some(format!(
 			"{}·{}",
-			format_target_unit(lhs, units)?,
-			format_target_unit(rhs, units)?
+			format_target_unit(lhs, units, rates)?,
+			format_target_unit(rhs, units, rates)?
 		)),
 		Expr::Binary {
 			op: BinaryOp::Div,
@@ -865,8 +869,8 @@ fn format_target_unit(expr: &Expr, units: &UnitRegistry) -> Option<String> {
 			rhs,
 		} => Some(format!(
 			"{}/{}",
-			format_target_unit(lhs, units)?,
-			format_target_unit(rhs, units)?
+			format_target_unit(lhs, units, rates)?,
+			format_target_unit(rhs, units, rates)?
 		)),
 		Expr::Binary {
 			op: BinaryOp::Pow,
@@ -876,7 +880,7 @@ fn format_target_unit(expr: &Expr, units: &UnitRegistry) -> Option<String> {
 			if let Expr::Number(n) = rhs.as_ref() {
 				Some(format!(
 					"{}^{}",
-					format_target_unit(lhs, units)?,
+					format_target_unit(lhs, units, rates)?,
 					format_scalar(*n)
 				))
 			} else {

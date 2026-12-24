@@ -4,11 +4,13 @@
 use std::path::{Path, PathBuf};
 use std::{fmt, fs};
 
+use ashley_core::calc::ExchangeRates;
 use ashley_core::{Config, FrecencyStore, HistoryStore};
 
 const CONFIG_FILE_NAME: &str = "config.toml";
 const FRECENCY_FILE_NAME: &str = "frecency.json";
 const HISTORY_FILE_NAME: &str = "history.json";
+const EXCHANGE_RATES_FILE_NAME: &str = "exchange_rates.json";
 
 /// Errors raised when reading or writing Ashley's local data directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +109,19 @@ pub fn save_history(history: &HistoryStore) -> Result<(), StorageError> {
 	save_history_to(&path, history)
 }
 
+/// Loads cached `exchange_rates.json` from [`default_data_dir`], returning `Ok(None)`
+/// if no cache file exists yet.
+pub fn load_exchange_rates() -> Result<Option<ExchangeRates>, StorageError> {
+	let path = default_data_dir()?.join(EXCHANGE_RATES_FILE_NAME);
+	load_exchange_rates_from(&path)
+}
+
+/// Atomically writes `rates` to `exchange_rates.json` inside [`default_data_dir`].
+pub fn save_exchange_rates(rates: &ExchangeRates) -> Result<(), StorageError> {
+	let path = default_data_dir()?.join(EXCHANGE_RATES_FILE_NAME);
+	save_exchange_rates_to(&path, rates)
+}
+
 /// Loads a TOML [`Config`] from an explicit file path.
 pub fn load_config_from(path: &Path) -> Result<Config, StorageError> {
 	if !path.exists() {
@@ -153,6 +168,24 @@ pub fn load_history_from(path: &Path) -> Result<HistoryStore, StorageError> {
 pub fn save_history_to(path: &Path, history: &HistoryStore) -> Result<(), StorageError> {
 	let body =
 		serde_json::to_string_pretty(history).map_err(|e| StorageError::Format(e.to_string()))?;
+	write_atomic(path, body.as_bytes())
+}
+
+/// Loads a JSON [`ExchangeRates`] snapshot from an explicit file path.
+pub fn load_exchange_rates_from(path: &Path) -> Result<Option<ExchangeRates>, StorageError> {
+	if !path.exists() {
+		return Ok(None);
+	}
+	let raw = fs::read_to_string(path).map_err(|e| StorageError::Io(e.to_string()))?;
+	serde_json::from_str(&raw)
+		.map(Some)
+		.map_err(|e| StorageError::Format(e.to_string()))
+}
+
+/// Atomically saves a JSON [`ExchangeRates`] snapshot to an explicit file path.
+pub fn save_exchange_rates_to(path: &Path, rates: &ExchangeRates) -> Result<(), StorageError> {
+	let body =
+		serde_json::to_string_pretty(rates).map_err(|e| StorageError::Format(e.to_string()))?;
 	write_atomic(path, body.as_bytes())
 }
 
@@ -279,6 +312,16 @@ mod tests {
 		prune_missing_files(&mut loaded_history);
 		assert_eq!(loaded_history.recent_files().len(), 1);
 		assert_eq!(loaded_history.recent_files()[0].title, "keep.txt");
+
+		let rates_path = dir.join("exchange_rates.json");
+		assert_eq!(load_exchange_rates_from(&rates_path).unwrap(), None);
+		let rates = ExchangeRates::new(
+			"USD",
+			[("CNY".into(), 6.7001), ("EUR".into(), 0.93538)],
+			1_700_000_000,
+		);
+		save_exchange_rates_to(&rates_path, &rates).unwrap();
+		assert_eq!(load_exchange_rates_from(&rates_path).unwrap(), Some(rates));
 
 		let _ = fs::remove_dir_all(&dir);
 	}

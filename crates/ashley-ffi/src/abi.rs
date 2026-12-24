@@ -751,8 +751,42 @@ impl From<core::IndexRecord> for IndexRecord {
 	}
 }
 
+/// Cached currency exchange-rate snapshot normalized to a base currency.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct ExchangeRates {
+	/// Canonical uppercase ISO-4217 base currency code (for example, `"USD"`).
+	pub base: String,
+	/// Conversion rates expressed as `units of key per 1 unit of base`.
+	pub rates: std::collections::HashMap<String, f64>,
+	/// Unix timestamp in seconds when this snapshot was fetched.
+	pub updated_at_secs: u64,
+	/// Maximum age in seconds before triggering a background refresh.
+	pub ttl_secs: u64,
+}
+
+impl From<core::calc::ExchangeRates> for ExchangeRates {
+	fn from(value: core::calc::ExchangeRates) -> Self {
+		Self {
+			base: value.base,
+			rates: value.rates.into_iter().collect(),
+			updated_at_secs: value.updated_at_secs,
+			ttl_secs: value.ttl_secs,
+		}
+	}
+}
+
+impl From<ExchangeRates> for core::calc::ExchangeRates {
+	fn from(value: ExchangeRates) -> Self {
+		let mut table = core::calc::ExchangeRates::new(value.base, value.rates, value.updated_at_secs);
+		if value.ttl_secs > 0 {
+			table.ttl_secs = value.ttl_secs;
+		}
+		table
+	}
+}
+
 /// Input event forwarded from native shells into [`crate::LauncherSession::step`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum InputEvent {
 	/// Launcher panel became visible.
 	PanelShown {
@@ -867,6 +901,15 @@ pub enum InputEvent {
 		/// Selectable keyboard layouts and input methods reported by the OS.
 		sources: Vec<InputSource>,
 	},
+	/// Platform adapter delivered an updated currency exchange-rate snapshot.
+	ExchangeRatesUpdated {
+		/// Parsed exchange-rate snapshot when fetching succeeded.
+		rates: Option<ExchangeRates>,
+		/// Optional error message when fetching failed.
+		error: Option<String>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 }
 
 impl From<InputEvent> for core::InputEvent {
@@ -941,6 +984,15 @@ impl From<InputEvent> for core::InputEvent {
 			InputEvent::InputSourcesUpdated { sources } => Self::InputSourcesUpdated {
 				sources: sources.into_iter().map(Into::into).collect(),
 			},
+			InputEvent::ExchangeRatesUpdated {
+				rates,
+				error,
+				now_secs,
+			} => Self::ExchangeRatesUpdated {
+				rates: rates.map(Into::into),
+				error,
+				now_secs,
+			},
 		}
 	}
 }
@@ -1003,6 +1055,8 @@ pub enum Effect {
 	},
 	/// Rescan installed applications and open windows.
 	RefreshIndex,
+	/// Fetch and cache the latest currency exchange rates.
+	FetchExchangeRates,
 	/// Hide the floating launcher panel.
 	HidePanel,
 	/// Create and show the schema-driven settings window.
@@ -1063,6 +1117,7 @@ impl From<core::Effect> for Effect {
 				limit,
 			},
 			core::Effect::RefreshIndex => Self::RefreshIndex,
+			core::Effect::FetchExchangeRates => Self::FetchExchangeRates,
 			core::Effect::HidePanel => Self::HidePanel,
 			core::Effect::OpenSettingsWindow => Self::OpenSettingsWindow,
 			core::Effect::CloseSettingsWindow => Self::CloseSettingsWindow,
@@ -1114,6 +1169,7 @@ impl From<Effect> for core::Effect {
 				limit,
 			},
 			Effect::RefreshIndex => Self::RefreshIndex,
+			Effect::FetchExchangeRates => Self::FetchExchangeRates,
 			Effect::HidePanel => Self::HidePanel,
 			Effect::OpenSettingsWindow => Self::OpenSettingsWindow,
 			Effect::CloseSettingsWindow => Self::CloseSettingsWindow,
