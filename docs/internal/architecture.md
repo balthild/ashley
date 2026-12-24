@@ -95,7 +95,8 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
   consecutive initials rank highest, mixed Han/Latin queries and optional fuzzy sounds are
   supported, mid-syllable splits are rejected, and scattered skips are heavily penalised. English
   aliases are scored with `nucleo-matcher` on a calibrated score scale, and each item keeps the
-  highest score across its aliases.
+  highest score across its aliases while preferring primary-title highlights when the title
+  highlights the same case-insensitive characters as the winning alias.
 - **Transparent frecency**: Local selection frequency and recency break ties deterministically with
   no hidden suggestion feeds. Non-empty queries combine a low-cap global frecency bonus with a
   higher-cap query-affinity bonus (exact match or shared prefix of at least two characters against

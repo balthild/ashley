@@ -1409,7 +1409,7 @@ pub struct ResultRow {
 	pub icon_key: String,
 	/// Highlighted UTF-8 byte ranges in [`Self::title`].
 	pub highlights: Vec<HighlightSpan>,
-	/// Matched secondary alias when an alias outscored [`Self::title`].
+	/// Matched secondary alias when it outscored [`Self::title`] with different highlighted characters.
 	pub matched_alias: Option<String>,
 	/// Highlighted UTF-8 byte ranges in [`Self::matched_alias`].
 	pub alias_highlights: Vec<HighlightSpan>,

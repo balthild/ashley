@@ -436,11 +436,11 @@ pub struct SearchHit {
 	pub record: IndexRecord,
 	/// Combined match + frecency score.
 	pub score: u32,
-	/// Highlight spans on `record.title` when the primary title won; empty when a secondary alias won.
+	/// Highlight spans on `record.title` when the primary title won or highlighted the same characters as the winning alias.
 	pub title_spans: Vec<Range<usize>>,
-	/// Secondary alias text that matched, when an alias outscored the primary title.
+	/// Secondary alias text that matched when it outscored the primary title with different highlighted characters.
 	pub matched_alias: Option<String>,
-	/// Highlight spans on `matched_alias` when a secondary alias won; empty when the primary title won.
+	/// Highlight spans on `matched_alias` when a secondary alias is shown; empty otherwise.
 	pub alias_spans: Vec<Range<usize>>,
 }
 
@@ -742,32 +742,46 @@ fn score_compiled_record(
 	frecency: &FrecencyStore,
 	now_secs: u64,
 ) -> Option<SearchHit> {
+	let mut title_spans: Option<Vec<Range<usize>>> = None;
 	let mut best_alias_idx: Option<usize> = None;
 	let mut best_score = 0u32;
 	let mut best_spans: Vec<Range<usize>> = Vec::new();
 
 	for (idx, graph) in compiled.alias_graphs.iter().enumerate() {
 		let text = compiled.alias_text(idx);
-		if let Some(matched) = matcher.match_compiled(query, text, graph)
-			&& (best_alias_idx.is_none() || matched.score > best_score)
-		{
-			best_alias_idx = Some(idx);
-			best_score = matched.score;
-			best_spans = matched.spans;
+		if let Some(matched) = matcher.match_compiled(query, text, graph) {
+			let is_better = best_alias_idx.is_none() || matched.score > best_score;
+			if idx == 0 {
+				if is_better {
+					best_alias_idx = Some(0);
+					best_score = matched.score;
+				}
+				title_spans = Some(matched.spans);
+			} else if is_better {
+				best_alias_idx = Some(idx);
+				best_score = matched.score;
+				best_spans = matched.spans;
+			}
 		}
 	}
 
 	let alias_idx = best_alias_idx?;
 	let bonus = frecency.query_bonus(&compiled.record.id, query, now_secs);
 
+	// Keep the highest score across title and aliases for ranking. When a secondary
+	// alias outscores the primary title, still highlight the primary title if both
+	// matched the same characters (case-insensitively).
 	let (title_spans, matched_alias, alias_spans) = if alias_idx == 0 {
-		(best_spans, None, Vec::new())
+		(title_spans.unwrap_or_default(), None, Vec::new())
 	} else {
-		(
-			Vec::new(),
-			Some(compiled.alias_text(alias_idx).to_owned()),
-			best_spans,
-		)
+		let alias_text = compiled.alias_text(alias_idx);
+		if let Some(spans) = title_spans
+			&& highlights_match_same_text(&compiled.record.title, &spans, alias_text, &best_spans)
+		{
+			(spans, None, Vec::new())
+		} else {
+			(Vec::new(), Some(alias_text.to_owned()), best_spans)
+		}
 	};
 
 	Some(SearchHit {
@@ -777,6 +791,30 @@ fn score_compiled_record(
 		matched_alias,
 		alias_spans,
 	})
+}
+
+/// Returns `true` when `title` and `alias` highlight the same case-insensitive
+/// character sequence across their matched spans.
+fn highlights_match_same_text(
+	title: &str,
+	title_spans: &[Range<usize>],
+	alias: &str,
+	alias_spans: &[Range<usize>],
+) -> bool {
+	if title_spans.is_empty() || alias_spans.is_empty() {
+		return false;
+	}
+	let title_chars = title_spans
+		.iter()
+		.filter_map(|span| title.get(span.clone()))
+		.flat_map(str::chars)
+		.flat_map(char::to_lowercase);
+	let alias_chars = alias_spans
+		.iter()
+		.filter_map(|span| alias.get(span.clone()))
+		.flat_map(str::chars)
+		.flat_map(char::to_lowercase);
+	title_chars.eq(alias_chars)
 }
 
 fn kind_tie_priority(kind: ItemKind) -> u8 {
@@ -897,6 +935,96 @@ mod tests {
 		assert_eq!(by_en[0].record.title, "微信");
 		assert_eq!(by_en[0].matched_alias.as_deref(), Some("WeChat"));
 		assert_eq!(by_en[0].alias_spans, vec![0.."WeChat".len()]);
+	}
+
+	#[test]
+	fn prefers_primary_title_highlights_only_when_highlighted_text_matches_alias() {
+		let mut index = SearchIndex::new();
+		index.set_apps(vec![
+			sample_app(
+				"com.bluepoch.reverse1999",
+				"重返未来：1999",
+				&["1999", "Reverse: 1999"],
+			),
+			sample_app("com.example.title-only", "重返未来：1999", &[]),
+			sample_app("com.microsoft.VSCode", "Visual Studio Code", &["VSCode"]),
+			sample_app("com.apple.finder", "Finder", &["访达"]),
+		]);
+
+		let frec = FrecencyStore::new();
+		let hits = index.search(
+			"19",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(hits.len(), 2);
+
+		let with_alias = &hits[0];
+		let title_only = &hits[1];
+		assert_eq!(with_alias.record.id, "com.bluepoch.reverse1999");
+		assert_eq!(title_only.record.id, "com.example.title-only");
+
+		// Ranking still benefits from the prefix match on alias `"1999"`.
+		assert!(with_alias.score > title_only.score);
+
+		// Display prefers the primary title because both highlight `"19"`.
+		let start = "重返未来：".len();
+		assert_eq!(with_alias.title_spans, vec![start..(start + "19".len())]);
+		assert_eq!(with_alias.matched_alias, None);
+		assert!(with_alias.alias_spans.is_empty());
+
+		// Split title highlights that spell the same characters as the alias also prefer the title.
+		let vscode = index.search(
+			"vscode",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(vscode.len(), 1);
+		let vscode_slices: Vec<&str> = vscode[0]
+			.title_spans
+			.iter()
+			.map(|span| &vscode[0].record.title[span.clone()])
+			.collect();
+		assert_eq!(vscode_slices, vec!["V", "S", "Code"]);
+		assert_eq!(vscode[0].matched_alias, None);
+		assert!(vscode[0].alias_spans.is_empty());
+
+		// Cross-script matches (`"Fd"` vs `"访达"`) highlight different text, so the alias stays visible.
+		let finder = index.search(
+			"fd",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(finder[0].record.id, "com.apple.finder");
+		assert!(finder[0].title_spans.is_empty());
+		assert_eq!(finder[0].matched_alias.as_deref(), Some("访达"));
+		assert_eq!(finder[0].alias_spans, vec![0.."访达".len()]);
+
+		// When the primary title does not match at all, the winning alias is still surfaced.
+		let alias_only = index.search(
+			"rev",
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(alias_only.len(), 1);
+		assert!(alias_only[0].title_spans.is_empty());
+		assert_eq!(
+			alias_only[0].matched_alias.as_deref(),
+			Some("Reverse: 1999")
+		);
+		assert_eq!(alias_only[0].alias_spans, vec![0.."Rev".len()]);
 	}
 
 	#[test]

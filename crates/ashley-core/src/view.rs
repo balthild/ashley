@@ -69,7 +69,7 @@ pub struct ResultRow {
 	pub icon_key: String,
 	/// Highlighted UTF-8 byte ranges within [`Self::title`].
 	pub highlights: Vec<HighlightSpan>,
-	/// Secondary alias that matched when an alias outscored [`Self::title`] and differs from [`Self::subtitle`].
+	/// Secondary alias that matched when it outscored [`Self::title`] with different highlighted characters and differs from [`Self::subtitle`].
 	pub matched_alias: Option<String>,
 	/// Highlighted UTF-8 byte ranges within [`Self::matched_alias`].
 	pub alias_highlights: Vec<HighlightSpan>,
