@@ -98,6 +98,7 @@ pub struct LauncherState {
 	dict_entries: Vec<DictEntry>,
 	dict_error: Option<String>,
 	dict_loading: bool,
+	dict_had_empty_result: bool,
 	next_request_id: u64,
 	latest_file_request_id: u64,
 	latest_dict_request_id: u64,
@@ -158,6 +159,7 @@ impl LauncherState {
 			dict_entries: Vec::new(),
 			dict_error: None,
 			dict_loading: false,
+			dict_had_empty_result: false,
 			next_request_id: 1,
 			latest_file_request_id: 0,
 			latest_dict_request_id: 0,
@@ -417,6 +419,7 @@ impl LauncherState {
 			} => {
 				if request_id == self.latest_dict_request_id && self.mode == ModeId::Dictionary {
 					self.dict_loading = false;
+					self.dict_had_empty_result = error.is_none() && entries.is_empty();
 					self.dict_entries = entries;
 					self.dict_error = error;
 					self.recompute_entries(self.last_now_secs);
@@ -588,6 +591,7 @@ impl LauncherState {
 				if trimmed.is_empty() {
 					self.dict_entries.clear();
 					self.dict_loading = false;
+					self.dict_had_empty_result = false;
 				} else {
 					self.dict_loading = true;
 					effects.push(Effect::QueryDictionary {
@@ -734,6 +738,17 @@ impl LauncherState {
 						.take(limit)
 						.cloned()
 						.map(ActiveEntry::Dictionary)
+						.collect()
+				} else if self.dict_loading && self.dict_entries.is_empty() {
+					// Preserve previously displayed dictionary entries (such as recent
+					// history when typing the first character) while the lookup is in
+					// flight so the list and split detail pane do not flash empty.
+					self
+						.entries
+						.iter()
+						.filter(|entry| matches!(entry, ActiveEntry::Dictionary(_)))
+						.take(limit)
+						.cloned()
 						.collect()
 				} else {
 					self
@@ -996,7 +1011,7 @@ impl LauncherState {
 	}
 
 	fn record_active_dictionary_lookup(&mut self, effects: &mut Vec<Effect>) {
-		if self.mode != ModeId::Dictionary || self.query.trim().is_empty() {
+		if self.mode != ModeId::Dictionary || self.query.trim().is_empty() || self.dict_loading {
 			return;
 		}
 		if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry().cloned() {
@@ -1087,7 +1102,7 @@ impl LauncherState {
 						body: error.clone(),
 					});
 				}
-				if !self.query.trim().is_empty() && !self.dict_loading {
+				if !self.query.trim().is_empty() && (!self.dict_loading || self.dict_had_empty_result) {
 					return Some(DetailPane::Message {
 						title: "No Definitions Found".into(),
 						body: format!("No offline entry found for \"{}\".", self.query.trim()),
@@ -1176,6 +1191,7 @@ impl LauncherState {
 		self.dict_entries.clear();
 		self.dict_error = None;
 		self.dict_loading = false;
+		self.dict_had_empty_result = false;
 	}
 
 	fn can_fetch_exchange_rates(&self, now_secs: u64) -> bool {
@@ -2739,5 +2755,100 @@ mod tests {
 		);
 		assert_eq!(state.frecency().get("win:30").unwrap().count, 1);
 		assert!(state.history().queries().is_empty());
+	}
+
+	#[test]
+	fn dictionary_first_keystroke_keeps_history_visible_until_results_arrive() {
+		let mut history = HistoryStore::new();
+		let cached = DictEntry::plain("apple", "A round fruit.", Some("macOS Dictionary"));
+		history.record_dict_entry(cached.clone());
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		// Entering Dictionary mode with empty query displays recent history.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "d ".into(),
+			now_secs: 101,
+		});
+		assert!(effects.is_empty());
+		assert_eq!(view.mode, ModeId::Dictionary);
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "apple");
+		assert_eq!(
+			view.detail_pane,
+			Some(DetailPane::Dictionary {
+				entry: cached.clone()
+			})
+		);
+
+		// Typing the first character dispatches a lookup without clearing the list
+		// or collapsing the split detail pane while results are in flight.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "s".into(),
+			now_secs: 102,
+		});
+		assert_eq!(
+			effects,
+			vec![Effect::QueryDictionary {
+				request_id: 2,
+				query: "s".into(),
+				limit: 20,
+			}]
+		);
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "apple");
+		assert_eq!(
+			view.detail_pane,
+			Some(DetailPane::Dictionary {
+				entry: cached.clone()
+			})
+		);
+
+		// Fresh results replace the preserved history items smoothly.
+		let fresh = DictEntry::plain("serendipity", "Happy chance.", Some("macOS Dictionary"));
+		let (view, _) = state.step(InputEvent::DictionaryResults {
+			request_id: 2,
+			entries: vec![fresh.clone()],
+			error: None,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "serendipity");
+		assert_eq!(
+			view.detail_pane,
+			Some(DetailPane::Dictionary { entry: fresh })
+		);
+
+		// An empty result shows the empty-state message and keeps it steady while
+		// refining the unmatched query so the panel does not bounce.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "zzzz".into(),
+			now_secs: 103,
+		});
+		let (view, _) = state.step(InputEvent::DictionaryResults {
+			request_id: 3,
+			entries: Vec::new(),
+			error: None,
+		});
+		assert!(view.results.is_empty());
+		assert!(matches!(
+			view.detail_pane,
+			Some(DetailPane::Message { ref title, .. }) if title == "No Definitions Found"
+		));
+
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "zzzzz".into(),
+			now_secs: 104,
+		});
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert!(matches!(
+			view.detail_pane,
+			Some(DetailPane::Message { ref title, .. }) if title == "No Definitions Found"
+		));
 	}
 }
