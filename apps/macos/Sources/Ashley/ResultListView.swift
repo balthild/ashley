@@ -253,6 +253,7 @@ struct ResultListView: View {
 		}
 		.scrollPosition($scrollPosition)
 		.scrollBounceBehavior(.basedOnSize)
+		.background(WindowDragBlocker())
 		.onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, newGeometry in
 			scrollGeometry = newGeometry
 		}
@@ -596,4 +597,22 @@ private func highlightedText(
 		wrapped.append(trailing)
 	}
 	return wrapped
+}
+
+/// Excludes the result list from `LauncherPanel`'s `isMovableByWindowBackground`
+/// drag region without intercepting scroll, hover, or click events.
+///
+/// SwiftUI's backing `HostingScrollView` defaults to `mouseDownCanMoveWindow == true`,
+/// which otherwise makes drags inside the list move the entire panel.
+private struct WindowDragBlocker: NSViewRepresentable {
+	func makeNSView(context: Context) -> NonDraggableView {
+		NonDraggableView()
+	}
+
+	func updateNSView(_ nsView: NonDraggableView, context: Context) {}
+
+	final class NonDraggableView: NSView {
+		override var mouseDownCanMoveWindow: Bool { false }
+		override func hitTest(_ point: NSPoint) -> NSView? { nil }
+	}
 }
