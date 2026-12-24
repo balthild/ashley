@@ -1539,9 +1539,32 @@ impl From<core::ActionMenuView> for ActionMenuView {
 	}
 }
 
+/// Semantic action triggered when activating a [`FooterHint`] button.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FooterAction {
+	/// Executes the selected item's primary action or active menu action.
+	Confirm,
+	/// Toggles the context action menu overlay.
+	ToggleActionMenu,
+	/// Closes the context action menu overlay.
+	Cancel,
+}
+
+impl From<core::FooterAction> for FooterAction {
+	fn from(value: core::FooterAction) -> Self {
+		match value {
+			core::FooterAction::Confirm => Self::Confirm,
+			core::FooterAction::ToggleActionMenu => Self::ToggleActionMenu,
+			core::FooterAction::Cancel => Self::Cancel,
+		}
+	}
+}
+
 /// Keycap + label pair shown in the status footer.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FooterHint {
+	/// Semantic action dispatched when clicked.
+	pub action: FooterAction,
 	/// Keycap string.
 	pub key: String,
 	/// Short action description.
@@ -1551,6 +1574,7 @@ pub struct FooterHint {
 impl From<core::FooterHint> for FooterHint {
 	fn from(value: core::FooterHint) -> Self {
 		Self {
+			action: value.action.into(),
 			key: value.key,
 			label: value.label,
 		}

@@ -37,6 +37,6 @@ pub use index::{
 pub use mode::{ModeId, ModeSpec};
 pub use state::LauncherState;
 pub use view::{
-	ActionItem, ActionMenuView, DetailPane, FooterHint, HighlightSpan, ResultRow, RowKind, ViewState,
-	WindowTier,
+	ActionItem, ActionMenuView, DetailPane, FooterAction, FooterHint, HighlightSpan, ResultRow,
+	RowKind, ViewState, WindowTier,
 };

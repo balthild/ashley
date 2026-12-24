@@ -180,27 +180,20 @@ struct ContentView: View {
 
 				Spacer()
 
-				ForEach(Array(view.footerHints.enumerated()), id: \.offset) { _, hint in
-					HStack(spacing: 4) {
-						Text(hint.label)
-							.font(.system(size: 11))
-							.foregroundStyle(PanelPalette.secondaryText)
-							.lineLimit(1)
-						Text(hint.key)
-							.font(.system(size: 10, weight: .medium, design: .monospaced))
-							.foregroundStyle(.primary)
-							.lineLimit(1)
-							.padding(.horizontal, 5)
-							.padding(.vertical, 2)
-							.background(
-								PanelPalette.chipFill,
-								in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-							)
+				HStack(spacing: 4) {
+					ForEach(Array(view.footerHints.enumerated()), id: \.element.action) { _, hint in
+						FooterHintButton(
+							hint: hint,
+							isPanelVisible: view.visible,
+							onActivate: {
+								controller.activateFooterAction(hint.action)
+							}
+						)
 					}
-					.fixedSize(horizontal: true, vertical: false)
 				}
 			}
-			.padding(.horizontal, 14)
+			.padding(.leading, 14)
+			.padding(.trailing, 8)
 			.frame(height: LauncherPanel.footerBarHeight)
 		}
 		.background(PanelPalette.footerFill)
@@ -231,5 +224,67 @@ struct ContentView: View {
 				.font(.system(size: 11.5))
 				.foregroundStyle(PanelPalette.secondaryText)
 		}
+	}
+}
+
+private struct FooterHintButton: View {
+	let hint: FooterHint
+	let isPanelVisible: Bool
+	let onActivate: () -> Void
+	@State private var isHovered = false
+
+	var body: some View {
+		Button(action: onActivate) {
+			HStack(spacing: 4) {
+				Text(hint.label)
+					.font(.system(size: 11))
+					.foregroundStyle(PanelPalette.secondaryText)
+					.lineLimit(1)
+				Text(hint.key)
+					.font(.system(size: 10, weight: .medium, design: .monospaced))
+					.foregroundStyle(.primary)
+					.lineLimit(1)
+					.padding(.horizontal, 5)
+					.padding(.vertical, 2)
+					.background(
+						PanelPalette.chipFill,
+						in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+					)
+			}
+			.fixedSize(horizontal: true, vertical: false)
+		}
+		.buttonStyle(FooterHintButtonStyle(isHovered: isHovered))
+		.onHover { hovering in
+			isHovered = hovering
+		}
+		.onChange(of: isPanelVisible) { _, visible in
+			if !visible {
+				isHovered = false
+			}
+		}
+	}
+}
+
+private struct FooterHintButtonStyle: ButtonStyle {
+	let isHovered: Bool
+
+	func makeBody(configuration: Configuration) -> some View {
+		let fill: Color =
+			if configuration.isPressed {
+				PanelPalette.pressedFill
+			} else if isHovered {
+				PanelPalette.hoverFill
+			} else {
+				.clear
+			}
+
+		configuration.label
+			.padding(.horizontal, 6)
+			.padding(.vertical, 4)
+			.background(
+				RoundedRectangle(cornerRadius: 6, style: .continuous)
+					.fill(fill)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 	}
 }

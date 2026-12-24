@@ -20,8 +20,8 @@ use crate::index::{
 };
 use crate::mode::{ModeId, parse_prefix};
 use crate::view::{
-	ActionItem, ActionMenuView, DetailPane, FooterHint, HighlightSpan, ResultRow, RowKind, ViewState,
-	WindowTier,
+	ActionItem, ActionMenuView, DetailPane, FooterAction, FooterHint, HighlightSpan, ResultRow,
+	RowKind, ViewState, WindowTier,
 };
 
 // Action IDs shared between view generation and action dispatch.
@@ -1303,10 +1303,12 @@ impl LauncherState {
 		if self.action_menu_open {
 			return vec![
 				FooterHint {
+					action: FooterAction::Confirm,
 					key: "↩".into(),
 					label: "Run Action".into(),
 				},
 				FooterHint {
+					action: FooterAction::Cancel,
 					key: "Esc".into(),
 					label: "Close Actions".into(),
 				},
@@ -1316,10 +1318,12 @@ impl LauncherState {
 		let mut hints = Vec::new();
 		if let Some(primary) = self.available_actions().into_iter().next() {
 			hints.push(FooterHint {
+				action: FooterAction::Confirm,
 				key: "↩".into(),
 				label: primary.title,
 			});
 			hints.push(FooterHint {
+				action: FooterAction::ToggleActionMenu,
 				key: "⌘K".into(),
 				label: "Actions".into(),
 			});

@@ -74,6 +74,7 @@ final class LauncherController {
 	private var workspaceVolumeObservers: [NSObjectProtocol] = []
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
+	private var actionMenuWasOpenOnPanelMouseDown = false
 
 	var onPanelVisibilityChange: ((Bool) -> Void)?
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
@@ -183,6 +184,7 @@ final class LauncherController {
 
 	/// Hides the launcher panel and updates Rust state.
 	func hidePanel() {
+		clearMainPanelMouseDownState()
 		cancelWindowRefreshAndPendingShow()
 		cancelAsyncQueries()
 		if viewState.visible {
@@ -228,6 +230,40 @@ final class LauncherController {
 		onMeasuredListHeightChange?(height, key)
 	}
 
+	/// Records whether the floating action menu was open when a mouse-down landed on
+	/// the main panel so clicking a footer button does not double-fire after
+	/// `windowDidResignKey` dismisses the menu.
+	func noteMainPanelMouseDown(actionMenuWasOpen: Bool) {
+		actionMenuWasOpenOnPanelMouseDown = actionMenuWasOpen
+	}
+
+	/// Resets per-click action-menu state after mouse-up finishes dispatching.
+	func clearMainPanelMouseDownState() {
+		actionMenuWasOpenOnPanelMouseDown = false
+	}
+
+	/// Dispatches the semantic action for a clicked footer button.
+	func activateFooterAction(_ action: FooterAction) {
+		let menuWasOpen = actionMenuWasOpenOnPanelMouseDown
+		actionMenuWasOpenOnPanelMouseDown = false
+		switch action {
+		case .confirm:
+			dispatch(.confirm(nowSecs: Self.nowSecs()))
+		case .toggleActionMenu:
+			if menuWasOpen {
+				if viewState.actionMenu.open {
+					dispatch(.cancel)
+				}
+			} else {
+				dispatch(.toggleActionMenu)
+			}
+		case .cancel:
+			if viewState.actionMenu.open {
+				dispatch(.cancel)
+			}
+		}
+	}
+
 	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.
 	func dispatch(_ event: InputEvent) {
 		let previousSettingsOpen = viewState.settingsOpen
@@ -253,6 +289,7 @@ final class LauncherController {
 	private func handleEffect(_ effect: Effect) {
 		switch effect {
 		case .hidePanel:
+			clearMainPanelMouseDownState()
 			cancelWindowRefreshAndPendingShow()
 			cancelAsyncQueries()
 			onPanelVisibilityChange?(false)

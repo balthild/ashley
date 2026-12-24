@@ -133,9 +133,22 @@ pub struct ActionMenuView {
 	pub selected_index: Option<u32>,
 }
 
+/// Semantic action triggered when activating a [`FooterHint`] button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FooterAction {
+	/// Executes the selected item's primary action or active menu action.
+	Confirm,
+	/// Toggles the context action menu overlay.
+	ToggleActionMenu,
+	/// Closes the context action menu overlay.
+	Cancel,
+}
+
 /// Keycap + label pair displayed in the launcher status footer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FooterHint {
+	/// Semantic action dispatched when clicked.
+	pub action: FooterAction,
 	/// Keycap text (for example, `"↩"`, `"⌘K"`, `"Esc"`).
 	pub key: String,
 	/// Short action description.

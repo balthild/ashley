@@ -125,9 +125,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 				self?.handleGlobalMouseDown()
 			}
 		}
-		localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clickMask) {
+		let localMask: NSEvent.EventTypeMask = [clickMask, .leftMouseUp]
+		localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: localMask) {
 			[weak self] event in
-			self?.handleLocalMouseDown(event)
+			self?.handleLocalMouseEvent(event)
 			return event
 		}
 		workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -174,11 +175,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		controller.hidePanel()
 	}
 
+	private func handleLocalMouseEvent(_ event: NSEvent) {
+		if event.type == .leftMouseUp {
+			DispatchQueue.main.async { [weak self] in
+				self?.controller.clearMainPanelMouseDownState()
+			}
+			return
+		}
+		handleLocalMouseDown(event)
+	}
+
 	private func handleLocalMouseDown(_ event: NSEvent) {
 		guard controller.viewState.visible, let panel else { return }
 		guard let targetWindow = event.window else { return }
 
-		if targetWindow === panel || targetWindow === panel.actionMenuPanel {
+		if targetWindow === panel {
+			if event.type == .leftMouseDown {
+				controller.noteMainPanelMouseDown(
+					actionMenuWasOpen: controller.viewState.actionMenu.open
+				)
+			}
+			return
+		}
+		if targetWindow === panel.actionMenuPanel {
 			return
 		}
 		// Keep the panel open when clicking Ashley's menu bar icon so its Toggle item works.
