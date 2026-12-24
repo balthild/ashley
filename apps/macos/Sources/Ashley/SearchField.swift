@@ -91,7 +91,11 @@ struct SearchField: NSViewRepresentable {
 		}
 
 		func controlTextDidChange(_ notification: Notification) {
-			guard let field = notification.object as? NSTextField else { return }
+			guard let field = notification.object as? NSTextField,
+				field.window?.isVisible == true
+			else {
+				return
+			}
 			if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
 				return
 			}

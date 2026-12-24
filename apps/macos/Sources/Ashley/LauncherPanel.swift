@@ -115,6 +115,12 @@ final class LauncherPanel: NSPanel {
 	func hidePanel() {
 		actionMenuPanel.dismiss(from: self)
 		orderOut(nil)
+		// Discard uncommitted CJK IME marked text and end editing so stale composition
+		// cannot linger in `SearchField` or emit a late `queryChanged` after hide.
+		if let editor = firstResponder as? NSTextView {
+			editor.inputContext?.discardMarkedText()
+		}
+		makeFirstResponder(nil)
 	}
 
 	/// Positions the panel horizontally centered on the screen containing the

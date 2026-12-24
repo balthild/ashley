@@ -256,9 +256,7 @@ impl LauncherState {
 			InputEvent::PanelHidden => {
 				self.record_active_dictionary_lookup(&mut effects);
 				self.visible = false;
-				self.close_action_menu();
-				self.history_cursor = None;
-				self.selection_pinned_by_user = false;
+				self.reset_transient_session();
 				self.restore_input_source_if_needed(&mut effects);
 			}
 			InputEvent::QueryChanged { text, now_secs } => {
@@ -317,8 +315,7 @@ impl LauncherState {
 					self.recompute_entries(self.last_now_secs);
 				} else {
 					self.visible = false;
-					self.history_cursor = None;
-					self.selection_pinned_by_user = false;
+					self.reset_transient_session();
 					self.restore_input_source_if_needed(&mut effects);
 					effects.push(Effect::HidePanel);
 				}
@@ -1031,8 +1028,7 @@ impl LauncherState {
 		}
 	}
 
-	fn hide_after_confirm(&mut self, effects: &mut Vec<Effect>) {
-		self.visible = false;
+	fn reset_transient_session(&mut self) {
 		self.close_action_menu();
 		// Reset transient query and prefix mode so the next summon starts fresh.
 		self.query.clear();
@@ -1042,6 +1038,11 @@ impl LauncherState {
 		self.clear_mode_async_state();
 		self.entries.clear();
 		self.selected_index = None;
+	}
+
+	fn hide_after_confirm(&mut self, effects: &mut Vec<Effect>) {
+		self.visible = false;
+		self.reset_transient_session();
 		self.restore_input_source_if_needed(effects);
 		effects.push(Effect::HidePanel);
 	}
@@ -2125,7 +2126,12 @@ mod tests {
 			entries: vec![entry.clone()],
 			error: None,
 		});
-		let (_, effects) = state.step(InputEvent::PanelHidden);
+		let (hidden_view, effects) = state.step(InputEvent::PanelHidden);
+		assert!(!hidden_view.visible);
+		assert_eq!(hidden_view.mode, ModeId::Default);
+		assert!(hidden_view.query.is_empty());
+		assert!(hidden_view.results.is_empty());
+		assert!(hidden_view.detail_pane.is_none());
 		assert_eq!(effects, vec![Effect::PersistHistory]);
 		assert_eq!(state.history().queries(), &["d", "f"]);
 		assert_eq!(
@@ -2133,13 +2139,14 @@ mod tests {
 			std::slice::from_ref(&entry)
 		);
 
-		// Re-opening and entering Dictionary with empty query immediately shows the recent entry.
-		let _ = state.step(InputEvent::PanelShown {
+		// Re-opening starts fresh in Default mode, and entering Dictionary with empty
+		// query immediately shows the recent entry.
+		let (reopened, _) = state.step(InputEvent::PanelShown {
 			now_secs: 108,
 			current_input_source: None,
 		});
-		let _ = state.step(InputEvent::Cancel);
-		let _ = state.step(InputEvent::Cancel);
+		assert_eq!(reopened.mode, ModeId::Default);
+		assert!(reopened.query.is_empty());
 		let (view, _) = state.step(InputEvent::QueryChanged {
 			text: "d ".into(),
 			now_secs: 109,
@@ -2149,6 +2156,74 @@ mod tests {
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.results[0].title, "rust");
 		assert_eq!(view.detail_pane, Some(DetailPane::Dictionary { entry }));
+	}
+
+	#[test]
+	fn panel_hidden_resets_query_mode_and_transient_ui_state() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![IndexRecord {
+				id: "app:safari".into(),
+				kind: ItemKind::App,
+				title: "Safari".into(),
+				subtitle: Some("/Applications/Safari.app".into()),
+				aliases: vec![],
+				icon_key: "/Applications/Safari.app".into(),
+				payload: ItemPayload::App {
+					bundle_id: Some("com.apple.Safari".into()),
+					path: "/Applications/Safari.app".into(),
+				},
+			}],
+			now_secs: 100,
+		});
+
+		// Default-mode query and open action menu are cleared when dismissed externally.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 102,
+		});
+		let (view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(view.action_menu.open);
+
+		let (hidden, _) = state.step(InputEvent::PanelHidden);
+		assert!(!hidden.visible);
+		assert_eq!(hidden.mode, ModeId::Default);
+		assert!(hidden.query.is_empty());
+		assert!(!hidden.action_menu.open);
+		assert!(hidden.results.is_empty());
+		assert_eq!(hidden.window_tier, WindowTier::Compact);
+
+		let (reopened, _) = state.step(InputEvent::PanelShown {
+			now_secs: 103,
+			current_input_source: None,
+		});
+		assert!(reopened.visible);
+		assert_eq!(reopened.mode, ModeId::Default);
+		assert!(reopened.query.is_empty());
+		assert!(!reopened.action_menu.open);
+
+		// Prefix mode with an active query also resets to Default on PanelHidden.
+		let (file_view, _) = state.step(InputEvent::QueryChanged {
+			text: "f report".into(),
+			now_secs: 104,
+		});
+		assert_eq!(file_view.mode, ModeId::FileSearch);
+		assert_eq!(file_view.query, "report");
+
+		let (hidden, _) = state.step(InputEvent::PanelHidden);
+		assert_eq!(hidden.mode, ModeId::Default);
+		assert!(hidden.query.is_empty());
+
+		let (reopened, _) = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		assert_eq!(reopened.mode, ModeId::Default);
+		assert!(reopened.query.is_empty());
 	}
 
 	#[test]

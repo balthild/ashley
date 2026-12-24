@@ -132,6 +132,10 @@ final class ActionMenuPanel: NSPanel {
 		if isVisible {
 			orderOut(nil)
 		}
+		if let editor = firstResponder as? NSTextView {
+			editor.inputContext?.discardMarkedText()
+		}
+		makeFirstResponder(nil)
 	}
 
 	private func updateMeasuredListHeight(_ height: CGFloat, for key: ActionMenuLayoutKey) {
