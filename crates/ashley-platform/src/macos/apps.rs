@@ -378,26 +378,25 @@ fn inspect_app_bundle_for_languages(
 	let info_display_name = plist_string(dict, "CFBundleDisplayName");
 	let info_name = plist_string(dict, "CFBundleName");
 	let dev_region = plist_string(dict, "CFBundleDevelopmentRegion");
-	let info_default = info_display_name
-		.as_deref()
-		.or(info_name.as_deref())
-		.unwrap_or(&stem);
 
 	let query_locales = build_query_locales(preferred_languages);
 	let localized_entries = collect_localized_entries(&resources_dir, &query_locales);
 
 	// Resolve the English display name from explicit English localizations first,
-	// falling back to `Info.plist` metadata and the `.app` stem.
+	// falling back to the `.app` stem rather than unlocalized `Info.plist` names
+	// (matching Finder and Launchpad when an app sets a short `CFBundleDisplayName`
+	// or `CFBundleName`, such as VS Code's `Code`).
 	let english_name = resolve_english_name(&localized_entries)
 		.map(str::to_owned)
-		.unwrap_or_else(|| info_default.to_owned());
+		.unwrap_or_else(|| stem.clone());
 
-	// Primary display title follows the system's preferred languages, respecting
-	// `CFBundleDevelopmentRegion` when a bundle omits its base language from `loctable`.
+	// Primary display title follows the system's preferred languages, falling back to
+	// the `.app` stem for `CFBundleDevelopmentRegion` when a bundle omits its base
+	// language from `InfoPlist.loctable` / `.lproj`.
 	let title = resolve_preferred_title(
 		preferred_languages,
 		dev_region.as_deref(),
-		info_default,
+		&stem,
 		&localized_entries,
 	)
 	.unwrap_or_else(|| english_name.clone());
@@ -484,7 +483,7 @@ fn system_preferred_languages() -> Vec<String> {
 fn resolve_preferred_title(
 	preferred_languages: &[String],
 	dev_region: Option<&str>,
-	info_default: &str,
+	base_name: &str,
 	localized_entries: &HashMap<String, LocalizedEntry>,
 ) -> Option<String> {
 	let dev_region_norm = normalize_dev_region(dev_region);
@@ -500,9 +499,9 @@ fn resolve_preferred_title(
 		}
 
 		// Many Apple bundles omit their `CFBundleDevelopmentRegion` (usually `en`) from
-		// `InfoPlist.loctable` because `Info.plist` already holds the base-language name.
+		// `InfoPlist.loctable` because the on-disk `.app` name carries the base-language name.
 		if language_matches_dev_region(lang, &dev_region_norm) {
-			return Some(info_default.to_owned());
+			return Some(base_name.to_owned());
 		}
 	}
 
@@ -1075,6 +1074,26 @@ mod tests {
 	}
 
 	#[test]
+	fn uses_bundle_stem_over_unlocalized_info_plist_names_and_keeps_them_as_aliases() {
+		let info = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>com.microsoft.VSCode</string>
+	<key>CFBundleDisplayName</key><string>Code</string>
+	<key>CFBundleName</key><string>Code</string>
+</dict></plist>"#;
+		let (root, bundle) = make_temp_bundle("Visual Studio Code", info, &[]);
+		let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
+
+		let record = inspect_app_bundle_for_languages(&bundle, &zh_hans).expect("VS Code should parse");
+		assert_eq!(record.title, "Visual Studio Code");
+		assert_eq!(record.subtitle, None);
+		assert_eq!(record.aliases, vec!["Code".to_owned()]);
+
+		let _ = fs::remove_dir_all(root);
+	}
+
+	#[test]
 	fn prefers_explicit_english_localization_for_subtitle_when_info_plist_is_chinese() {
 		let info = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1353,7 +1372,8 @@ mod tests {
 			.find(|r| r.id == "app:com.example.wrapped")
 			.expect("wrapped iOS app should be discovered");
 		assert_eq!(wrapped.title, "封装应用");
-		assert_eq!(wrapped.subtitle.as_deref(), Some("Wrapped App"));
+		assert_eq!(wrapped.subtitle.as_deref(), Some("WrappedApp"));
+		assert!(wrapped.aliases.iter().any(|a| a == "Wrapped App"));
 		// Outer `.app` bundle path is preserved for launching and icon lookup.
 		let expected_wrapped_path = wrapped_app.to_string_lossy().into_owned();
 		assert_eq!(wrapped.icon_key, format!("app:{expected_wrapped_path}"));

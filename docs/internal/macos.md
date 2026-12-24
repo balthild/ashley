@@ -84,11 +84,15 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   such as Finder and Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists
   or UTF-16/UTF-8 `.strings`) across the system's preferred languages
   (`CFLocaleCopyPreferredLanguages`) plus English and Chinese locales. The primary `title` resolves
-  to the user's preferred localized name (respecting `CFBundleDevelopmentRegion` when a bundle omits
-  its base language from `loctable`), `subtitle` carries the English name only when it differs from
-  `title` (otherwise `None`), and all distinct names remain searchable as aliases (suppressing
-  duplicate `matched_alias` labels in `ashley-core` when the matched alias already matches
-  `subtitle`).
+  to the user's preferred localized name when an explicit `InfoPlist.loctable` or
+  `.lproj/InfoPlist.strings` entry matches, and otherwise falls back to the on-disk `.app` filename
+  stem (matching Finder and Launchpad instead of raw `Info.plist` `CFBundleDisplayName` /
+  `CFBundleName` short names such as VS Code's `Code`, while still respecting
+  `CFBundleDevelopmentRegion` when a bundle omits its base language from `loctable`). `subtitle`
+  carries the English name (from explicit English localizations or the `.app` stem) only when it
+  differs from `title` (otherwise `None`), and all distinct names (including `Info.plist`
+  `CFBundleDisplayName` and `CFBundleName`) remain searchable as aliases (suppressing duplicate
+  `matched_alias` labels in `ashley-core` when the matched alias already matches `subtitle`).
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles under
   `/System/Library/ExtensionKit/Extensions` and `System Settings.app/Contents/PlugIns` (requiring
   `allowsXAppleSystemPreferencesURLScheme`), plus third-party `.prefPane` bundles under
