@@ -61,7 +61,7 @@ pub struct ResultRow {
 	pub kind: RowKind,
 	/// Primary display text.
 	pub title: String,
-	/// Optional secondary line (path, owning app, or dictionary summary).
+	/// Optional secondary line (English app name, path, owning app, or dictionary summary).
 	pub subtitle: Option<String>,
 	/// Optional compact trailing badge label (for example, `"Window"`, `"App"`, `"Command"`).
 	pub badge: Option<String>,
@@ -69,7 +69,7 @@ pub struct ResultRow {
 	pub icon_key: String,
 	/// Highlighted UTF-8 byte ranges within [`Self::title`].
 	pub highlights: Vec<HighlightSpan>,
-	/// Secondary alias that matched when an alias outscored [`Self::title`].
+	/// Secondary alias that matched when an alias outscored [`Self::title`] and differs from [`Self::subtitle`].
 	pub matched_alias: Option<String>,
 }
 

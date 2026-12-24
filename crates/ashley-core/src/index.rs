@@ -94,7 +94,7 @@ pub struct IndexRecord {
 	pub kind: ItemKind,
 	/// Primary display label shown in the result list.
 	pub title: String,
-	/// Secondary metadata line (bundle path, app name for a window, parent directory).
+	/// Secondary metadata line (English app name, app name for a window, parent directory).
 	pub subtitle: Option<String>,
 	/// Additional searchable names (such as localized English/Chinese app names).
 	pub aliases: Vec<String>,

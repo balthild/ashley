@@ -1373,6 +1373,17 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				ItemKind::SystemSetting => (RowKind::SystemSetting, "System Settings"),
 				ItemKind::Disk => (RowKind::Disk, "Disk"),
 			};
+			let matched_alias = hit
+				.matched_alias
+				.as_ref()
+				.filter(|alias| {
+					hit
+						.record
+						.subtitle
+						.as_deref()
+						.is_none_or(|sub| !sub.eq_ignore_ascii_case(alias))
+				})
+				.cloned();
 			ResultRow {
 				id: hit.record.id.clone(),
 				kind,
@@ -1388,7 +1399,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 						end: r.end as u32,
 					})
 					.collect(),
-				matched_alias: hit.matched_alias.clone(),
+				matched_alias,
 			}
 		}
 		ActiveEntry::Dictionary(dict) => ResultRow {
@@ -3430,5 +3441,48 @@ mod tests {
 		});
 		let (back_view, _) = state.step(InputEvent::BackspaceOnEmpty);
 		assert_eq!(back_view.mode, ModeId::Default);
+	}
+
+	#[test]
+	fn suppresses_matched_alias_chip_when_subtitle_already_shows_it() {
+		let mut state = LauncherState::new(Config::default());
+		let calc = IndexRecord {
+			id: "app:com.apple.calculator".into(),
+			kind: ItemKind::App,
+			title: "计算器".into(),
+			subtitle: Some("Calculator".into()),
+			aliases: vec!["Calculator".into(), "計算機".into()],
+			icon_key: "app:/System/Applications/Calculator.app".into(),
+			payload: ItemPayload::App {
+				bundle_id: Some("com.apple.calculator".into()),
+				path: "/System/Applications/Calculator.app".into(),
+			},
+		};
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![calc],
+			now_secs: 200,
+		});
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 200,
+			current_input_source: None,
+		});
+
+		// Matching the English alias already rendered as the subtitle hides the duplicate chip.
+		let (en_view, _) = state.step(InputEvent::QueryChanged {
+			text: "calc".into(),
+			now_secs: 201,
+		});
+		assert_eq!(en_view.results[0].title, "计算器");
+		assert_eq!(en_view.results[0].subtitle.as_deref(), Some("Calculator"));
+		assert_eq!(en_view.results[0].matched_alias, None);
+
+		// Matching another alias (such as Traditional Chinese) still surfaces the alias chip.
+		let (tw_view, _) = state.step(InputEvent::QueryChanged {
+			text: "計算".into(),
+			now_secs: 202,
+		});
+		assert_eq!(tw_view.results[0].title, "计算器");
+		assert_eq!(tw_view.results[0].subtitle.as_deref(), Some("Calculator"));
+		assert_eq!(tw_view.results[0].matched_alias.as_deref(), Some("計算機"));
 	}
 }
