@@ -84,11 +84,11 @@ Current files in `docs/internal/`:
   `Scripts/sign-app.sh` and verifies the bundle. Bare `swift build` does not rebuild Rust.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
-- **TCC and signing**: Window switching requires macOS Accessibility permission. Ad-hoc signing
-  changes the `cdhash` on every build and resets TCC grants. Run
-  `apps/macos/Scripts/create-signing-cert.sh` once and sign with `MACOS_SIGN_IDENTITY=auto` for a
-  stable Designated Requirement. Run `make macos-reset-permissions` to clear Accessibility grants
-  deliberately.
+- **TCC and signing**: Window switching requires macOS Accessibility permission, and native window
+  titles (`kCGWindowName`) optionally use Screen Recording permission. Ad-hoc signing changes the
+  `cdhash` on every build and resets TCC grants. Run `apps/macos/Scripts/create-signing-cert.sh`
+  once and sign with `MACOS_SIGN_IDENTITY=auto` for a stable Designated Requirement. Run `make
+  macos-reset-permissions` to clear Accessibility and Screen Recording grants deliberately.
 - **Static library frameworks**: `ashley-ffi` is a `staticlib` and runs no linker. When
   `ashley-platform` calls Apple frameworks (`CoreServices`, `ApplicationServices`), ensure
   `Package.swift` links them if autolinking does not pick up `#[link]` attributes.

@@ -1,12 +1,13 @@
 //! macOS window enumeration and Accessibility-based window switching.
 //!
 //! Combines `CGWindowListCopyWindowInfo` (to discover running GUI processes
-//! across all Spaces) with Accessibility (`AXUIElement`) to read real window
-//! titles without Screen Recording permission, unminimise minimised windows,
-//! raise the target window (`AXMain` + `AXRaise`), and bring its owning
-//! application frontmost (`AXFrontmost`).
+//! across all Spaces and read native WindowServer titles when Screen Recording
+//! permission is granted) with Accessibility (`AXUIElement`) to filter visible
+//! windows, fall back to `AXTitle`, unminimise minimised windows, raise the
+//! target window (`AXMain` + `AXRaise`), and bring its owning application
+//! frontmost (`AXFrontmost`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fmt, thread};
@@ -20,8 +21,9 @@ use objc2_core_foundation::{
 	CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
 };
 use objc2_core_graphics::{
-	CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
-	kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+	CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowID,
+	CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer, kCGWindowName,
+	kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 
 /// Upper bound on concurrent Accessibility worker threads during window enumeration.
@@ -86,6 +88,16 @@ pub fn request_accessibility_permission() -> bool {
 	unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
+/// Returns `true` if the current process holds macOS Screen Recording permission.
+pub fn is_screen_recording_granted() -> bool {
+	CGPreflightScreenCaptureAccess()
+}
+
+/// Checks Screen Recording access and triggers macOS's permission prompt if not yet granted.
+pub fn request_screen_recording_permission() -> bool {
+	CGRequestScreenCaptureAccess()
+}
+
 /// Returns live `CGWindowID`s reported by WindowServer across all layers
 /// (excluding Ashley's own process).
 ///
@@ -119,23 +131,25 @@ pub fn live_window_ids() -> Option<Vec<u64>> {
 /// Enumerates open user windows across Spaces as [`IndexRecord`] items.
 ///
 /// Uses Accessibility (`AXWindows`) queried concurrently per process when
-/// trusted so window titles and minimised or off-Space windows are visible
-/// without requiring Screen Recording permission, and degrades to
-/// `CGWindowListCopyWindowInfo` when untrusted.
+/// trusted so minimised and off-Space windows are visible and helper windows
+/// are filtered by `AXSubrole`. Prefers WindowServer's native `kCGWindowName`
+/// (available when Screen Recording permission is granted, matching Mission
+/// Control without Chromium accessibility suffixes) and falls back to `AXTitle`,
+/// degrading to `CGWindowListCopyWindowInfo` alone when Accessibility is untrusted.
 pub fn enumerate_windows() -> Vec<IndexRecord> {
 	let current_pid = std::process::id();
-	let cg_entries = collect_cg_windows(current_pid);
+	let cg_snapshot = collect_cg_windows(current_pid);
 
 	if is_accessibility_trusted() {
 		let mut pid_to_owner: BTreeMap<u32, String> = BTreeMap::new();
-		for entry in &cg_entries {
+		for entry in &cg_snapshot.entries {
 			pid_to_owner
 				.entry(entry.pid)
 				.or_insert_with(|| entry.owner_name.clone());
 		}
 
 		let pids: Vec<(u32, String)> = pid_to_owner.into_iter().collect();
-		let (out, any_ax_ok) = collect_ax_windows_parallel(&pids);
+		let (out, any_ax_ok) = collect_ax_windows_parallel(&pids, &cg_snapshot.titles);
 		if any_ax_ok || pids.is_empty() {
 			return out;
 		}
@@ -144,7 +158,7 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 	// Fallback when Accessibility is not yet granted: surface CGWindow entries.
 	let mut seen = HashSet::new();
 	let mut out = Vec::new();
-	for entry in cg_entries {
+	for entry in cg_snapshot.entries {
 		let title = entry
 			.window_name
 			.unwrap_or_else(|| entry.owner_name.clone());
@@ -230,11 +244,23 @@ struct CgWindowInfo {
 	window_name: Option<String>,
 }
 
-fn collect_cg_windows(exclude_pid: u32) -> Vec<CgWindowInfo> {
+struct CgWindowSnapshot {
+	/// Standard desktop windows (`layer == 0`) used to seed process discovery and
+	/// the non-AX fallback list.
+	entries: Vec<CgWindowInfo>,
+	/// Native WindowServer titles across all layers keyed by `CGWindowID`, so
+	/// `AXDialog` windows on non-zero layers can still resolve `kCGWindowName`.
+	titles: HashMap<u64, String>,
+}
+
+fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 	let Some(list) =
 		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
 	else {
-		return Vec::new();
+		return CgWindowSnapshot {
+			entries: Vec::new(),
+			titles: HashMap::new(),
+		};
 	};
 
 	let key_layer: &CFString = unsafe { kCGWindowLayer };
@@ -243,16 +269,13 @@ fn collect_cg_windows(exclude_pid: u32) -> Vec<CgWindowInfo> {
 	let key_name: &CFString = unsafe { kCGWindowName };
 	let key_number: &CFString = unsafe { kCGWindowNumber };
 
-	let mut out = Vec::new();
+	let mut entries = Vec::new();
+	let mut titles = HashMap::new();
 	for idx in 0..list.count() {
 		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
 			continue;
 		};
 
-		// Keep only standard desktop windows (`layer == 0`).
-		if cf_dict_i64(&dict, key_layer) != Some(0) {
-			continue;
-		}
 		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
@@ -262,27 +285,41 @@ fn collect_cg_windows(exclude_pid: u32) -> Vec<CgWindowInfo> {
 		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
+		let window_name = cf_dict_string(&dict, key_name)
+			.map(|s| s.trim().to_owned())
+			.filter(|s| !s.is_empty());
+
+		if let Some(ref name) = window_name {
+			titles
+				.entry(u64::from(window_id))
+				.or_insert_with(|| name.clone());
+		}
+
+		// Keep only standard desktop windows (`layer == 0`) for process seeding and fallback.
+		if cf_dict_i64(&dict, key_layer) != Some(0) {
+			continue;
+		}
 		let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
 			continue;
 		};
 		if owner_name.trim().is_empty() {
 			continue;
 		}
-		let window_name = cf_dict_string(&dict, key_name)
-			.map(|s| s.trim().to_owned())
-			.filter(|s| !s.is_empty());
 
-		out.push(CgWindowInfo {
+		entries.push(CgWindowInfo {
 			window_id,
 			pid,
 			owner_name,
 			window_name,
 		});
 	}
-	out
+	CgWindowSnapshot { entries, titles }
 }
 
-fn collect_ax_windows_parallel(pids: &[(u32, String)]) -> (Vec<IndexRecord>, bool) {
+fn collect_ax_windows_parallel(
+	pids: &[(u32, String)],
+	cg_titles: &HashMap<u64, String>,
+) -> (Vec<IndexRecord>, bool) {
 	if pids.is_empty() {
 		return (Vec::new(), false);
 	}
@@ -293,7 +330,7 @@ fn collect_ax_windows_parallel(pids: &[(u32, String)]) -> (Vec<IndexRecord>, boo
 		let mut out = Vec::new();
 		let mut any_ok = false;
 		for (pid, owner_name) in pids {
-			any_ok |= collect_ax_windows_for_pid(*pid, owner_name, &attrs, &mut out);
+			any_ok |= collect_ax_windows_for_pid(*pid, owner_name, &attrs, cg_titles, &mut out);
 		}
 		return (out, any_ok);
 	}
@@ -316,7 +353,7 @@ fn collect_ax_windows_parallel(pids: &[(u32, String)]) -> (Vec<IndexRecord>, boo
 						break;
 					};
 					let mut records = Vec::new();
-					if collect_ax_windows_for_pid(*pid, owner_name, &attrs, &mut records) {
+					if collect_ax_windows_for_pid(*pid, owner_name, &attrs, cg_titles, &mut records) {
 						worker_ok = true;
 					}
 					if !records.is_empty() {
@@ -368,6 +405,7 @@ fn collect_ax_windows_for_pid(
 	pid: u32,
 	owner_name: &str,
 	attrs: &AxWindowAttrs,
+	cg_titles: &HashMap<u64, String>,
 	out: &mut Vec<IndexRecord>,
 ) -> bool {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
@@ -386,7 +424,7 @@ fn collect_ax_windows_for_pid(
 		};
 		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
 
-		let (subrole, title) = read_ax_window_meta(&win_el, attrs);
+		let (subrole, ax_title) = read_ax_window_meta(&win_el, attrs);
 
 		// Filter out invisible helper windows when subrole metadata is available.
 		if let Some(subrole) = subrole
@@ -395,11 +433,12 @@ fn collect_ax_windows_for_pid(
 			continue;
 		}
 
-		let Some(title) = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+		let window_id = ax_window_id(&win_el, pid, idx as u32);
+		let Some(title) = resolve_window_title(cg_titles.get(&window_id).map(String::as_str), ax_title)
+		else {
 			continue;
 		};
 
-		let window_id = ax_window_id(&win_el, pid, idx as u32);
 		let mut aliases = Vec::new();
 		if !owner_name.eq_ignore_ascii_case(&title) {
 			aliases.push(owner_name.to_owned());
@@ -421,6 +460,21 @@ fn collect_ax_windows_for_pid(
 	}
 
 	true
+}
+
+/// Prefers WindowServer's `kCGWindowName` over `AXTitle` when non-empty.
+///
+/// Chromium browsers override `NSWindow.accessibilityTitle` (`AXTitle`) to append
+/// status suffixes (such as memory usage alerts and the browser name) for screen
+/// readers, whereas `kCGWindowName` preserves the clean `NSWindow.title` shown in
+/// Mission Control.
+fn resolve_window_title(cg_title: Option<&str>, ax_title: Option<String>) -> Option<String> {
+	if let Some(title) = cg_title.map(str::trim).filter(|s| !s.is_empty()) {
+		return Some(title.to_owned());
+	}
+	ax_title
+		.map(|s| s.trim().to_owned())
+		.filter(|s| !s.is_empty())
 }
 
 /// Fetches `(AXSubrole, AXTitle)` in a single batched Accessibility IPC call,
@@ -537,5 +591,25 @@ mod tests {
 				assert!(id <= u64::from(u32::MAX));
 			}
 		}
+	}
+
+	#[test]
+	fn prefers_cg_window_name_and_falls_back_to_ax_title() {
+		assert_eq!(
+			resolve_window_title(
+				Some("  (1) 主页 / X  "),
+				Some("(1) 主页 / X - 内存用量高 - 802 MB - Brave".to_owned()),
+			),
+			Some("(1) 主页 / X".to_owned())
+		);
+		assert_eq!(
+			resolve_window_title(Some("   "), Some("  Terminal — zsh  ".to_owned())),
+			Some("Terminal — zsh".to_owned())
+		);
+		assert_eq!(
+			resolve_window_title(None, Some("Finder".to_owned())),
+			Some("Finder".to_owned())
+		);
+		assert_eq!(resolve_window_title(None, Some("  ".to_owned())), None);
 	}
 }

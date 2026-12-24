@@ -62,6 +62,7 @@ final class LauncherController {
 	private(set) var viewState: ViewState
 	private(set) var config: Config
 	private(set) var accessibilityTrusted: Bool
+	private(set) var screenRecordingGranted: Bool
 
 	private var fileSearchTask: Task<Void, Never>?
 	private var exchangeRatesTask: Task<Void, Never>?
@@ -85,6 +86,7 @@ final class LauncherController {
 		self.viewState = session.viewState()
 		self.config = session.config()
 		self.accessibilityTrusted = platformIsAccessibilityTrusted()
+		self.screenRecordingGranted = platformIsScreenRecordingGranted()
 	}
 
 	/// Current Unix timestamp in seconds for deterministic Rust frecency updates.
@@ -129,7 +131,7 @@ final class LauncherController {
 	/// full AX snapshot still updates the visible panel once it finishes.
 	func showPanel() {
 		if viewState.visible {
-			accessibilityTrusted = platformIsAccessibilityTrusted()
+			refreshPermissions()
 			refreshWindows()
 			onPanelVisibilityChange?(true)
 			return
@@ -138,7 +140,7 @@ final class LauncherController {
 			return
 		}
 
-		accessibilityTrusted = platformIsAccessibilityTrusted()
+		refreshPermissions()
 		let currentInputSource = platformCurrentInputSource()
 
 		windowRefreshGeneration &+= 1
@@ -198,10 +200,24 @@ final class LauncherController {
 		}
 	}
 
+	/// Refreshes cached macOS permission flags used by the panel and Settings window.
+	func refreshPermissions() {
+		accessibilityTrusted = platformIsAccessibilityTrusted()
+		screenRecordingGranted = platformIsScreenRecordingGranted()
+	}
+
 	/// Prompts macOS for Accessibility permission and refreshes trust state.
 	func requestAccessibilityPermission() {
 		accessibilityTrusted = platformRequestAccessibilityPermission()
 		if accessibilityTrusted {
+			refreshWindows()
+		}
+	}
+
+	/// Prompts macOS for Screen Recording permission and refreshes grant state.
+	func requestScreenRecordingPermission() {
+		screenRecordingGranted = platformRequestScreenRecordingPermission()
+		if screenRecordingGranted {
 			refreshWindows()
 		}
 	}

@@ -277,6 +277,32 @@ pub fn platform_request_accessibility_permission() -> bool {
 	}
 }
 
+/// Returns whether OS Screen Recording permission is currently granted.
+#[uniffi::export]
+pub fn platform_is_screen_recording_granted() -> bool {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::is_screen_recording_granted()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		true
+	}
+}
+
+/// Prompts the user for OS Screen Recording permission when not yet granted.
+#[uniffi::export]
+pub fn platform_request_screen_recording_permission() -> bool {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::request_screen_recording_permission()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		true
+	}
+}
+
 /// Lists all currently enabled, selectable OS keyboard input sources (layouts and IMEs).
 ///
 /// Must be called on the main thread on macOS.

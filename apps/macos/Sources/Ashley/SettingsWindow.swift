@@ -56,6 +56,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	func windowDidBecomeKey(_ notification: Notification) {
+		controller.refreshPermissions()
 		controller.refreshInputSources()
 	}
 
@@ -164,6 +165,7 @@ private struct SettingsView: View {
 								if group.id == "general" {
 									Section("macOS Permissions") {
 										accessibilityRow
+										screenRecordingRow
 									}
 								}
 							}
@@ -207,6 +209,36 @@ private struct SettingsView: View {
 					controller.requestAccessibilityPermission()
 					if let url = URL(
 						string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+					) {
+						NSWorkspace.shared.open(url)
+					}
+				}
+			}
+		}
+	}
+
+	private var screenRecordingRow: some View {
+		HStack {
+			VStack(alignment: .leading, spacing: 2) {
+				Text("Screen Recording")
+				Text("Optional. Reads native window titles instead of accessibility labels.")
+					.font(.caption)
+					.foregroundStyle(.secondary)
+			}
+			Spacer()
+			if controller.screenRecordingGranted {
+				HStack(spacing: 4) {
+					Image(systemName: "checkmark.circle.fill")
+						.accessibilityHidden(true)
+					Text("Granted")
+				}
+				.foregroundStyle(.green)
+				.font(.system(size: 12, weight: .medium))
+			} else {
+				Button("Grant Permission…") {
+					controller.requestScreenRecordingPermission()
+					if let url = URL(
+						string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
 					) {
 						NSWorkspace.shared.open(url)
 					}
