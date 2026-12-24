@@ -195,9 +195,13 @@ private struct SettingsView: View {
 			}
 			Spacer()
 			if controller.accessibilityTrusted {
-				Label("Granted", systemImage: "checkmark.circle.fill")
-					.foregroundStyle(.green)
-					.font(.system(size: 12, weight: .medium))
+				HStack(spacing: 4) {
+					Image(systemName: "checkmark.circle.fill")
+						.accessibilityHidden(true)
+					Text("Granted")
+				}
+				.foregroundStyle(.green)
+				.font(.system(size: 12, weight: .medium))
 			} else {
 				Button("Grant Permission…") {
 					controller.requestAccessibilityPermission()
