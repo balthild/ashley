@@ -40,17 +40,28 @@ final class LauncherController {
 		UInt64(max(0, Date().timeIntervalSince1970))
 	}
 
-	/// Performs initial discovery of installed applications and open windows.
+	/// Performs initial discovery of installed applications, open windows, and input sources.
 	func bootstrapIndex() {
+		refreshInputSources()
 		refreshApps()
 		refreshWindows()
+	}
+
+	/// Refreshes the list of enabled macOS keyboard input sources for Settings.
+	func refreshInputSources() {
+		dispatch(.inputSourcesUpdated(sources: platformListInputSources()))
 	}
 
 	/// Shows the launcher panel and refreshes live open windows.
 	func showPanel() {
 		accessibilityTrusted = platformIsAccessibilityTrusted()
 		refreshWindows()
-		dispatch(.panelShown(nowSecs: Self.nowSecs()))
+		dispatch(
+			.panelShown(
+				nowSecs: Self.nowSecs(),
+				currentInputSource: platformCurrentInputSource()
+			)
+		)
 		onPanelVisibilityChange?(true)
 	}
 
@@ -192,11 +203,11 @@ final class LauncherController {
 				NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
 			}
 
-		case .launchApp, .openFile, .revealFile, .copyText:
+		case .launchApp, .openFile, .revealFile, .copyText, .selectInputSource, .restoreInputSource:
 			do {
 				try platformExecuteEffect(effect: effect)
 			} catch {
-				// Keep panel dismissal non-blocking if an external command fails.
+				// Keep panel interactions non-blocking if an external command fails.
 			}
 		}
 	}

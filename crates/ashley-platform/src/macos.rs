@@ -9,4 +9,5 @@ pub mod apps;
 mod cf;
 pub mod dictionary;
 pub mod effects;
+pub mod input_source;
 pub mod windows;

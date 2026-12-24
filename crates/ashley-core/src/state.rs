@@ -7,7 +7,7 @@
 use ashley_dict::DictEntry;
 use ashley_match::{MatchConfig, MatchProfile, Matcher};
 
-use crate::config::Config;
+use crate::config::{Config, InputSource};
 use crate::effect::Effect;
 use crate::event::InputEvent;
 use crate::index::{FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex};
@@ -35,6 +35,13 @@ enum ActiveEntry {
 	Dictionary(DictEntry),
 }
 
+/// Input source switch applied when opening the launcher panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavedInputSource {
+	previous_id: String,
+	applied_id: String,
+}
+
 /// Pure, deterministic launcher state machine.
 #[derive(Debug)]
 pub struct LauncherState {
@@ -57,6 +64,8 @@ pub struct LauncherState {
 	action_menu_query: String,
 	action_menu_selected: usize,
 	settings_open: bool,
+	input_sources: Vec<InputSource>,
+	saved_input_source: Option<SavedInputSource>,
 	status_message: Option<String>,
 }
 
@@ -94,6 +103,8 @@ impl LauncherState {
 			action_menu_query: String::new(),
 			action_menu_selected: 0,
 			settings_open: false,
+			input_sources: Vec::new(),
+			saved_input_source: None,
 			status_message: None,
 		}
 	}
@@ -124,7 +135,7 @@ impl LauncherState {
 		};
 
 		let settings_schema = if self.settings_open {
-			Some(self.config.schema())
+			Some(self.config.schema_with_input_sources(&self.input_sources))
 		} else {
 			None
 		};
@@ -154,16 +165,24 @@ impl LauncherState {
 		self.status_message = None;
 
 		match event {
-			InputEvent::PanelShown { now_secs } => {
+			InputEvent::PanelShown {
+				now_secs,
+				current_input_source,
+			} => {
+				let was_visible = self.visible;
 				self.visible = true;
 				self.close_action_menu();
 				self.selection_pinned_by_user = false;
+				if !was_visible {
+					self.switch_input_source_on_show(current_input_source, &mut effects);
+				}
 				self.recompute_entries(now_secs);
 			}
 			InputEvent::PanelHidden => {
 				self.visible = false;
 				self.close_action_menu();
 				self.selection_pinned_by_user = false;
+				self.restore_input_source_if_needed(&mut effects);
 			}
 			InputEvent::QueryChanged { text, now_secs } => {
 				self.close_action_menu();
@@ -224,6 +243,7 @@ impl LauncherState {
 				} else {
 					self.visible = false;
 					self.selection_pinned_by_user = false;
+					self.restore_input_source_if_needed(&mut effects);
 					effects.push(Effect::HidePanel);
 				}
 			}
@@ -268,6 +288,7 @@ impl LauncherState {
 			}
 			InputEvent::OpenSettings => {
 				self.settings_open = true;
+				self.restore_input_source_if_needed(&mut effects);
 				effects.push(Effect::OpenSettingsWindow);
 			}
 			InputEvent::CloseSettings => {
@@ -317,6 +338,9 @@ impl LauncherState {
 					self.dict_error = error;
 					self.recompute_entries(0);
 				}
+			}
+			InputEvent::InputSourcesUpdated { sources } => {
+				self.input_sources = sources;
 			}
 		}
 
@@ -505,6 +529,8 @@ impl LauncherState {
 				match (action_id, &record.payload) {
 					(ACTION_LAUNCH_APP, ItemPayload::App { bundle_id, path }) => {
 						self.frecency.record_use(&record.id, now_secs);
+						// Restore the previous app's input source before activating the target app.
+						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::LaunchApp {
 							path: path.clone(),
 							bundle_id: bundle_id.clone(),
@@ -514,6 +540,7 @@ impl LauncherState {
 					}
 					(ACTION_FOCUS_WINDOW, ItemPayload::Window { window_id, pid, .. }) => {
 						self.frecency.record_use(&record.id, now_secs);
+						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::FocusWindow {
 							window_id: *window_id,
 							pid: *pid,
@@ -523,21 +550,25 @@ impl LauncherState {
 					}
 					(ACTION_OPEN_FILE, ItemPayload::File { path, .. }) => {
 						self.frecency.record_use(&record.id, now_secs);
+						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::OpenFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_REVEAL_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
 						self.frecency.record_use(&record.id, now_secs);
+						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::RevealFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_COPY_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
+						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::CopyText { text: path.clone() });
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_COPY_TITLE, _) => {
+						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::CopyText {
 							text: record.title.clone(),
 						});
@@ -549,10 +580,12 @@ impl LauncherState {
 						match command_id.as_str() {
 							"open_settings" => {
 								self.settings_open = true;
+								self.restore_input_source_if_needed(effects);
 								effects.push(Effect::OpenSettingsWindow);
 								self.hide_after_confirm(effects);
 							}
 							"refresh_index" => {
+								self.restore_input_source_if_needed(effects);
 								effects.push(Effect::RefreshIndex);
 								self.hide_after_confirm(effects);
 							}
@@ -564,12 +597,14 @@ impl LauncherState {
 			}
 			ActiveEntry::Dictionary(dict_entry) => match action_id {
 				ACTION_COPY_HEADWORD => {
+					self.restore_input_source_if_needed(effects);
 					effects.push(Effect::CopyText {
 						text: dict_entry.headword,
 					});
 					self.hide_after_confirm(effects);
 				}
 				ACTION_COPY_DEFINITION => {
+					self.restore_input_source_if_needed(effects);
 					let text = dict_entry
 						.summary()
 						.map(str::to_owned)
@@ -593,7 +628,39 @@ impl LauncherState {
 		self.clear_mode_async_state();
 		self.entries.clear();
 		self.selected_index = None;
+		self.restore_input_source_if_needed(effects);
 		effects.push(Effect::HidePanel);
+	}
+
+	fn switch_input_source_on_show(
+		&mut self,
+		current_input_source: Option<String>,
+		effects: &mut Vec<Effect>,
+	) {
+		let Some(target_id) = self.config.panel_input_source.clone() else {
+			self.saved_input_source = None;
+			return;
+		};
+		if current_input_source.as_deref() == Some(target_id.as_str()) {
+			self.saved_input_source = None;
+			return;
+		}
+		self.saved_input_source = current_input_source.map(|previous_id| SavedInputSource {
+			previous_id,
+			applied_id: target_id.clone(),
+		});
+		effects.push(Effect::SelectInputSource {
+			source_id: target_id,
+		});
+	}
+
+	fn restore_input_source_if_needed(&mut self, effects: &mut Vec<Effect>) {
+		if let Some(saved) = self.saved_input_source.take() {
+			effects.push(Effect::RestoreInputSource {
+				previous_source_id: saved.previous_id,
+				expected_current_source_id: saved.applied_id,
+			});
+		}
 	}
 
 	fn build_detail_pane(&self) -> Option<DetailPane> {
@@ -848,7 +915,10 @@ mod tests {
 		});
 		assert!(!view.visible);
 
-		let (view, _) = state.step(InputEvent::PanelShown { now_secs: 100 });
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
 		assert!(view.visible);
 		assert_eq!(view.window_tier, WindowTier::Compact);
 
@@ -884,7 +954,10 @@ mod tests {
 	#[test]
 	fn replay_dictionary_prefix_mode_split_detail_and_stale_response_drop() {
 		let mut state = LauncherState::default();
-		let _ = state.step(InputEvent::PanelShown { now_secs: 100 });
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
 
 		// Typing "d ser" enters Dictionary mode and emits QueryDictionary(req 1).
 		let (view, effects) = state.step(InputEvent::QueryChanged {
@@ -963,7 +1036,10 @@ mod tests {
 	#[test]
 	fn replay_file_mode_preview_and_action_menu_navigation() {
 		let mut state = LauncherState::default();
-		let _ = state.step(InputEvent::PanelShown { now_secs: 100 });
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
 
 		let (view, effects) = state.step(InputEvent::QueryChanged {
 			text: "f todo".into(),
@@ -1016,7 +1092,10 @@ mod tests {
 			items: vec![window_record("win:42", "Rust Docs", 42, 900)],
 			now_secs: 100,
 		});
-		let (view, _) = state.step(InputEvent::PanelShown { now_secs: 100 });
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
 		assert_eq!(view.results[0].kind, RowKind::Window);
 
 		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 101 });
@@ -1060,7 +1139,10 @@ mod tests {
 		let mut state = LauncherState::with_frecency(Config::default(), frecency);
 
 		// Before windows finish loading, only the previously used command appears.
-		let (view, _) = state.step(InputEvent::PanelShown { now_secs: 101 });
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.results[0].id, "cmd:open-settings");
 		assert_eq!(view.selected_index, Some(0));
@@ -1103,5 +1185,99 @@ mod tests {
 			now_secs: 104,
 		});
 		assert_eq!(view.selected_index, Some(0));
+	}
+
+	#[test]
+	fn panel_input_source_switches_on_show_and_restores_before_confirm_or_hide() {
+		let config = Config {
+			panel_input_source: Some("com.apple.keylayout.ABC".into()),
+			..Config::default()
+		};
+		let mut state = LauncherState::new(config);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+
+		// Opening while already on the target input source is a no-op.
+		let (_, effects) = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: Some("com.apple.keylayout.ABC".into()),
+		});
+		assert!(effects.is_empty());
+		let (_, effects) = state.step(InputEvent::PanelHidden);
+		assert!(effects.is_empty());
+
+		// Opening from a Chinese IME switches to ABC and restores on dismiss.
+		let (_, effects) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
+		assert_eq!(
+			effects,
+			vec![Effect::SelectInputSource {
+				source_id: "com.apple.keylayout.ABC".into(),
+			}]
+		);
+
+		// A duplicate PanelShown while already visible must not overwrite the saved source.
+		let (_, effects) = state.step(InputEvent::PanelShown {
+			now_secs: 102,
+			current_input_source: Some("com.apple.keylayout.ABC".into()),
+		});
+		assert!(effects.is_empty());
+
+		// Cancelling an active query keeps the panel open without restoring yet.
+		let (_, _) = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 103,
+		});
+		let (view, effects) = state.step(InputEvent::Cancel);
+		assert!(view.visible);
+		assert!(effects.is_empty());
+
+		// Confirming an app restores the previous input source BEFORE launching the app.
+		let (_, _) = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 104,
+		});
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 105 });
+		assert!(!view.visible);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::RestoreInputSource {
+					previous_source_id: "com.apple.inputmethod.SCIM.ITABC".into(),
+					expected_current_source_id: "com.apple.keylayout.ABC".into(),
+				},
+				Effect::LaunchApp {
+					path: "/Applications/Safari.app".into(),
+					bundle_id: Some("com.apple.Safari".into()),
+				},
+				Effect::PersistFrecency,
+				Effect::HidePanel,
+			]
+		);
+
+		// A subsequent PanelHidden must not emit a duplicate restore.
+		let (_, effects) = state.step(InputEvent::PanelHidden);
+		assert!(effects.is_empty());
+
+		// Opening again and dismissing via Cancel on empty query restores before HidePanel.
+		let (_, _) = state.step(InputEvent::PanelShown {
+			now_secs: 106,
+			current_input_source: Some("im.rime.inputmethod.Squirrel.Hans".into()),
+		});
+		let (_, effects) = state.step(InputEvent::Cancel);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::RestoreInputSource {
+					previous_source_id: "im.rime.inputmethod.Squirrel.Hans".into(),
+					expected_current_source_id: "com.apple.keylayout.ABC".into(),
+				},
+				Effect::HidePanel,
+			]
+		);
 	}
 }

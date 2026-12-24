@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
+		if controller.viewState.visible {
+			controller.hidePanel()
+		}
 		hotKeyManager?.unregister()
 		panel?.teardown()
 		destroySettingsWindow()
@@ -117,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	private func openSettingsWindow() {
+		controller.refreshInputSources()
 		if let existing = settingsWindowController {
 			updateActivationPolicy()
 			existing.showAndActivate()

@@ -8,9 +8,11 @@ import SwiftUI
 /// `ashley-core`, so adding a preference only requires editing Rust.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
+	private let controller: LauncherController
 	private let onClose: () -> Void
 
 	init(controller: LauncherController, onClose: @escaping () -> Void) {
+		self.controller = controller
 		self.onClose = onClose
 
 		let window = SettingsWindow(
@@ -51,6 +53,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 			window.makeKeyAndOrderFront(nil)
 		}
 		NSApp.activate(ignoringOtherApps: true)
+	}
+
+	func windowDidBecomeKey(_ notification: Notification) {
+		controller.refreshInputSources()
 	}
 
 	func windowWillClose(_ notification: Notification) {

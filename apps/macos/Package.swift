@@ -32,6 +32,7 @@ let package = Package(
 				.linkedFramework("CoreServices"),
 				.linkedFramework("CoreGraphics"),
 				.linkedFramework("ApplicationServices"),
+				.linkedFramework("Carbon"),
 			]
 		),
 		.target(

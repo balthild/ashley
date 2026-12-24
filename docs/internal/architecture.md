@@ -120,21 +120,31 @@ source) and a `DictionaryProvider` trait.
     scrollable result area so it floats outside short panels without stretching `LauncherPanel`,
     with `windowDidResignKey` deferred one runloop turn to handle key-window handoffs between the
     parent and child panels cleanly.
-  - **CJK IME safety and settings lifecycle**: Search inputs wrap AppKit `NSTextField` via
-    `NSViewRepresentable` rather than SwiftUI `TextField` so `control(_:textView:doCommandBy:)` and
-    local key monitors inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`,
-    `Return`, `Escape`, or `Backspace` on empty input. The settings window is instantiated only on
-    `Effect::OpenSettingsWindow`, rendered declaratively from `SettingsSchema`, and deallocated in
-    `windowWillClose` so it uses zero idle memory. Its `NSWindow` includes `.fullSizeContentView`,
-    uses `toolbarStyle = .unified` with an empty `NSToolbar`, and hosts `SettingsView` via
-    `NSHostingController` (with minimum size declared on the SwiftUI root). The sidebar stays
-    permanently visible via `NavigationSplitView(columnVisibility: .constant(.all))` and
-    `.toolbar(removing: .sidebarToggle)` (placed before `.navigationSplitViewColumnWidth` so width
-    constraints are preserved), keeping the full-height sidebar, split divider, and detail-pane
-    title aligned in the unified titlebar. While the settings window is open, the app temporarily
-    switches its activation policy from `.accessory` to `.regular` so Settings has a Dock icon, app
-    switcher entry, and standard menu bar (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit shortcuts),
-    returning to `.accessory` once the window closes.
+  - **CJK IME safety, input source switching, and settings lifecycle**: Search inputs wrap AppKit
+    `NSTextField` via `NSViewRepresentable` rather than SwiftUI `TextField` so
+    `control(_:textView:doCommandBy:)` and local key monitors inspect `NSTextView.hasMarkedText()`
+    before intercepting `Up`, `Down`, `Return`, `Escape`, or `Backspace` on empty input. When
+    `panel_input_source` is configured, `ashley-core` records the pre-open OS input source on
+    `PanelShown` and emits `Effect::SelectInputSource`, executed synchronously on the main thread
+    via Carbon TIS (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`,
+    `TISSelectInputSource`, which works reliably inside `.nonactivatingPanel` where
+    `NSTextInputContext.current()` may be absent). Because `.nonactivatingPanel` leaves the previous
+    application frontmost, `Effect::RestoreInputSource` is emitted before `LaunchApp` /
+    `FocusWindow` / `HidePanel` and restores the prior input source only when the active source
+    still matches the one Ashley applied, preserving any manual IME switch made while the panel was
+    open. The settings window is instantiated only on `Effect::OpenSettingsWindow`, rendered
+    declaratively from `SettingsSchema` (populated with enabled OS input sources via
+    `InputSourcesUpdated`), and deallocated in `windowWillClose` so it uses zero idle memory. Its
+    `NSWindow` includes `.fullSizeContentView`, uses `toolbarStyle = .unified` with an empty
+    `NSToolbar`, and hosts `SettingsView` via `NSHostingController` (with minimum size declared on
+    the SwiftUI root). The sidebar stays permanently visible via
+    `NavigationSplitView(columnVisibility: .constant(.all))` and `.toolbar(removing:
+    .sidebarToggle)` (placed before `.navigationSplitViewColumnWidth` so width constraints are
+    preserved), keeping the full-height sidebar, split divider, and detail-pane title aligned in the
+    unified titlebar. While the settings window is open, the app temporarily switches its activation
+    policy from `.accessory` to `.regular` so Settings has a Dock icon, app switcher entry, and
+    standard menu bar (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit shortcuts), returning to
+    `.accessory` once the window closes.
 - **Windows (planned)**: A frameless `WS_EX_TOOLWINDOW` window using DWM Acrylic / Mica and rounded
   corners (`DWMWA_WINDOW_CORNER_PREFERENCE`), positioned on the monitor containing the cursor.
   Window enumeration uses `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`

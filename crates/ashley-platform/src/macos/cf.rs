@@ -262,14 +262,22 @@ pub(crate) unsafe fn cf_dict_get(dict: CFTypeRef, key: CFTypeRef) -> CFTypeRef {
 /// # Safety
 /// `key` and `value` must be valid `CFTypeRef` pointers.
 pub(crate) unsafe fn cf_dict_single(key: CFTypeRef, value: CFTypeRef) -> Option<CFRef> {
-	let keys = [key];
-	let values = [value];
+	unsafe { cf_dict_from_pairs(&[(key, value)]) }
+}
+
+/// Builds an owned `CFDictionary` from key-value `CFTypeRef` pairs.
+///
+/// # Safety
+/// Every key and value pointer in `pairs` must be a valid `CFTypeRef`.
+pub(crate) unsafe fn cf_dict_from_pairs(pairs: &[(CFTypeRef, CFTypeRef)]) -> Option<CFRef> {
+	let keys: Vec<CFTypeRef> = pairs.iter().map(|(k, _)| *k).collect();
+	let values: Vec<CFTypeRef> = pairs.iter().map(|(_, v)| *v).collect();
 	let raw = unsafe {
 		CFDictionaryCreate(
 			ptr::null(),
 			keys.as_ptr(),
 			values.as_ptr(),
-			1,
+			pairs.len() as CFIndex,
 			&raw const kCFTypeDictionaryKeyCallBacks,
 			&raw const kCFTypeDictionaryValueCallBacks,
 		)

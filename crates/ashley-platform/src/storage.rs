@@ -162,6 +162,7 @@ mod tests {
 
 		let mut config = Config {
 			hotkey: "Cmd+Space".into(),
+			panel_input_source: Some("com.apple.keylayout.ABC".into()),
 			density: UiDensity::Compact,
 			font_size: 16,
 			..Config::default()

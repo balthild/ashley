@@ -275,11 +275,40 @@ impl From<FuzzyPinyinConfig> for core::FuzzyPinyinConfig {
 	}
 }
 
+/// Selectable OS keyboard layout or input method reported by the platform layer.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct InputSource {
+	/// Stable OS-specific identifier (for example, macOS `kTISPropertyInputSourceID`).
+	pub id: String,
+	/// Human-readable localized name displayed in settings.
+	pub name: String,
+}
+
+impl From<core::InputSource> for InputSource {
+	fn from(value: core::InputSource) -> Self {
+		Self {
+			id: value.id,
+			name: value.name,
+		}
+	}
+}
+
+impl From<InputSource> for core::InputSource {
+	fn from(value: InputSource) -> Self {
+		Self {
+			id: value.id,
+			name: value.name,
+		}
+	}
+}
+
 /// Complete user configuration snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Config {
 	/// Global hotkey chord.
 	pub hotkey: String,
+	/// Optional OS input source ID selected when the launcher panel opens.
+	pub panel_input_source: Option<String>,
 	/// Maximum result rows emitted per query.
 	pub max_results: u32,
 	/// Row density preset.
@@ -306,6 +335,7 @@ impl From<core::Config> for Config {
 	fn from(value: core::Config) -> Self {
 		Self {
 			hotkey: value.hotkey,
+			panel_input_source: value.panel_input_source,
 			max_results: value.max_results,
 			density: value.density.into(),
 			font_size: value.font_size,
@@ -324,6 +354,7 @@ impl From<Config> for core::Config {
 	fn from(value: Config) -> Self {
 		Self {
 			hotkey: value.hotkey,
+			panel_input_source: value.panel_input_source,
 			max_results: value.max_results,
 			density: value.density.into(),
 			font_size: value.font_size,
@@ -694,6 +725,8 @@ pub enum InputEvent {
 	PanelShown {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
+		/// Active OS input source identifier captured before opening, if available.
+		current_input_source: Option<String>,
 	},
 	/// Launcher panel was dismissed.
 	PanelHidden,
@@ -787,12 +820,23 @@ pub enum InputEvent {
 		/// Optional error message.
 		error: Option<String>,
 	},
+	/// Platform adapter refreshed the list of enabled OS keyboard input sources.
+	InputSourcesUpdated {
+		/// Selectable keyboard layouts and input methods reported by the OS.
+		sources: Vec<InputSource>,
+	},
 }
 
 impl From<InputEvent> for core::InputEvent {
 	fn from(value: InputEvent) -> Self {
 		match value {
-			InputEvent::PanelShown { now_secs } => Self::PanelShown { now_secs },
+			InputEvent::PanelShown {
+				now_secs,
+				current_input_source,
+			} => Self::PanelShown {
+				now_secs,
+				current_input_source,
+			},
 			InputEvent::PanelHidden => Self::PanelHidden,
 			InputEvent::QueryChanged { text, now_secs } => Self::QueryChanged { text, now_secs },
 			InputEvent::MoveSelection { delta } => Self::MoveSelection { delta },
@@ -844,6 +888,9 @@ impl From<InputEvent> for core::InputEvent {
 				request_id,
 				entries: entries.into_iter().map(Into::into).collect(),
 				error,
+			},
+			InputEvent::InputSourcesUpdated { sources } => Self::InputSourcesUpdated {
+				sources: sources.into_iter().map(Into::into).collect(),
 			},
 		}
 	}
@@ -920,6 +967,18 @@ pub enum Effect {
 	},
 	/// Persist updated local frecency usage history to disk.
 	PersistFrecency,
+	/// Switch the active OS keyboard input source (layout or IME) to `source_id`.
+	SelectInputSource {
+		/// OS-specific input source identifier.
+		source_id: String,
+	},
+	/// Restore `previous_source_id` if the active input source is still `expected_current_source_id`.
+	RestoreInputSource {
+		/// Input source active before the launcher panel opened.
+		previous_source_id: String,
+		/// Input source that Ashley switched to when opening.
+		expected_current_source_id: String,
+	},
 }
 
 impl From<core::Effect> for Effect {
@@ -960,6 +1019,14 @@ impl From<core::Effect> for Effect {
 				config: config.into(),
 			},
 			core::Effect::PersistFrecency => Self::PersistFrecency,
+			core::Effect::SelectInputSource { source_id } => Self::SelectInputSource { source_id },
+			core::Effect::RestoreInputSource {
+				previous_source_id,
+				expected_current_source_id,
+			} => Self::RestoreInputSource {
+				previous_source_id,
+				expected_current_source_id,
+			},
 		}
 	}
 }
@@ -1002,6 +1069,14 @@ impl From<Effect> for core::Effect {
 				config: config.into(),
 			},
 			Effect::PersistFrecency => Self::PersistFrecency,
+			Effect::SelectInputSource { source_id } => Self::SelectInputSource { source_id },
+			Effect::RestoreInputSource {
+				previous_source_id,
+				expected_current_source_id,
+			} => Self::RestoreInputSource {
+				previous_source_id,
+				expected_current_source_id,
+			},
 		}
 	}
 }

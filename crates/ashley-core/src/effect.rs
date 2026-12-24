@@ -75,4 +75,17 @@ pub enum Effect {
 	},
 	/// Persist updated local frecency usage history to disk.
 	PersistFrecency,
+	/// Switch the active OS keyboard input source (layout or IME) to `source_id`.
+	SelectInputSource {
+		/// OS-specific input source identifier (for example, `com.apple.keylayout.ABC`).
+		source_id: String,
+	},
+	/// Restore `previous_source_id` when the active OS input source is still
+	/// `expected_current_source_id`, preserving manual switches made while the panel was open.
+	RestoreInputSource {
+		/// Input source active immediately before the launcher panel opened.
+		previous_source_id: String,
+		/// Input source that Ashley switched to when opening.
+		expected_current_source_id: String,
+	},
 }

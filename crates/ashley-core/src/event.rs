@@ -6,7 +6,7 @@
 
 use ashley_dict::DictEntry;
 
-use crate::config::SettingValue;
+use crate::config::{InputSource, SettingValue};
 use crate::index::IndexRecord;
 use crate::mode::ModeId;
 
@@ -17,6 +17,8 @@ pub enum InputEvent {
 	PanelShown {
 		/// Current Unix timestamp in seconds for deterministic frecency ranking.
 		now_secs: u64,
+		/// Active OS input source identifier captured before opening, if available.
+		current_input_source: Option<String>,
 	},
 	/// Launcher panel was dismissed or lost focus.
 	PanelHidden,
@@ -109,5 +111,10 @@ pub enum InputEvent {
 		entries: Vec<DictEntry>,
 		/// Optional error message when lookup failed.
 		error: Option<String>,
+	},
+	/// Platform adapter refreshed the list of enabled OS keyboard input sources.
+	InputSourcesUpdated {
+		/// Selectable keyboard layouts and input methods reported by the OS.
+		sources: Vec<InputSource>,
 	},
 }

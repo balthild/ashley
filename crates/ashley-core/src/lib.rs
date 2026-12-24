@@ -18,8 +18,8 @@ pub mod view;
 
 pub use ashley_dict as dict;
 pub use config::{
-	Config, ConfigError, FuzzyPinyinConfig, SettingField, SettingGroup, SettingKind, SettingOption,
-	SettingValue, SettingsSchema, UiDensity,
+	Config, ConfigError, FuzzyPinyinConfig, InputSource, SettingField, SettingGroup, SettingKind,
+	SettingOption, SettingValue, SettingsSchema, UiDensity,
 };
 pub use effect::Effect;
 pub use event::InputEvent;

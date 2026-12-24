@@ -16,7 +16,8 @@ use ashley_platform::files::{FileSearchRequest, search_files};
 use ashley_platform::storage;
 
 use crate::abi::{
-	Config, DictEntry, Effect, IndexRecord, InputEvent, PlatformError, StepOutput, ViewState,
+	Config, DictEntry, Effect, IndexRecord, InputEvent, InputSource, PlatformError, StepOutput,
+	ViewState,
 };
 
 uniffi::setup_scaffolding!();
@@ -200,6 +201,39 @@ pub fn platform_request_accessibility_permission() -> bool {
 	}
 }
 
+/// Lists all currently enabled, selectable OS keyboard input sources (layouts and IMEs).
+///
+/// Must be called on the main thread on macOS.
+#[uniffi::export]
+pub fn platform_list_input_sources() -> Vec<InputSource> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::input_source::list_input_sources()
+			.into_iter()
+			.map(Into::into)
+			.collect()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		Vec::new()
+	}
+}
+
+/// Returns the identifier of the currently active OS keyboard input source, if available.
+///
+/// Must be called on the main thread on macOS.
+#[uniffi::export]
+pub fn platform_current_input_source() -> Option<String> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::input_source::current_input_source()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		None
+	}
+}
+
 /// Atomically writes `config` to `config.toml` in the platform data directory.
 #[uniffi::export]
 pub fn platform_save_config(config: Config) -> Result<(), PlatformError> {
@@ -210,7 +244,7 @@ pub fn platform_save_config(config: Config) -> Result<(), PlatformError> {
 }
 
 /// Executes OS-level side effects (`LaunchApp`, `FocusWindow`, `OpenFile`,
-/// `RevealFile`, `CopyText`) via `ashley-platform`.
+/// `RevealFile`, `CopyText`, `SelectInputSource`, `RestoreInputSource`) via `ashley-platform`.
 #[uniffi::export]
 pub fn platform_execute_effect(effect: Effect) -> Result<(), PlatformError> {
 	#[cfg(target_os = "macos")]
@@ -242,7 +276,10 @@ mod tests {
 		assert_eq!(ashley_core_version(), "0.0.0");
 
 		let session = LauncherSession::new();
-		let shown = session.step(InputEvent::PanelShown { now_secs: 100 });
+		let shown = session.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
 		assert!(shown.view.visible);
 		assert_eq!(shown.view.window_tier, WindowTier::Compact);
 

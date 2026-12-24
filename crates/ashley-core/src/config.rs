@@ -5,6 +5,7 @@
 //! form descriptors that native shells render without duplicating settings
 //! logic.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use ashley_match::FuzzyPinyin;
@@ -79,12 +80,23 @@ impl From<FuzzyPinyinConfig> for FuzzyPinyin {
 	}
 }
 
+/// Selectable OS keyboard layout or input method reported by the platform layer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputSource {
+	/// Stable OS-specific identifier (for example, macOS `kTISPropertyInputSourceID`).
+	pub id: String,
+	/// Human-readable localized name displayed in settings.
+	pub name: String,
+}
+
 /// Complete user configuration owned by `ashley-core`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
 	/// Global hotkey chord used to toggle the launcher panel.
 	pub hotkey: String,
+	/// Optional OS input source ID selected automatically when the launcher panel opens.
+	pub panel_input_source: Option<String>,
 	/// Maximum number of result rows emitted per query.
 	pub max_results: u32,
 	/// Row density preset.
@@ -111,6 +123,7 @@ impl Default for Config {
 	fn default() -> Self {
 		Self {
 			hotkey: "Alt+Space".into(),
+			panel_input_source: None,
 			max_results: 20,
 			density: UiDensity::Comfortable,
 			font_size: 14,
@@ -241,6 +254,40 @@ impl std::error::Error for ConfigError {}
 impl Config {
 	/// Builds the declarative [`SettingsSchema`] populated with current values.
 	pub fn schema(&self) -> SettingsSchema {
+		self.schema_with_input_sources(&[])
+	}
+
+	/// Builds the declarative [`SettingsSchema`] populated with current values
+	/// and the currently available OS keyboard input sources.
+	pub fn schema_with_input_sources(&self, input_sources: &[InputSource]) -> SettingsSchema {
+		let mut input_source_options = vec![SettingOption {
+			value: String::new(),
+			label: "Keep Current".into(),
+		}];
+		let mut seen_ids = HashSet::new();
+		for source in input_sources {
+			if source.id.is_empty() || !seen_ids.insert(source.id.as_str()) {
+				continue;
+			}
+			input_source_options.push(SettingOption {
+				value: source.id.clone(),
+				label: if source.name.is_empty() {
+					source.id.clone()
+				} else {
+					source.name.clone()
+				},
+			});
+		}
+		if let Some(configured) = &self.panel_input_source
+			&& !configured.is_empty()
+			&& !seen_ids.contains(configured.as_str())
+		{
+			input_source_options.push(SettingOption {
+				value: configured.clone(),
+				label: format!("{configured} (Unavailable)"),
+			});
+		}
+
 		SettingsSchema {
 			groups: vec![
 				SettingGroup {
@@ -253,6 +300,16 @@ impl Config {
 							description: "Shortcut to summon or dismiss Ashley.".into(),
 							kind: SettingKind::Hotkey,
 							value: SettingValue::Text(self.hotkey.clone()),
+						},
+						SettingField {
+							key: "general.panel_input_source".into(),
+							label: "Input Source on Open".into(),
+							description:
+								"Switch to this input method when the panel opens, and restore on close.".into(),
+							kind: SettingKind::Select {
+								options: input_source_options,
+							},
+							value: SettingValue::Text(self.panel_input_source.clone().unwrap_or_default()),
 						},
 						SettingField {
 							key: "general.max_results".into(),
@@ -432,6 +489,10 @@ impl Config {
 				}
 				self.hotkey = v;
 			}
+			("general.panel_input_source", SettingValue::Text(v)) => {
+				let trimmed = v.trim();
+				self.panel_input_source = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+			}
 			("general.max_results", SettingValue::Int(v)) => {
 				if !(5..=50).contains(&v) {
 					return Err(ConfigError::InvalidValue {
@@ -499,6 +560,7 @@ impl Config {
 			("dictionary.sources", SettingValue::StringList(v)) => self.dictionary_sources = v,
 			(
 				"general.hotkey"
+				| "general.panel_input_source"
 				| "general.max_results"
 				| "general.file_mode_prefix"
 				| "general.dictionary_mode_prefix"
@@ -566,5 +628,69 @@ mod tests {
 			.find(|f| f.key == "appearance.font_size")
 			.unwrap();
 		assert_eq!(font_field.value, SettingValue::Int(18));
+	}
+
+	#[test]
+	fn panel_input_source_schema_includes_keep_current_and_unavailable_fallback() {
+		let mut config = Config::default();
+		config
+			.apply_setting(
+				"general.panel_input_source",
+				SettingValue::Text("com.example.missing".into()),
+			)
+			.unwrap();
+		assert_eq!(
+			config.panel_input_source.as_deref(),
+			Some("com.example.missing")
+		);
+
+		let schema = config.schema_with_input_sources(&[
+			InputSource {
+				id: "com.apple.keylayout.ABC".into(),
+				name: "ABC".into(),
+			},
+			InputSource {
+				id: "com.apple.keylayout.ABC".into(),
+				name: "Duplicate".into(),
+			},
+		]);
+		let field = schema
+			.groups
+			.iter()
+			.flat_map(|g| &g.fields)
+			.find(|f| f.key == "general.panel_input_source")
+			.unwrap();
+		assert_eq!(
+			field.kind,
+			SettingKind::Select {
+				options: vec![
+					SettingOption {
+						value: String::new(),
+						label: "Keep Current".into(),
+					},
+					SettingOption {
+						value: "com.apple.keylayout.ABC".into(),
+						label: "ABC".into(),
+					},
+					SettingOption {
+						value: "com.example.missing".into(),
+						label: "com.example.missing (Unavailable)".into(),
+					},
+				],
+			}
+		);
+
+		config
+			.apply_setting(
+				"general.panel_input_source",
+				SettingValue::Text("  ".into()),
+			)
+			.unwrap();
+		assert_eq!(config.panel_input_source, None);
+
+		let err = config
+			.apply_setting("general.panel_input_source", SettingValue::Bool(true))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
 	}
 }

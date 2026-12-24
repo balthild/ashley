@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use ashley_core::Effect;
 
+use crate::macos::input_source::{restore_input_source, select_input_source};
 use crate::macos::windows::{WindowSwitchError, focus_window};
 
 /// Errors produced when executing a platform side-effect on macOS.
@@ -48,6 +49,14 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 		Effect::OpenFile { path } => run_open(&[path]),
 		Effect::RevealFile { path } => run_open(&["-R", path]),
 		Effect::CopyText { text } => copy_text(text),
+		Effect::SelectInputSource { source_id } => {
+			select_input_source(source_id).map_err(|err| EffectError::Failed(err.to_string()))
+		}
+		Effect::RestoreInputSource {
+			previous_source_id,
+			expected_current_source_id,
+		} => restore_input_source(previous_source_id, expected_current_source_id)
+			.map_err(|err| EffectError::Failed(err.to_string())),
 		Effect::QueryDictionary { .. }
 		| Effect::SearchFiles { .. }
 		| Effect::RefreshIndex
