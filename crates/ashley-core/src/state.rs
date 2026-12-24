@@ -195,12 +195,16 @@ impl LauncherState {
 				if self.action_menu_open {
 					let count = self.filtered_actions().len();
 					if count > 0 {
-						self.action_menu_selected = move_index(self.action_menu_selected, delta, count);
+						let current = self.action_menu_selected.min(count - 1);
+						self.action_menu_selected = move_index(current, delta, count);
 					}
 				} else if !self.entries.is_empty() {
 					let current = self.selected_index.unwrap_or(0);
-					self.selected_index = Some(move_index(current, delta, self.entries.len()));
-					self.selection_pinned_by_user = true;
+					let next = move_index(current, delta, self.entries.len());
+					if self.selected_index != Some(next) {
+						self.selected_index = Some(next);
+						self.selection_pinned_by_user = true;
+					}
 				}
 			}
 			InputEvent::SelectIndex { index } => {
@@ -857,9 +861,10 @@ fn action(id: &str, title: &str, shortcut: Option<&str>) -> ActionItem {
 }
 
 fn move_index(current: usize, delta: i32, len: usize) -> usize {
-	let len_i = len as isize;
-	let next = (current as isize + delta as isize).rem_euclid(len_i);
-	next as usize
+	if len == 0 {
+		return 0;
+	}
+	current.saturating_add_signed(delta as isize).min(len - 1)
 }
 
 #[cfg(test)]
@@ -1387,5 +1392,85 @@ mod tests {
 				.collect::<Vec<_>>(),
 			vec!["win:99"]
 		);
+	}
+
+	#[test]
+	fn move_selection_clamps_at_list_bounds_without_wrapping() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![
+				app_record("com.example.foo1", "FooAlpha", &[]),
+				app_record("com.example.foo2", "FooBeta", &[]),
+				app_record("com.example.foo3", "FooGamma", &[]),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "foo".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.results.len(), 3);
+		assert_eq!(view.selected_index, Some(0));
+
+		// Pressing Up at the first item is a no-op and does not wrap to the bottom.
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		assert_eq!(view.selected_index, Some(0));
+
+		// Moving down stops at the last item without wrapping back to the top.
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		assert_eq!(view.selected_index, Some(1));
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		assert_eq!(view.selected_index, Some(2));
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		assert_eq!(view.selected_index, Some(2));
+
+		// Moving up returns to the top and clamps at index 0.
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: -2 });
+		assert_eq!(view.selected_index, Some(0));
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		assert_eq!(view.selected_index, Some(0));
+
+		// Action menu navigation also clamps at both ends.
+		let (view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(view.action_menu.open);
+		assert_eq!(view.action_menu.items.len(), 3);
+		assert_eq!(view.action_menu.selected_index, Some(0));
+
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		assert_eq!(view.action_menu.selected_index, Some(0));
+
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: 2 });
+		assert_eq!(view.action_menu.selected_index, Some(2));
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		assert_eq!(view.action_menu.selected_index, Some(2));
+	}
+
+	#[test]
+	fn move_up_at_top_does_not_pin_selection_across_background_refresh() {
+		let mut frecency = FrecencyStore::default();
+		frecency.record_use("cmd:open-settings", 100);
+		let mut state = LauncherState::with_frecency(Config::default(), frecency);
+
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert_eq!(view.selected_index, Some(0));
+		assert_eq!(view.results[0].id, "cmd:open-settings");
+
+		// A clamped Up at index 0 must not pin the top item.
+		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		assert_eq!(view.selected_index, Some(0));
+
+		let (view, _) = state.step(InputEvent::WindowsUpdated {
+			items: vec![window_record("win:1", "Alpha", 1, 100)],
+			now_secs: 102,
+		});
+		assert_eq!(view.selected_index, Some(0));
+		assert_eq!(view.results[0].id, "win:1");
 	}
 }
