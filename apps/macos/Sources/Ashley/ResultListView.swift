@@ -385,20 +385,23 @@ private struct ResultRowCell: View {
 			}
 			.padding(.vertical, verticalPadding)
 
-			Spacer(minLength: 8)
+			if let badge = row.badge, !badge.isEmpty {
+				Spacer(minLength: 8)
 
-			Text(row.badge)
-				.font(.system(size: 11, weight: .medium))
-				.foregroundStyle(isSelected ? Color.primary : PanelPalette.secondaryText)
-				.lineLimit(1)
-				.fixedSize(horizontal: true, vertical: false)
-				.padding(.horizontal, 7)
-				.padding(.vertical, 2)
-				.background(
-					Capsule()
-						.fill(isSelected ? PanelPalette.badgeFillSelected : PanelPalette.badgeFill)
-				)
+				Text(badge)
+					.font(.system(size: 11, weight: .medium))
+					.foregroundStyle(isSelected ? Color.primary : PanelPalette.secondaryText)
+					.lineLimit(1)
+					.fixedSize(horizontal: true, vertical: false)
+					.padding(.horizontal, 7)
+					.padding(.vertical, 2)
+					.background(
+						Capsule()
+							.fill(isSelected ? PanelPalette.badgeFillSelected : PanelPalette.badgeFill)
+					)
+			}
 		}
+		.frame(maxWidth: .infinity, alignment: .leading)
 		.padding(.leading, 7)
 		.padding(.trailing, 10)
 		.background(

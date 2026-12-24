@@ -1275,8 +1275,8 @@ pub struct ResultRow {
 	pub title: String,
 	/// Optional secondary metadata line.
 	pub subtitle: Option<String>,
-	/// Compact trailing badge label.
-	pub badge: String,
+	/// Optional compact trailing badge label.
+	pub badge: Option<String>,
 	/// Opaque icon key.
 	pub icon_key: String,
 	/// Highlighted UTF-8 byte ranges in [`Self::title`].

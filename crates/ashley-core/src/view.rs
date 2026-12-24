@@ -59,8 +59,8 @@ pub struct ResultRow {
 	pub title: String,
 	/// Optional secondary line (path, owning app, or dictionary summary).
 	pub subtitle: Option<String>,
-	/// Compact trailing badge label (for example, `"Window"`, `"App"`, `"File"`).
-	pub badge: String,
+	/// Optional compact trailing badge label (for example, `"Window"`, `"App"`, `"Command"`).
+	pub badge: Option<String>,
 	/// Opaque icon key resolved by the platform shell.
 	pub icon_key: String,
 	/// Highlighted UTF-8 byte ranges within [`Self::title`].

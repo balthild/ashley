@@ -30,6 +30,8 @@ pub struct ModeSpec {
 	pub placeholder: String,
 	/// Whether this mode enables the horizontal split detail pane when an item is selected.
 	pub enables_split_detail: bool,
+	/// Whether result rows display trailing category badges (omitted in single-kind modes).
+	pub show_row_badges: bool,
 }
 
 impl ModeId {
@@ -41,24 +43,28 @@ impl ModeId {
 				pill: None,
 				placeholder: "Search apps and commands…".into(),
 				enables_split_detail: false,
+				show_row_badges: true,
 			},
 			Self::Windows => ModeSpec {
 				id: Self::Windows,
 				pill: Some("Windows".into()),
 				placeholder: "Search open windows…".into(),
 				enables_split_detail: false,
+				show_row_badges: false,
 			},
 			Self::FileSearch => ModeSpec {
 				id: Self::FileSearch,
 				pill: Some("Files".into()),
 				placeholder: "Search files and folders…".into(),
 				enables_split_detail: true,
+				show_row_badges: false,
 			},
 			Self::Dictionary => ModeSpec {
 				id: Self::Dictionary,
 				pill: Some("Dictionary".into()),
 				placeholder: "Look up a word or phrase…".into(),
 				enables_split_detail: true,
+				show_row_badges: false,
 			},
 		}
 	}

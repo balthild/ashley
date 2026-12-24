@@ -199,7 +199,11 @@ impl LauncherState {
 	/// Produces the current [`ViewState`] snapshot without mutating state.
 	pub fn view_state(&self) -> ViewState {
 		let spec = self.mode.spec();
-		let results: Vec<ResultRow> = self.entries.iter().map(entry_to_row).collect();
+		let results: Vec<ResultRow> = self
+			.entries
+			.iter()
+			.map(|entry| entry_to_row(entry, spec.show_row_badges))
+			.collect();
 		let selected_index = self.selected_index.map(|idx| idx as u32);
 		let detail_pane = self.build_detail_pane();
 		let action_menu = self.build_action_menu();
@@ -1230,7 +1234,7 @@ fn entry_id(entry: &ActiveEntry) -> &str {
 	}
 }
 
-fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
+fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 	match entry {
 		ActiveEntry::Indexed(hit) => {
 			let (kind, badge) = match hit.record.kind {
@@ -1244,7 +1248,7 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 				kind,
 				title: hit.record.title.clone(),
 				subtitle: hit.record.subtitle.clone(),
-				badge: badge.into(),
+				badge: show_badge.then(|| badge.into()),
 				icon_key: hit.record.icon_key.clone(),
 				highlights: hit
 					.title_spans
@@ -1262,7 +1266,7 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 			kind: RowKind::DictionaryEntry,
 			title: dict.headword.clone(),
 			subtitle: dict.summary().map(str::to_owned),
-			badge: dict.source.clone().unwrap_or_else(|| "Dict".into()),
+			badge: show_badge.then(|| dict.source.clone().unwrap_or_else(|| "Dict".into())),
 			icon_key: "symbol:book.closed".into(),
 			highlights: Vec::new(),
 			matched_alias: None,
@@ -1272,7 +1276,7 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 			kind: RowKind::Calculator,
 			title: calc.formatted.clone(),
 			subtitle: Some(calc.expression.clone()),
-			badge: calc.category.into(),
+			badge: show_badge.then(|| calc.category.into()),
 			icon_key: "symbol:equal.square".into(),
 			highlights: Vec::new(),
 			matched_alias: None,
@@ -1283,7 +1287,7 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 				kind: RowKind::Calculator,
 				title: "Loading exchange rates…".into(),
 				subtitle: Some(expression.clone()),
-				badge: "Currency".into(),
+				badge: show_badge.then(|| "Currency".into()),
 				icon_key: "symbol:arrow.triangle.2.circlepath".into(),
 				highlights: Vec::new(),
 				matched_alias: None,
@@ -1293,7 +1297,7 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 				kind: RowKind::Calculator,
 				title: "Exchange rates unavailable".into(),
 				subtitle: error.clone().or_else(|| Some(expression.clone())),
-				badge: "Currency".into(),
+				badge: show_badge.then(|| "Currency".into()),
 				icon_key: "symbol:exclamationmark.triangle".into(),
 				highlights: Vec::new(),
 				matched_alias: None,
@@ -1303,7 +1307,7 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 				kind: RowKind::Calculator,
 				title: "Error: incompatible units".into(),
 				subtitle: Some(expression.clone()),
-				badge: "Calculator".into(),
+				badge: show_badge.then(|| "Calculator".into()),
 				icon_key: "symbol:exclamationmark.triangle".into(),
 				highlights: Vec::new(),
 				matched_alias: None,
@@ -2473,7 +2477,7 @@ mod tests {
 			view.results[0].subtitle.as_deref(),
 			Some("5000 MiB / 50 Mbps")
 		);
-		assert_eq!(view.results[0].badge, "Time");
+		assert_eq!(view.results[0].badge.as_deref(), Some("Time"));
 
 		// Action menu offers Copy Result, Copy Number Only, and Copy Expression.
 		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
@@ -2525,7 +2529,7 @@ mod tests {
 		});
 		assert_eq!(view.results[0].kind, RowKind::Calculator);
 		assert_eq!(view.results[0].title, "6.71 CNY");
-		assert_eq!(view.results[0].badge, "Currency");
+		assert_eq!(view.results[0].badge.as_deref(), Some("Currency"));
 	}
 
 	#[test]
@@ -2551,7 +2555,7 @@ mod tests {
 		});
 		assert_eq!(effects, vec![Effect::FetchExchangeRates]);
 		assert_eq!(view.results[0].title, "Loading exchange rates…");
-		assert_eq!(view.results[0].badge, "Currency");
+		assert_eq!(view.results[0].badge.as_deref(), Some("Currency"));
 
 		// Additional edits while in flight do not emit duplicate fetches.
 		let (view, effects) = state.step(InputEvent::QueryChanged {
@@ -2850,5 +2854,111 @@ mod tests {
 			view.detail_pane,
 			Some(DetailPane::Message { ref title, .. }) if title == "No Definitions Found"
 		));
+	}
+
+	#[test]
+	fn hides_row_badges_in_special_modes_and_keeps_them_in_default_mode() {
+		let mut history = HistoryStore::new();
+		history.record_dict_entry(DictEntry::plain(
+			"apple",
+			"A round fruit.",
+			Some("macOS Dictionary"),
+		));
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![window_record("win:1", "GitHub", 1, 100)],
+			now_secs: 100,
+		});
+
+		// Default mode preserves category badges to distinguish mixed result kinds.
+		let (default_empty, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert!(
+			default_empty
+				.results
+				.iter()
+				.any(|row| row.kind == RowKind::Window && row.badge.as_deref() == Some("Window"))
+		);
+
+		let (default_app, _) = state.step(InputEvent::QueryChanged {
+			text: "Safari".into(),
+			now_secs: 102,
+		});
+		assert_eq!(default_app.results[0].kind, RowKind::App);
+		assert_eq!(default_app.results[0].badge.as_deref(), Some("App"));
+
+		// Windows (`w `) mode omits the redundant "Window" badge.
+		let (windows_view, _) = state.step(InputEvent::QueryChanged {
+			text: "w ".into(),
+			now_secs: 103,
+		});
+		assert_eq!(windows_view.mode, ModeId::Windows);
+		assert_eq!(windows_view.results.len(), 1);
+		assert_eq!(windows_view.results[0].badge, None);
+
+		// Exit Windows mode and enter FileSearch (`f `) mode.
+		let _ = state.step(InputEvent::BackspaceOnEmpty);
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "f ".into(),
+			now_secs: 104,
+		});
+		assert!(effects.is_empty());
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "readme".into(),
+			now_secs: 105,
+		});
+		let file_request_id = match effects.first() {
+			Some(Effect::SearchFiles { request_id, .. }) => *request_id,
+			other => panic!("expected SearchFiles effect, got {other:?}"),
+		};
+		let (files_view, _) = state.step(InputEvent::FileSearchResults {
+			request_id: file_request_id,
+			items: vec![file_record("README.md", "/tmp/README.md")],
+			now_secs: 105,
+		});
+		assert_eq!(files_view.mode, ModeId::FileSearch);
+		assert_eq!(files_view.results.len(), 1);
+		assert_eq!(files_view.results[0].badge, None);
+
+		// Exit FileSearch mode and enter Dictionary (`d `) mode.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: String::new(),
+			now_secs: 106,
+		});
+		let _ = state.step(InputEvent::BackspaceOnEmpty);
+		let (dict_history_view, _) = state.step(InputEvent::QueryChanged {
+			text: "d ".into(),
+			now_secs: 107,
+		});
+		assert_eq!(dict_history_view.mode, ModeId::Dictionary);
+		assert_eq!(dict_history_view.results.len(), 1);
+		assert_eq!(dict_history_view.results[0].badge, None);
+
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "serendipity".into(),
+			now_secs: 108,
+		});
+		let dict_request_id = match effects.first() {
+			Some(Effect::QueryDictionary { request_id, .. }) => *request_id,
+			other => panic!("expected QueryDictionary effect, got {other:?}"),
+		};
+		let (dict_view, _) = state.step(InputEvent::DictionaryResults {
+			request_id: dict_request_id,
+			entries: vec![DictEntry::plain(
+				"serendipity",
+				"Happy chance.",
+				Some("macOS Dictionary"),
+			)],
+			error: None,
+		});
+		assert_eq!(dict_view.results.len(), 1);
+		assert_eq!(dict_view.results[0].badge, None);
 	}
 }
