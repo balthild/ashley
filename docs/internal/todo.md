@@ -12,16 +12,6 @@ microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` 
 timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
 IPC and subprocess waits).
 
-### 3. Reduce Redundant `setFrame` Calls and Per-event `Config` FFI Copies
-
-- Stop calling `session.config()` on every `LauncherController.dispatch(_:)` event. Refresh `config`
-  only on configuration-changing transitions (or carry updated config explicitly).
-- Eliminate the duplicate `panel.applyLayout` call during panel summon (`AshleyApp.swift` and
-  `LauncherController.presentPanel`) and combine initial sizing with `positionOnCursorScreen()` into
-  a single frame update before ordering front.
-- Skip redundant `ListLayoutKey` allocations on updates that do not change row membership or layout
-  metrics (such as selection-only navigation).
-
 ### 4. Trim `windows.rs` Enumeration Overhead
 
 - In `crates/ashley-platform/src/macos/windows.rs::collect_cg_windows`, avoid duplicating

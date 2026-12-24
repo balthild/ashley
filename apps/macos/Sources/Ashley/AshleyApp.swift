@@ -24,11 +24,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		controller.onPanelVisibilityChange = { [weak self] visible in
 			guard let self, let panel = self.panel else { return }
 			if visible {
-				panel.applyLayout(
+				panel.showOnCursorScreen(
 					for: self.controller.viewState,
 					config: self.controller.config
 				)
-				panel.showOnCursorScreen()
 				self.startOutsideDismissMonitoring()
 			} else {
 				self.stopOutsideDismissMonitoring()

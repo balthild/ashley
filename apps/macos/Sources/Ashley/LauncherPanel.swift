@@ -123,56 +123,54 @@ final class LauncherPanel: NSPanel {
 		makeFirstResponder(nil)
 	}
 
-	/// Positions the panel horizontally centered on the screen containing the
-	/// current mouse cursor, anchored near the upper third so expanding grows
+	/// Computes the panel origin horizontally centered on the screen containing
+	/// the current mouse cursor, anchored near the upper third so expanding grows
 	/// downward cleanly across multi-monitor setups.
-	func positionOnCursorScreen() {
+	private func cursorScreenOrigin(for size: NSSize) -> NSPoint? {
 		let mouseLocation = NSEvent.mouseLocation
 		let targetScreen =
 			NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
 			?? NSScreen.main
 			?? NSScreen.screens.first
 		guard let visibleFrame = targetScreen?.visibleFrame else {
-			center()
-			return
+			return nil
 		}
 
-		let width = frame.width
-		let height = frame.height
-		let x = visibleFrame.midX - (width / 2)
+		let x = visibleFrame.midX - (size.width / 2)
 		let topY = visibleFrame.maxY - (visibleFrame.height * Self.topAnchorRatio)
-		let y = max(visibleFrame.minY, topY - height)
-		setFrameOrigin(NSPoint(x: round(x), y: round(y)))
+		let y = max(visibleFrame.minY, topY - size.height)
+		return NSPoint(x: round(x), y: round(y))
 	}
 
-	/// Updates the panel size for `viewState` and `config` while preserving the
-	/// top anchor and horizontal center, and synchronizes the floating child
-	/// `ActionMenuPanel` without stretching the launcher panel itself.
-	func applyLayout(for viewState: ViewState, config: Config) {
+	/// Updates internal layout metrics without issuing a `setFrame` transaction.
+	private func updateLayoutMetrics(for viewState: ViewState, config: Config) {
 		currentPanelWidth = CGFloat(config.panelWidth)
 		currentTier = viewState.windowTier
 		currentHasDetailPane = viewState.detailPane != nil
 		currentResultCount = viewState.results.count
 
-		let nextListKey: ListLayoutKey? =
-			if viewState.windowTier == .expanded && viewState.detailPane == nil
-				&& !viewState.results.isEmpty
-			{
-				ListLayoutKey(rows: viewState.results, config: config)
-			} else {
-				nil
+		let needsMeasuredList =
+			viewState.windowTier == .expanded && viewState.detailPane == nil
+			&& !viewState.results.isEmpty
+		if needsMeasuredList {
+			if currentListLayoutKey?.matches(rows: viewState.results, config: config) != true {
+				currentListLayoutKey = ListLayoutKey(rows: viewState.results, config: config)
+				measuredListHeight = nil
+				currentEstimatedListHeight = ResultListMetrics.estimatedHeight(
+					for: viewState.results,
+					config: config
+				)
 			}
-		if nextListKey != currentListLayoutKey {
-			currentListLayoutKey = nextListKey
+		} else if currentListLayoutKey != nil {
+			currentListLayoutKey = nil
 			measuredListHeight = nil
-			currentEstimatedListHeight =
-				nextListKey == nil
-				? 0 : ResultListMetrics.estimatedHeight(for: viewState.results, config: config)
+			currentEstimatedListHeight = 0
 		}
 
 		pendingAsyncResizeTarget = nil
-		resizeKeepingTopCenterAnchor(to: resolvedPanelSize())
+	}
 
+	private func syncActionMenu(for viewState: ViewState) {
 		if viewState.visible && viewState.actionMenu.open {
 			actionMenuPanel.present(menu: viewState.actionMenu, attachedTo: self)
 		} else {
@@ -182,6 +180,15 @@ final class LauncherPanel: NSPanel {
 				makeKeyAndOrderFront(nil)
 			}
 		}
+	}
+
+	/// Updates the panel size for `viewState` and `config` while preserving the
+	/// top anchor and horizontal center, and synchronizes the floating child
+	/// `ActionMenuPanel` without stretching the launcher panel itself.
+	func applyLayout(for viewState: ViewState, config: Config) {
+		updateLayoutMetrics(for: viewState, config: config)
+		resizeKeepingTopCenterAnchor(to: resolvedPanelSize())
+		syncActionMenu(for: viewState)
 	}
 
 	/// Refines panel height using the actual SwiftUI-measured list content height.
@@ -249,14 +256,28 @@ final class LauncherPanel: NSPanel {
 		}
 	}
 
-	/// Summons the panel on the cursor's screen and makes it key.
-	func showOnCursorScreen() {
-		positionOnCursorScreen()
+	/// Sizes and positions the panel on the cursor's screen in a single frame
+	/// update, flushes SwiftUI drawing, and makes it key.
+	func showOnCursorScreen(for viewState: ViewState, config: Config) {
+		updateLayoutMetrics(for: viewState, config: config)
+		let targetSize = resolvedPanelSize()
+		if let targetOrigin = cursorScreenOrigin(for: targetSize) {
+			let nextFrame = NSRect(origin: targetOrigin, size: targetSize)
+			if frame != nextFrame {
+				setFrame(nextFrame, display: false)
+			}
+		} else {
+			if frame.size != targetSize {
+				setContentSize(targetSize)
+			}
+			center()
+		}
 		// Flush pending SwiftUI layout/drawing before ordering front so the
 		// panel does not briefly display its backing store from before `orderOut`.
 		layoutIfNeeded()
 		displayIfNeeded()
 		makeKeyAndOrderFront(nil)
+		syncActionMenu(for: viewState)
 	}
 
 	private func installKeyMonitor() {

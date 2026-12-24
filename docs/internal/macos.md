@@ -21,9 +21,10 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   makes AppKit report the hidden title bar as a safe-area inset, `NSHostingView.safeAreaRegions`
   must be cleared to `[]` on both OS versions, and `NSHostingView.sizingOptions` is cleared to `[]`
   so SwiftUI constraints never resist dynamic panel height shrinks.
-- **Placement and resizing**: Summoning anchors the panel horizontally centred near the upper third
-  of the `NSScreen` containing `NSEvent.mouseLocation`. Resizing keeps the configured `panel_width`
-  fixed across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
+- **Placement and resizing**: Summoning coalesces initial sizing and cursor-screen positioning into
+  a single `setFrame` anchored horizontally centred near the upper third of the `NSScreen`
+  containing `NSEvent.mouseLocation`. Subsequent resizing keeps the configured `panel_width` fixed
+  across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
   `frame.maxY` and `frame.midX` fixed so the search bar stays put.
 - **Non-blocking shell effects and icon cache**: Confirmation side effects avoid blocking
   `@MainActor` ahead of `Effect::HidePanel`: `Effect::CopyText` writes directly to

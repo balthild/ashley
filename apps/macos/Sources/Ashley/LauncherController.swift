@@ -264,14 +264,23 @@ final class LauncherController {
 
 	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.
 	func dispatch(_ event: InputEvent) {
+		let wasVisible = viewState.visible
 		let previousSettingsOpen = viewState.settingsOpen
 		let previousHotkey = config.hotkey
 
 		let output = session.step(event: event)
 		self.viewState = output.view
-		self.config = session.config()
+		for effect in output.effects {
+			if case .persistConfig(let updated) = effect {
+				self.config = updated
+			}
+		}
 
-		onPanelLayoutChange?(output.view, self.config)
+		// Defer initial sizing on hidden -> visible transitions to `onPanelVisibilityChange(true)`
+		// so sizing and cursor-screen positioning coalesce into a single `setFrame`.
+		if wasVisible && output.view.visible {
+			onPanelLayoutChange?(output.view, self.config)
+		}
 		if output.view.settingsOpen != previousSettingsOpen {
 			onSettingsVisibilityChange?(output.view.settingsOpen)
 		}

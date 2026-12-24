@@ -17,6 +17,21 @@ struct ListLayoutKey: Equatable, Sendable {
 		self.fontSize = config.fontSize
 		self.rowPadding = config.rowPadding
 	}
+
+	/// Compares against `rows` and `config` without allocating a temporary ID array.
+	func matches(rows: [ResultRow], config: Config) -> Bool {
+		guard density == config.density,
+			fontSize == config.fontSize,
+			rowPadding == config.rowPadding,
+			rowIDs.count == rows.count
+		else {
+			return false
+		}
+		for index in rowIDs.indices where rowIDs[index] != rows[index].id {
+			return false
+		}
+		return true
+	}
 }
 
 /// Shared row geometry metrics used by both `ResultListView` rendering and
