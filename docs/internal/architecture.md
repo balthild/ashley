@@ -156,7 +156,7 @@ without adding a second async or effect runtime:
   - **Global hotkey and placement**: Global hotkeys use Carbon `RegisterEventHotKey` (fires over
     fullscreen Spaces without Accessibility or Input Monitoring permissions). Summoning anchors the
     panel horizontally centred near the upper third of the `NSScreen` containing
-    `NSEvent.mouseLocation`, and resizing keeps the configured `panel_width` fixed (default 680,
+    `NSEvent.mouseLocation`, and resizing keeps the configured `panel_width` fixed (default 720,
     range 500..=1200) across `compact` (height 60), `expanded` content-adaptive list (height capped
     at 440), and `expanded` split detail (height 460) while keeping `frame.maxY` and `frame.midX`
     fixed so the search bar stays put. The `Cmd+K` context action menu runs in a child

@@ -12,7 +12,7 @@ use ashley_match::FuzzyPinyin;
 use serde::{Deserialize, Serialize};
 
 /// Default fixed launcher panel width in points.
-pub const DEFAULT_PANEL_WIDTH: u32 = 680;
+pub const DEFAULT_PANEL_WIDTH: u32 = 720;
 /// Minimum allowed launcher panel width in points.
 pub const MIN_PANEL_WIDTH: u32 = 500;
 /// Maximum allowed launcher panel width in points.
@@ -142,7 +142,7 @@ impl Default for Config {
 			max_results: 20,
 			panel_width: DEFAULT_PANEL_WIDTH,
 			density: UiDensity::Comfortable,
-			font_size: 14,
+			font_size: 15,
 			row_padding: 8,
 			file_mode_prefix: "f".into(),
 			dictionary_mode_prefix: "d".into(),

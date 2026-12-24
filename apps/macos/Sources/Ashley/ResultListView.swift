@@ -24,7 +24,7 @@ struct ListLayoutKey: Equatable, Sendable {
 enum ResultListMetrics {
 	static let rowSpacing: CGFloat = 2
 	static let listVerticalPadding: CGFloat = 6
-	private static let defaultFontSize: CGFloat = 14
+	private static let referenceFontSize: CGFloat = 14
 
 	static func verticalPadding(for config: Config) -> CGFloat {
 		let base = CGFloat(config.rowPadding)
@@ -42,7 +42,7 @@ enum ResultListMetrics {
 			case .comfortable: 28
 			case .spacious: 32
 			}
-		let scale = CGFloat(config.fontSize) / defaultFontSize
+		let scale = CGFloat(config.fontSize) / referenceFontSize
 		return max(16, round(baseSize * scale))
 	}
 
