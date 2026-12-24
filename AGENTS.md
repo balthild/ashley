@@ -75,13 +75,16 @@ Current files in `docs/internal/`:
 - **Use `make`**: Run `make help` for targets. Key overrides: `MACOS_CONFIG` (`Debug`),
   `MACOS_ARCHS` (`arm64`), `MACOS_SIGN_IDENTITY` (`-` ad-hoc, `auto`, or `<name|hash>`),
   `MACOS_SIGNING_SOURCE` (`op` or `env`), `MACOS_OP_ITEM_REF` (`Ashley-Signing`),
-  `MACOS_SIGN_OPTIONS` (empty), `CARGO` (`cargo`).
+  `MACOS_SIGN_OPTIONS` (empty), `SEMVER` (`Cargo.toml`), `BUILD_NUMBER` (git commit count), `MKDMG`
+  (PATH `mkdmg` or Nix flake fallback), `CARGO` (`cargo`).
 - **macOS packaging**: `apps/macos/Package.swift` is the single source of truth (no `.xcodeproj`, no
   XcodeGen, no `xtool`). `make macos-rust` builds `apps/macos/build/lib/libashley_ffi.a`. `make
   macos-build` runs `Scripts/build-swift.sh` to compile the bare unsigned SwiftPM executable. `make
   macos-app` runs `Scripts/bundle.sh` to assemble unsigned `apps/macos/build/Ashley.app`
-  (`Info.plist` tracks `Cargo.toml`'s version and sets `LSUIElement = true`). `make macos-sign` runs
-  `Scripts/sign-app.sh` and verifies the bundle. Bare `swift build` does not rebuild Rust.
+  (`Info.plist` stamps `Cargo.toml`'s version and git commit count and sets `LSUIElement = true`).
+  `make macos-sign` runs `Scripts/sign-app.sh` and verifies the bundle. `make macos-package` runs
+  `Scripts/package-dmg.sh` (with `Scripts/dmg-background.swift` and `mkdmg`) to build
+  `apps/macos/build/dist/Ashley-v<version>.dmg`. Bare `swift build` does not rebuild Rust.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
 - **TCC and signing**: Window switching requires macOS Accessibility permission, and native window

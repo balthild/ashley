@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 
 .PHONY: help check format test
-.PHONY: macos-rust macos-build macos-app macos-sign macos-kill macos-run macos-reset-permissions
+.PHONY: macos-rust macos-build macos-app macos-sign macos-package macos-kill macos-run macos-reset-permissions
 
 DEFAULT_SEMVER       := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 SEMVER               ?= $(if $(DEFAULT_SEMVER),$(DEFAULT_SEMVER),0.0.0)
@@ -11,9 +11,12 @@ BUILD_NUMBER         ?= $(DEFAULT_BUILD_NUMBER)
 MACOS_DIR       := apps/macos
 MACOS_APP       := Ashley
 MACOS_BUNDLE    := $(MACOS_DIR)/build/$(MACOS_APP).app
+MACOS_DIST_DIR  := $(MACOS_DIR)/build/dist
+MACOS_PACKAGE   := $(MACOS_DIST_DIR)/$(MACOS_APP)-v$(SEMVER).dmg
 MACOS_BUNDLE_ID := com.balthild.ashley
 MACOS_CONFIG    ?= Debug
 MACOS_ARCHS     ?= arm64
+MKDMG           ?=
 
 # Signing.
 #
@@ -82,6 +85,10 @@ macos-sign: macos-app ## Codesign Ashley.app (see MACOS_SIGN_IDENTITY).
 		OP_ITEM_REF='$(MACOS_OP_ITEM_REF)' \
 		$(MACOS_DIR)/Scripts/sign-app.sh "$(MACOS_BUNDLE)"
 	@codesign --verify --verbose=2 "$(MACOS_BUNDLE)"
+
+macos-package: macos-sign ## Package signed Ashley.app into a DMG under apps/macos/build/dist.
+	@SEMVER='$(SEMVER)' MKDMG='$(MKDMG)' \
+		$(MACOS_DIR)/Scripts/package-dmg.sh "$(MACOS_BUNDLE)" "$(MACOS_PACKAGE)"
 
 macos-kill: ## Stop any running Ashley.app instance.
 	pkill -f "Contents/MacOS/$(MACOS_APP)" || true
