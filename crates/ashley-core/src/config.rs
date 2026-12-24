@@ -359,30 +359,36 @@ impl Config {
 									},
 									value: SettingValue::Int(self.max_results as i32),
 								},
+							],
+						},
+						SettingSection {
+							id: "mode_prefixes".into(),
+							title: "Mode Prefixes".into(),
+							fields: vec![
 								SettingField {
 									key: "general.window_mode_prefix".into(),
-									label: "Window Switcher Prefix".into(),
+									label: "Window Switcher".into(),
 									description: "Keyword followed by Space to enter window switcher mode.".into(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.window_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.file_mode_prefix".into(),
-									label: "File Search Prefix".into(),
+									label: "File Search".into(),
 									description: "Keyword followed by Space to enter file search mode.".into(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.file_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.dictionary_mode_prefix".into(),
-									label: "Dictionary Prefix".into(),
+									label: "Dictionary".into(),
 									description: "Keyword followed by Space to enter dictionary lookup mode.".into(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.eject_mode_prefix".into(),
-									label: "Eject Disks Prefix".into(),
+									label: "Eject Disks".into(),
 									description: "Keyword followed by Space to enter disk ejection mode.".into(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.eject_mode_prefix.clone()),
@@ -879,6 +885,28 @@ mod tests {
 		assert_eq!(config.file_mode_prefix, "?");
 
 		let schema = config.schema();
+		let general = schema.groups.iter().find(|g| g.id == "general").unwrap();
+		assert_eq!(
+			general
+				.sections
+				.iter()
+				.map(|s| s.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["general", "mode_prefixes", "empty_query"]
+		);
+		assert_eq!(
+			general.sections[1]
+				.fields
+				.iter()
+				.map(|f| f.key.as_str())
+				.collect::<Vec<_>>(),
+			vec![
+				"general.window_mode_prefix",
+				"general.file_mode_prefix",
+				"general.dictionary_mode_prefix",
+				"general.eject_mode_prefix",
+			]
+		);
 		let font_field = schema
 			.groups
 			.iter()
