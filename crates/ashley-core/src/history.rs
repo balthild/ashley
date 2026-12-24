@@ -1,0 +1,232 @@
+//! Persisted MRU query history and prefix-mode recent item stores.
+//!
+//! Default mode stores recently executed query strings (plus bare mode
+//! prefixes when prefix modes are used) for shell-style Up/Down recall on
+//! empty input. File search and dictionary modes store recently used items
+//! directly so they appear immediately in the result list on an empty query.
+
+use ashley_dict::DictEntry;
+use serde::{Deserialize, Serialize};
+
+use crate::index::{IndexRecord, ItemKind, ItemPayload};
+
+/// Maximum number of queries retained in default-mode history.
+pub const DEFAULT_QUERY_HISTORY_LIMIT: usize = 100;
+
+/// Maximum number of recent files retained for file-search mode.
+pub const DEFAULT_RECENT_FILES_LIMIT: usize = 50;
+
+/// Maximum number of recent dictionary entries retained for dictionary mode.
+pub const DEFAULT_RECENT_DICT_LIMIT: usize = 50;
+
+/// Persisted snapshot of a recently accessed file or directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecentFile {
+	/// Display filename.
+	pub title: String,
+	/// Optional parent directory subtitle.
+	pub subtitle: Option<String>,
+	/// Canonical or full path on disk.
+	pub path: String,
+	/// Whether the entry is a directory.
+	pub is_dir: bool,
+	/// File size in bytes when known.
+	pub size_bytes: Option<u64>,
+	/// Last modification timestamp in Unix seconds when known.
+	pub modified_unix_secs: Option<i64>,
+}
+
+impl RecentFile {
+	/// Extracts a [`RecentFile`] snapshot from a file [`IndexRecord`].
+	pub fn from_record(record: &IndexRecord) -> Option<Self> {
+		let ItemPayload::File {
+			path,
+			is_dir,
+			size_bytes,
+			modified_unix_secs,
+		} = &record.payload
+		else {
+			return None;
+		};
+		if path.is_empty() {
+			return None;
+		}
+		Some(Self {
+			title: record.title.clone(),
+			subtitle: record.subtitle.clone(),
+			path: path.clone(),
+			is_dir: *is_dir,
+			size_bytes: *size_bytes,
+			modified_unix_secs: *modified_unix_secs,
+		})
+	}
+
+	/// Reconstructs an [`IndexRecord`] suitable for display in file-search mode.
+	pub fn to_index_record(&self) -> IndexRecord {
+		IndexRecord {
+			id: format!("file:{}", self.path),
+			kind: ItemKind::File,
+			title: self.title.clone(),
+			subtitle: self.subtitle.clone(),
+			aliases: Vec::new(),
+			icon_key: format!("file:{}", self.path),
+			payload: ItemPayload::File {
+				path: self.path.clone(),
+				is_dir: self.is_dir,
+				size_bytes: self.size_bytes,
+				modified_unix_secs: self.modified_unix_secs,
+			},
+		}
+	}
+}
+
+/// Persistent MRU store for default query history and prefix-mode recent items.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HistoryStore {
+	/// Most-recently-used default-mode queries (index 0 is newest).
+	queries: Vec<String>,
+	/// Most-recently-used files for file-search empty-query results (index 0 is newest).
+	recent_files: Vec<RecentFile>,
+	/// Most-recently-used dictionary entries for dictionary empty-query results (index 0 is newest).
+	recent_dict_entries: Vec<DictEntry>,
+}
+
+impl HistoryStore {
+	/// Creates an empty history store.
+	pub fn new() -> Self {
+		Self::default()
+	}
+
+	/// Returns stored default-mode queries ordered from newest to oldest.
+	pub fn queries(&self) -> &[String] {
+		&self.queries
+	}
+
+	/// Returns stored recent files ordered from newest to oldest.
+	pub fn recent_files(&self) -> &[RecentFile] {
+		&self.recent_files
+	}
+
+	/// Returns stored recent dictionary entries ordered from newest to oldest.
+	pub fn recent_dict_entries(&self) -> &[DictEntry] {
+		&self.recent_dict_entries
+	}
+
+	/// Records a default-mode query in MRU order, returning `true` if the store changed.
+	pub fn record_query(&mut self, query: &str) -> bool {
+		let trimmed = query.trim();
+		if trimmed.is_empty() {
+			return false;
+		}
+		if self.queries.first().map(String::as_str) == Some(trimmed) {
+			return false;
+		}
+		self.queries.retain(|existing| existing != trimmed);
+		self.queries.insert(0, trimmed.to_owned());
+		self.queries.truncate(DEFAULT_QUERY_HISTORY_LIMIT);
+		true
+	}
+
+	/// Records a recently accessed file in MRU order, returning `true` if the store changed.
+	pub fn record_file(&mut self, file: RecentFile) -> bool {
+		if file.path.is_empty() {
+			return false;
+		}
+		if self.recent_files.first() == Some(&file) {
+			return false;
+		}
+		self
+			.recent_files
+			.retain(|existing| existing.path != file.path);
+		self.recent_files.insert(0, file);
+		self.recent_files.truncate(DEFAULT_RECENT_FILES_LIMIT);
+		true
+	}
+
+	/// Records a recently looked-up dictionary entry in MRU order, returning `true` if the store changed.
+	pub fn record_dict_entry(&mut self, entry: DictEntry) -> bool {
+		if entry.headword.trim().is_empty() {
+			return false;
+		}
+		if self.recent_dict_entries.first() == Some(&entry) {
+			return false;
+		}
+		self
+			.recent_dict_entries
+			.retain(|existing| existing.headword != entry.headword);
+		self.recent_dict_entries.insert(0, entry);
+		self.recent_dict_entries.truncate(DEFAULT_RECENT_DICT_LIMIT);
+		true
+	}
+
+	/// Retains only recent files matching `predicate` (for example, paths still on disk).
+	pub fn retain_files<F>(&mut self, predicate: F)
+	where
+		F: FnMut(&RecentFile) -> bool,
+	{
+		self.recent_files.retain(predicate);
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn query_history_deduplicates_mru_and_enforces_limit() {
+		let mut store = HistoryStore::new();
+		assert!(!store.record_query("   "));
+
+		assert!(store.record_query("safari"));
+		assert!(store.record_query(" wechat "));
+		assert!(!store.record_query("wechat"));
+		assert!(store.record_query("safari"));
+		assert_eq!(store.queries(), &["safari", "wechat"]);
+
+		for i in 0..(DEFAULT_QUERY_HISTORY_LIMIT + 25) {
+			store.record_query(&format!("q{i}"));
+		}
+		assert_eq!(store.queries().len(), DEFAULT_QUERY_HISTORY_LIMIT);
+		assert_eq!(
+			store.queries()[0],
+			format!("q{}", DEFAULT_QUERY_HISTORY_LIMIT + 24)
+		);
+	}
+
+	#[test]
+	fn recent_files_and_dict_entries_deduplicate_mru() {
+		let mut store = HistoryStore::new();
+
+		let file_a = RecentFile {
+			title: "a.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/a.txt".into(),
+			is_dir: false,
+			size_bytes: Some(10),
+			modified_unix_secs: Some(100),
+		};
+		let file_b = RecentFile {
+			title: "b.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/b.txt".into(),
+			is_dir: false,
+			size_bytes: Some(20),
+			modified_unix_secs: Some(200),
+		};
+
+		assert!(store.record_file(file_a.clone()));
+		assert!(store.record_file(file_b.clone()));
+		assert!(!store.record_file(file_b.clone()));
+		assert!(store.record_file(file_a.clone()));
+		assert_eq!(store.recent_files(), &[file_a, file_b]);
+
+		let dict_a = DictEntry::plain("apple", "a fruit", None::<&str>);
+		let dict_b = DictEntry::plain("banana", "a yellow fruit", None::<&str>);
+		assert!(store.record_dict_entry(dict_a.clone()));
+		assert!(store.record_dict_entry(dict_b.clone()));
+		assert!(!store.record_dict_entry(dict_b.clone()));
+		assert!(store.record_dict_entry(dict_a.clone()));
+		assert_eq!(store.recent_dict_entries(), &[dict_a, dict_b]);
+	}
+}

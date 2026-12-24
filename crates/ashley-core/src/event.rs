@@ -29,9 +29,10 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
-	/// User moved selection up (`delta < 0`) or down (`delta > 0`).
-	MoveSelection {
-		/// Signed row delta.
+	/// User navigated upward (`delta < 0`) or downward (`delta > 0`) via arrow keys
+	/// or `Ctrl+P` / `Ctrl+N` (moves list selection or recalls default-mode query history).
+	Navigate {
+		/// Signed step delta.
 		delta: i32,
 	},
 	/// User directly highlighted or clicked a row by zero-based index.

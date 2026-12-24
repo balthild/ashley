@@ -75,6 +75,8 @@ pub enum Effect {
 	},
 	/// Persist updated local frecency usage history to disk.
 	PersistFrecency,
+	/// Persist updated query history and prefix-mode recent items to disk.
+	PersistHistory,
 	/// Switch the active OS keyboard input source (layout or IME) to `source_id`.
 	SelectInputSource {
 		/// OS-specific input source identifier (for example, `com.apple.keylayout.ABC`).

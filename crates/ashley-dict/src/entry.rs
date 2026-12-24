@@ -3,8 +3,10 @@
 //! Entries carry headwords, phonetics, parts of speech, ordered senses, and
 //! optional source metadata so detail panes stay uniform across providers.
 
+use serde::{Deserialize, Serialize};
+
 /// A phonetic transcription associated with a dictionary headword.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Phonetic {
 	/// Optional regional or notation label (for example, `"UK"`, `"US"`, `"Pinyin"`).
 	pub label: Option<String>,
@@ -23,7 +25,7 @@ impl Phonetic {
 }
 
 /// An illustrative sentence or phrase for a dictionary sense.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Example {
 	/// The example sentence in the headword's language.
 	pub text: String,
@@ -50,7 +52,7 @@ impl Example {
 }
 
 /// A single numbered definition under a part of speech.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sense {
 	/// Primary definition text.
 	pub definition: String,
@@ -72,7 +74,7 @@ impl Sense {
 }
 
 /// A group of senses sharing one grammatical part of speech.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartOfSpeechGroup {
 	/// Part of speech label (for example, `"noun"`, `"verb"`), or empty when ungrouped.
 	pub part_of_speech: String,
@@ -91,7 +93,7 @@ impl PartOfSpeechGroup {
 }
 
 /// A structured dictionary entry rendered by detail panes across platforms.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictEntry {
 	/// Canonical headword of the entry.
 	pub headword: String,

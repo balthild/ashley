@@ -35,6 +35,9 @@ dependencies = [
 [[package]]
 name = "ashley-dict"
 version = "0.0.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "ashley-ffi"

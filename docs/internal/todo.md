@@ -186,22 +186,24 @@ What exists:
   `heteronym` + high-frequency polyphone overrides + optional `FuzzyPinyin`), memoized DP scoring
   with anti-false-positive skip penalties, `nucleo-matcher` for Latin fuzzy matching on a calibrated
   scale, bilingual alias competition, and UTF-8 byte highlight spans.
-- `ashley-core` implements prefix modes (`Default`, `FileSearch`, `Dictionary`), `SearchIndex` with
-  precompiled alias graphs, deterministic `FrecencyStore`, declarative `SettingsSchema` with
-  validation, `InputEvent` / `ViewState` / `Effect` models, and the pure `LauncherState::step` state
-  machine (including request-ID stale-response dropping, split detail panes, and filterable context
-  action menus).
+- `ashley-core` implements space-triggered prefix modes (`Default`, `FileSearch`, `Dictionary`),
+  `SearchIndex` with precompiled alias graphs, deterministic `FrecencyStore`, persistent MRU
+  `HistoryStore` (default query history and prefix-mode recent files/dictionary entries),
+  declarative `SettingsSchema` with validation, `InputEvent` / `ViewState` / `Effect` models, and
+  the pure `LauncherState::step` state machine (including request-ID stale-response dropping,
+  clamped list navigation with shell-style empty-query history recall, split detail panes, and
+  filterable context action menus).
 - `ashley-platform` implements macOS bilingual `.app` discovery (`Info.plist`, `InfoPlist.loctable`,
   and `.lproj/InfoPlist.strings`), Accessibility window enumeration and switching
   (`CGWindowListCopyWindowInfo` + `AXUIElement`), Carbon TIS keyboard input source discovery and
   switching (`TISCreateInputSourceList` / `TISCopyCurrentKeyboardInputSource` /
   `TISSelectInputSource`), `MacSystemDictionary` (`DCSCopyTextDefinition` with Oxford
   English-Chinese & Chinese-English structured parsing), cross-platform `ignore`-backed scoped file
-  search, atomic local persistence (`config.toml` and `frecency.json` under `~/Library/Application
-  Support/Ashley/`), and macOS side-effect execution.
+  search, atomic local persistence (`config.toml`, `frecency.json`, and `history.json` under
+  `~/Library/Application Support/Ashley/`), and macOS side-effect execution.
 - `ashley-ffi` builds as `staticlib` and `rlib`, exports `ashley_core_version`, `LauncherSession`
-  (including `open_persisted` and `save_frecency`), and `platform_*` adapters over UniFFI `0.32.2`,
-  and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).
+  (including `open_persisted`, `save_frecency`, and `save_history`), and `platform_*` adapters over
+  UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).
 - `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (linking
   `CoreFoundation`, `CoreServices`, `CoreGraphics`, `ApplicationServices`, and `Carbon`),
   `AshleyBridge`, and `Ashley` (`LauncherController` with 70ms async query debounce and disk
@@ -229,7 +231,7 @@ What exists:
 
 What is verified:
 
-- `cargo check --workspace`, `cargo test --workspace` (36 unit tests across `ashley-dict`,
+- `cargo check --workspace`, `cargo test --workspace` (45 unit tests across `ashley-dict`,
   `ashley-match`, `ashley-core`, `ashley-platform`, and `ashley-ffi`, including live macOS checks
   for `Calculator.app`/`Finder.app` bilingual aliases, `DCSCopyTextDefinition`, window enumeration,
   file search, and TOML/JSON storage round-trips), `cargo clippy --all-targets`, `cargo fmt --all

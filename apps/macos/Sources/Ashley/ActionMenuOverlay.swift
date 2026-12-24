@@ -203,8 +203,8 @@ private struct ActionMenuPanelContent: View {
 			onFilterChange: { text in
 				controller.dispatch(.actionMenuQueryChanged(text: text))
 			},
-			onMoveSelection: { delta in
-				controller.dispatch(.moveSelection(delta: delta))
+			onNavigate: { delta in
+				controller.dispatch(.navigate(delta: delta))
 			},
 			onSelect: { index in
 				controller.dispatch(.selectIndex(index: index))
@@ -241,7 +241,7 @@ struct ActionMenuOverlay: View {
 	let menu: ActionMenuView
 	let focusToken: Int
 	let onFilterChange: (String) -> Void
-	let onMoveSelection: (Int32) -> Void
+	let onNavigate: (Int32) -> Void
 	let onSelect: (UInt32) -> Void
 	let onConfirm: () -> Void
 	let onTriggerAction: (String) -> Void
@@ -343,7 +343,7 @@ struct ActionMenuOverlay: View {
 					fontSize: 12.5,
 					focusToken: focusToken,
 					onTextChange: onFilterChange,
-					onMoveSelection: onMoveSelection,
+					onNavigate: onNavigate,
 					onConfirm: onConfirm,
 					onCancel: onCancel,
 					onBackspaceOnEmpty: {}

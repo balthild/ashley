@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Structured dictionary entries and provider abstraction"
 
 [dependencies]
+serde.workspace = true
 
 [lints]
 workspace = true

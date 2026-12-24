@@ -12,7 +12,7 @@ struct SearchField: NSViewRepresentable {
 	let fontSize: CGFloat
 	let focusToken: Int
 	let onTextChange: (String) -> Void
-	let onMoveSelection: (Int32) -> Void
+	let onNavigate: (Int32) -> Void
 	let onConfirm: () -> Void
 	let onCancel: () -> Void
 	let onBackspaceOnEmpty: () -> Void
@@ -110,10 +110,10 @@ struct SearchField: NSViewRepresentable {
 
 			switch commandSelector {
 			case #selector(NSResponder.moveUp(_:)):
-				parent.onMoveSelection(-1)
+				parent.onNavigate(-1)
 				return true
 			case #selector(NSResponder.moveDown(_:)):
-				parent.onMoveSelection(1)
+				parent.onNavigate(1)
 				return true
 			case #selector(NSResponder.insertNewline(_:)),
 				#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):

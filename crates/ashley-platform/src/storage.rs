@@ -1,13 +1,14 @@
-//! Atomic local persistence for user configuration (`config.toml`) and
-//! transparent frecency history (`frecency.json`).
+//! Atomic local persistence for user configuration (`config.toml`),
+//! transparent frecency history (`frecency.json`), and query/mode history (`history.json`).
 
 use std::path::{Path, PathBuf};
 use std::{fmt, fs};
 
-use ashley_core::{Config, FrecencyStore};
+use ashley_core::{Config, FrecencyStore, HistoryStore};
 
 const CONFIG_FILE_NAME: &str = "config.toml";
 const FRECENCY_FILE_NAME: &str = "frecency.json";
+const HISTORY_FILE_NAME: &str = "history.json";
 
 /// Errors raised when reading or writing Ashley's local data directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,6 +92,21 @@ pub fn save_frecency(frecency: &FrecencyStore) -> Result<(), StorageError> {
 	save_frecency_to(&path, frecency)
 }
 
+/// Loads `history.json` from [`default_data_dir`], falling back to an empty store
+/// if the file does not exist yet, and drops recent files whose paths no longer exist.
+pub fn load_history() -> Result<HistoryStore, StorageError> {
+	let path = default_data_dir()?.join(HISTORY_FILE_NAME);
+	let mut history = load_history_from(&path)?;
+	prune_missing_files(&mut history);
+	Ok(history)
+}
+
+/// Atomically writes `history` to `history.json` inside [`default_data_dir`].
+pub fn save_history(history: &HistoryStore) -> Result<(), StorageError> {
+	let path = default_data_dir()?.join(HISTORY_FILE_NAME);
+	save_history_to(&path, history)
+}
+
 /// Loads a TOML [`Config`] from an explicit file path.
 pub fn load_config_from(path: &Path) -> Result<Config, StorageError> {
 	if !path.exists() {
@@ -122,6 +138,27 @@ pub fn save_frecency_to(path: &Path, frecency: &FrecencyStore) -> Result<(), Sto
 	let body =
 		serde_json::to_string_pretty(frecency).map_err(|e| StorageError::Format(e.to_string()))?;
 	write_atomic(path, body.as_bytes())
+}
+
+/// Loads a JSON [`HistoryStore`] from an explicit file path.
+pub fn load_history_from(path: &Path) -> Result<HistoryStore, StorageError> {
+	if !path.exists() {
+		return Ok(HistoryStore::new());
+	}
+	let raw = fs::read_to_string(path).map_err(|e| StorageError::Io(e.to_string()))?;
+	serde_json::from_str(&raw).map_err(|e| StorageError::Format(e.to_string()))
+}
+
+/// Atomically saves a JSON [`HistoryStore`] to an explicit file path.
+pub fn save_history_to(path: &Path, history: &HistoryStore) -> Result<(), StorageError> {
+	let body =
+		serde_json::to_string_pretty(history).map_err(|e| StorageError::Format(e.to_string()))?;
+	write_atomic(path, body.as_bytes())
+}
+
+/// Drops persisted recent files whose paths no longer exist on disk.
+pub fn prune_missing_files(history: &mut HistoryStore) {
+	history.retain_files(|file| Path::new(&file.path).exists());
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
@@ -194,6 +231,47 @@ mod tests {
 		save_frecency_to(&frecency_path, &frec).unwrap();
 		let loaded = load_frecency_from(&frecency_path).unwrap();
 		assert_eq!(loaded, frec);
+
+		let history_path = dir.join("history.json");
+		assert_eq!(
+			load_history_from(&history_path).unwrap(),
+			HistoryStore::new()
+		);
+
+		let existing_file = dir.join("keep.txt");
+		fs::write(&existing_file, "ok").unwrap();
+		let mut history = HistoryStore::new();
+		history.record_query("safari");
+		history.record_query("f");
+		history.record_file(ashley_core::RecentFile {
+			title: "keep.txt".into(),
+			subtitle: None,
+			path: existing_file.to_string_lossy().into_owned(),
+			is_dir: false,
+			size_bytes: Some(2),
+			modified_unix_secs: None,
+		});
+		history.record_file(ashley_core::RecentFile {
+			title: "gone.txt".into(),
+			subtitle: None,
+			path: dir.join("gone.txt").to_string_lossy().into_owned(),
+			is_dir: false,
+			size_bytes: None,
+			modified_unix_secs: None,
+		});
+		history.record_dict_entry(ashley_core::dict::DictEntry::plain(
+			"rust",
+			"a systems language",
+			Some("Dict"),
+		));
+
+		save_history_to(&history_path, &history).unwrap();
+		let mut loaded_history = load_history_from(&history_path).unwrap();
+		assert_eq!(loaded_history, history);
+
+		prune_missing_files(&mut loaded_history);
+		assert_eq!(loaded_history.recent_files().len(), 1);
+		assert_eq!(loaded_history.recent_files()[0].title, "keep.txt");
 
 		let _ = fs::remove_dir_all(&dir);
 	}

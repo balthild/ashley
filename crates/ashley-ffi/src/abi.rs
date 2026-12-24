@@ -766,9 +766,10 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
-	/// Selection moved up (`delta < 0`) or down (`delta > 0`).
-	MoveSelection {
-		/// Signed row delta.
+	/// User navigated upward (`delta < 0`) or downward (`delta > 0`) via arrow keys
+	/// or `Ctrl+P` / `Ctrl+N`.
+	Navigate {
+		/// Signed step delta.
 		delta: i32,
 	},
 	/// Row directly highlighted by index.
@@ -868,7 +869,7 @@ impl From<InputEvent> for core::InputEvent {
 			},
 			InputEvent::PanelHidden => Self::PanelHidden,
 			InputEvent::QueryChanged { text, now_secs } => Self::QueryChanged { text, now_secs },
-			InputEvent::MoveSelection { delta } => Self::MoveSelection { delta },
+			InputEvent::Navigate { delta } => Self::Navigate { delta },
 			InputEvent::SelectIndex { index } => Self::SelectIndex { index },
 			InputEvent::Confirm { now_secs } => Self::Confirm { now_secs },
 			InputEvent::Cancel => Self::Cancel,
@@ -996,6 +997,8 @@ pub enum Effect {
 	},
 	/// Persist updated local frecency usage history to disk.
 	PersistFrecency,
+	/// Persist updated query history and prefix-mode recent items to disk.
+	PersistHistory,
 	/// Switch the active OS keyboard input source (layout or IME) to `source_id`.
 	SelectInputSource {
 		/// OS-specific input source identifier.
@@ -1048,6 +1051,7 @@ impl From<core::Effect> for Effect {
 				config: config.into(),
 			},
 			core::Effect::PersistFrecency => Self::PersistFrecency,
+			core::Effect::PersistHistory => Self::PersistHistory,
 			core::Effect::SelectInputSource { source_id } => Self::SelectInputSource { source_id },
 			core::Effect::RestoreInputSource {
 				previous_source_id,
@@ -1098,6 +1102,7 @@ impl From<Effect> for core::Effect {
 				config: config.into(),
 			},
 			Effect::PersistFrecency => Self::PersistFrecency,
+			Effect::PersistHistory => Self::PersistHistory,
 			Effect::SelectInputSource { source_id } => Self::SelectInputSource { source_id },
 			Effect::RestoreInputSource {
 				previous_source_id,

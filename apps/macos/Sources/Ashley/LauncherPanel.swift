@@ -266,11 +266,11 @@ final class LauncherPanel: NSPanel {
 				return nil
 			}
 			if flags == [.control], chars == "n" {
-				self.controller.dispatch(.moveSelection(delta: 1))
+				self.controller.dispatch(.navigate(delta: 1))
 				return nil
 			}
 			if flags == [.control], chars == "p" {
-				self.controller.dispatch(.moveSelection(delta: -1))
+				self.controller.dispatch(.navigate(delta: -1))
 				return nil
 			}
 			if flags == [.command], chars == "," {

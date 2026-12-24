@@ -64,7 +64,8 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 		| Effect::OpenSettingsWindow
 		| Effect::CloseSettingsWindow
 		| Effect::PersistConfig { .. }
-		| Effect::PersistFrecency => Ok(()),
+		| Effect::PersistFrecency
+		| Effect::PersistHistory => Ok(()),
 	}
 }
 

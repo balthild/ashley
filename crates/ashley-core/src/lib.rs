@@ -11,6 +11,7 @@
 pub mod config;
 pub mod effect;
 pub mod event;
+pub mod history;
 pub mod index;
 pub mod mode;
 pub mod state;
@@ -23,6 +24,10 @@ pub use config::{
 };
 pub use effect::Effect;
 pub use event::InputEvent;
+pub use history::{
+	DEFAULT_QUERY_HISTORY_LIMIT, DEFAULT_RECENT_DICT_LIMIT, DEFAULT_RECENT_FILES_LIMIT, HistoryStore,
+	RecentFile,
+};
 pub use index::{
 	EmptyQueryOptions, FrecencyEntry, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit,
 	SearchIndex,

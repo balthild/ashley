@@ -37,9 +37,13 @@ preserving 100% native window behavior, zero WebView overhead, and first-class C
 
 ## Modes, split detail, actions, and settings
 
-- **Prefix modes**: Typing configured prefixes (for example `f ` for file search or `d ` for
-  dictionary lookup) transitions the state machine into a dedicated mode. `ViewState` emits the
-  active mode pill, placeholder text, scoped providers, and footer hints.
+- **Prefix modes and history**: Configured mode prefixes are whitespace-free keywords (defaults `f`
+  for file search and `d` for dictionary lookup) triggered by a trailing Space in default mode.
+  `ViewState` emits the active mode pill, placeholder text, scoped providers, and footer hints.
+  Default mode retains a persisted MRU query history (storing bare prefix keywords when prefix modes
+  are used) for shell-style `Up`/`Down` recall on an empty query, while prefix modes surface their
+  own persisted recent files or dictionary entries directly in the result list when their query is
+  empty.
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
   split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and

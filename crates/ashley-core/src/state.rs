@@ -10,6 +10,7 @@ use ashley_match::{MatchConfig, MatchProfile, Matcher};
 use crate::config::{Config, InputSource};
 use crate::effect::Effect;
 use crate::event::InputEvent;
+use crate::history::{HistoryStore, RecentFile};
 use crate::index::{
 	EmptyQueryOptions, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex,
 };
@@ -50,6 +51,9 @@ pub struct LauncherState {
 	config: Config,
 	index: SearchIndex,
 	frecency: FrecencyStore,
+	history: HistoryStore,
+	history_cursor: Option<usize>,
+	last_now_secs: u64,
 	visible: bool,
 	mode: ModeId,
 	query: String,
@@ -80,16 +84,29 @@ impl Default for LauncherState {
 impl LauncherState {
 	/// Creates a fresh launcher state machine with the given initial configuration.
 	pub fn new(config: Config) -> Self {
-		Self::with_frecency(config, FrecencyStore::new())
+		Self::with_persisted(config, FrecencyStore::new(), HistoryStore::new())
 	}
 
 	/// Creates a launcher state machine seeded with persisted configuration and frecency data.
-	pub fn with_frecency(mut config: Config, frecency: FrecencyStore) -> Self {
+	pub fn with_frecency(config: Config, frecency: FrecencyStore) -> Self {
+		Self::with_persisted(config, frecency, HistoryStore::new())
+	}
+
+	/// Creates a launcher state machine seeded with persisted configuration, frecency,
+	/// and history data.
+	pub fn with_persisted(
+		mut config: Config,
+		frecency: FrecencyStore,
+		history: HistoryStore,
+	) -> Self {
 		config.normalize();
 		Self {
 			config,
 			index: SearchIndex::new(),
 			frecency,
+			history,
+			history_cursor: None,
+			last_now_secs: 0,
 			visible: false,
 			mode: ModeId::Default,
 			query: String::new(),
@@ -120,6 +137,11 @@ impl LauncherState {
 	/// Returns the current transparent frecency store.
 	pub fn frecency(&self) -> &FrecencyStore {
 		&self.frecency
+	}
+
+	/// Returns the current persisted query history and prefix-mode recent item store.
+	pub fn history(&self) -> &HistoryStore {
+		&self.history
 	}
 
 	/// Produces the current [`ViewState`] snapshot without mutating state.
@@ -172,9 +194,11 @@ impl LauncherState {
 				now_secs,
 				current_input_source,
 			} => {
+				self.last_now_secs = now_secs;
 				let was_visible = self.visible;
 				self.visible = true;
 				self.close_action_menu();
+				self.history_cursor = None;
 				self.selection_pinned_by_user = false;
 				if !was_visible {
 					self.switch_input_source_on_show(current_input_source, &mut effects);
@@ -182,31 +206,22 @@ impl LauncherState {
 				self.recompute_entries(now_secs);
 			}
 			InputEvent::PanelHidden => {
+				self.record_active_dictionary_lookup(&mut effects);
 				self.visible = false;
 				self.close_action_menu();
+				self.history_cursor = None;
 				self.selection_pinned_by_user = false;
 				self.restore_input_source_if_needed(&mut effects);
 			}
 			InputEvent::QueryChanged { text, now_secs } => {
+				self.last_now_secs = now_secs;
 				self.close_action_menu();
+				self.history_cursor = None;
 				self.selection_pinned_by_user = false;
 				self.handle_query_changed(text, now_secs, &mut effects);
 			}
-			InputEvent::MoveSelection { delta } => {
-				if self.action_menu_open {
-					let count = self.filtered_actions().len();
-					if count > 0 {
-						let current = self.action_menu_selected.min(count - 1);
-						self.action_menu_selected = move_index(current, delta, count);
-					}
-				} else if !self.entries.is_empty() {
-					let current = self.selected_index.unwrap_or(0);
-					let next = move_index(current, delta, self.entries.len());
-					if self.selected_index != Some(next) {
-						self.selected_index = Some(next);
-						self.selection_pinned_by_user = true;
-					}
-				}
+			InputEvent::Navigate { delta } => {
+				self.handle_navigate(delta);
 			}
 			InputEvent::SelectIndex { index } => {
 				let idx = index as usize;
@@ -216,11 +231,13 @@ impl LauncherState {
 						self.action_menu_selected = idx;
 					}
 				} else if idx < self.entries.len() {
+					self.history_cursor = None;
 					self.selected_index = Some(idx);
 					self.selection_pinned_by_user = true;
 				}
 			}
 			InputEvent::Confirm { now_secs } => {
+				self.last_now_secs = now_secs;
 				if self.action_menu_open {
 					if let Some(action) = self
 						.filtered_actions()
@@ -238,17 +255,21 @@ impl LauncherState {
 				if self.action_menu_open {
 					self.close_action_menu();
 				} else if !self.query.is_empty() {
+					self.record_active_dictionary_lookup(&mut effects);
 					self.query.clear();
+					self.history_cursor = None;
 					self.selection_pinned_by_user = false;
 					self.clear_mode_async_state();
-					self.recompute_entries(0);
+					self.recompute_entries(self.last_now_secs);
 				} else if self.mode != ModeId::Default {
 					self.mode = ModeId::Default;
+					self.history_cursor = None;
 					self.selection_pinned_by_user = false;
 					self.clear_mode_async_state();
-					self.recompute_entries(0);
+					self.recompute_entries(self.last_now_secs);
 				} else {
 					self.visible = false;
+					self.history_cursor = None;
 					self.selection_pinned_by_user = false;
 					self.restore_input_source_if_needed(&mut effects);
 					effects.push(Effect::HidePanel);
@@ -258,15 +279,19 @@ impl LauncherState {
 				if self.query.is_empty() && self.mode != ModeId::Default {
 					self.close_action_menu();
 					self.mode = ModeId::Default;
+					self.history_cursor = None;
 					self.selection_pinned_by_user = false;
 					self.clear_mode_async_state();
-					self.recompute_entries(0);
+					self.recompute_entries(self.last_now_secs);
 				}
 			}
 			InputEvent::EnterMode { mode, now_secs } => {
+				self.last_now_secs = now_secs;
+				self.record_active_dictionary_lookup(&mut effects);
 				self.close_action_menu();
 				self.mode = mode;
 				self.query.clear();
+				self.history_cursor = None;
 				self.selection_pinned_by_user = false;
 				self.clear_mode_async_state();
 				self.recompute_entries(now_secs);
@@ -290,6 +315,7 @@ impl LauncherState {
 				action_id,
 				now_secs,
 			} => {
+				self.last_now_secs = now_secs;
 				self.close_action_menu();
 				self.execute_action(&action_id, now_secs, &mut effects);
 			}
@@ -307,19 +333,21 @@ impl LauncherState {
 					effects.push(Effect::PersistConfig {
 						config: self.config.clone(),
 					});
-					self.recompute_entries(0);
+					self.recompute_entries(self.last_now_secs);
 				}
 				Err(err) => {
 					self.status_message = Some(err.to_string());
 				}
 			},
 			InputEvent::AppsUpdated { items, now_secs } => {
+				self.last_now_secs = now_secs;
 				self.index.set_apps(items);
 				if self.mode == ModeId::Default {
 					self.recompute_entries(now_secs);
 				}
 			}
 			InputEvent::WindowsUpdated { items, now_secs } => {
+				self.last_now_secs = now_secs;
 				self.index.set_windows(items);
 				if self.mode == ModeId::Default {
 					self.recompute_entries(now_secs);
@@ -330,6 +358,7 @@ impl LauncherState {
 				items,
 				now_secs,
 			} => {
+				self.last_now_secs = now_secs;
 				if request_id == self.latest_file_request_id && self.mode == ModeId::FileSearch {
 					self.file_candidates = items;
 					self.recompute_entries(now_secs);
@@ -343,7 +372,7 @@ impl LauncherState {
 				if request_id == self.latest_dict_request_id && self.mode == ModeId::Dictionary {
 					self.dict_entries = entries;
 					self.dict_error = error;
-					self.recompute_entries(0);
+					self.recompute_entries(self.last_now_secs);
 				}
 			}
 			InputEvent::InputSourcesUpdated { sources } => {
@@ -352,6 +381,86 @@ impl LauncherState {
 		}
 
 		(self.view_state(), effects)
+	}
+
+	fn handle_navigate(&mut self, delta: i32) {
+		if delta == 0 {
+			return;
+		}
+		if self.action_menu_open {
+			let count = self.filtered_actions().len();
+			if count > 0 {
+				let current = self.action_menu_selected.min(count - 1);
+				self.action_menu_selected = move_index(current, delta, count);
+			}
+			return;
+		}
+
+		if self.mode == ModeId::Default {
+			if let Some(cursor) = self.history_cursor {
+				self.step_query_history(cursor, delta);
+				return;
+			}
+
+			// Enter shell-style history browsing only on Up from an empty default query
+			// while already at the first item (or when the list is empty).
+			if delta < 0
+				&& self.query.is_empty()
+				&& self.selected_index.unwrap_or(0) == 0
+				&& !self.history.queries().is_empty()
+			{
+				self.history_cursor = Some(0);
+				self.query = self.history.queries()[0].clone();
+				self.selection_pinned_by_user = false;
+				self.recompute_entries(self.last_now_secs);
+				return;
+			}
+		}
+
+		if !self.entries.is_empty() {
+			let current = self.selected_index.unwrap_or(0);
+			let next = move_index(current, delta, self.entries.len());
+			if self.selected_index != Some(next) {
+				self.selected_index = Some(next);
+				self.selection_pinned_by_user = true;
+			}
+		}
+	}
+
+	fn step_query_history(&mut self, cursor: usize, delta: i32) {
+		let len = self.history.queries().len();
+		if len == 0 {
+			self.history_cursor = None;
+			self.query.clear();
+			self.selection_pinned_by_user = false;
+			self.recompute_entries(self.last_now_secs);
+			return;
+		}
+
+		if delta < 0 {
+			let steps = delta.unsigned_abs() as usize;
+			let next_cursor = cursor.saturating_add(steps).min(len - 1);
+			if next_cursor != cursor {
+				self.history_cursor = Some(next_cursor);
+				self.query = self.history.queries()[next_cursor].clone();
+				self.selection_pinned_by_user = false;
+				self.recompute_entries(self.last_now_secs);
+			}
+		} else {
+			let steps = delta as usize;
+			if steps > cursor {
+				self.history_cursor = None;
+				self.query.clear();
+				self.selection_pinned_by_user = false;
+				self.recompute_entries(self.last_now_secs);
+			} else {
+				let next_cursor = cursor - steps;
+				self.history_cursor = Some(next_cursor);
+				self.query = self.history.queries()[next_cursor].clone();
+				self.selection_pinned_by_user = false;
+				self.recompute_entries(self.last_now_secs);
+			}
+		}
 	}
 
 	fn handle_query_changed(&mut self, text: String, now_secs: u64, effects: &mut Vec<Effect>) {
@@ -444,24 +553,56 @@ impl LauncherState {
 				.into_iter()
 				.map(ActiveEntry::Indexed)
 				.collect(),
-			ModeId::FileSearch => SearchIndex::rank_files(
-				&self.query,
-				&self.file_candidates,
-				match_config,
-				&self.frecency,
-				now_secs,
-				limit,
-			)
-			.into_iter()
-			.map(ActiveEntry::Indexed)
-			.collect(),
-			ModeId::Dictionary => self
-				.dict_entries
-				.iter()
-				.take(limit)
-				.cloned()
-				.map(ActiveEntry::Dictionary)
-				.collect(),
+			ModeId::FileSearch => {
+				if self.query.trim().is_empty() {
+					self
+						.history
+						.recent_files()
+						.iter()
+						.take(limit)
+						.map(|file| {
+							ActiveEntry::Indexed(SearchHit {
+								record: file.to_index_record(),
+								score: 0,
+								title_spans: Vec::new(),
+								matched_alias: None,
+							})
+						})
+						.collect()
+				} else {
+					SearchIndex::rank_files(
+						&self.query,
+						&self.file_candidates,
+						match_config,
+						&self.frecency,
+						now_secs,
+						limit,
+					)
+					.into_iter()
+					.map(ActiveEntry::Indexed)
+					.collect()
+				}
+			}
+			ModeId::Dictionary => {
+				if self.query.trim().is_empty() {
+					self
+						.history
+						.recent_dict_entries()
+						.iter()
+						.take(limit)
+						.cloned()
+						.map(ActiveEntry::Dictionary)
+						.collect()
+				} else {
+					self
+						.dict_entries
+						.iter()
+						.take(limit)
+						.cloned()
+						.map(ActiveEntry::Dictionary)
+						.collect()
+				}
+			}
 		};
 
 		if self.entries.is_empty() {
@@ -555,6 +696,7 @@ impl LauncherState {
 							bundle_id: bundle_id.clone(),
 						});
 						effects.push(Effect::PersistFrecency);
+						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_FOCUS_WINDOW, ItemPayload::Window { window_id, pid, .. }) => {
@@ -565,6 +707,7 @@ impl LauncherState {
 							pid: *pid,
 						});
 						effects.push(Effect::PersistFrecency);
+						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_OPEN_FILE, ItemPayload::File { path, .. }) => {
@@ -572,6 +715,7 @@ impl LauncherState {
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::OpenFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
+						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_REVEAL_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
@@ -579,11 +723,13 @@ impl LauncherState {
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::RevealFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
+						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_COPY_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::CopyText { text: path.clone() });
+						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_COPY_TITLE, _) => {
@@ -591,11 +737,13 @@ impl LauncherState {
 						effects.push(Effect::CopyText {
 							text: record.title.clone(),
 						});
+						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_RUN_COMMAND, ItemPayload::Command { command_id }) => {
 						self.frecency.record_use(&record.id, now_secs);
 						effects.push(Effect::PersistFrecency);
+						self.record_indexed_history(&record, effects);
 						match command_id.as_str() {
 							"open_settings" => {
 								self.settings_open = true;
@@ -617,6 +765,7 @@ impl LauncherState {
 			ActiveEntry::Dictionary(dict_entry) => match action_id {
 				ACTION_COPY_HEADWORD => {
 					self.restore_input_source_if_needed(effects);
+					self.record_dictionary_history(&dict_entry, effects);
 					effects.push(Effect::CopyText {
 						text: dict_entry.headword,
 					});
@@ -624,6 +773,7 @@ impl LauncherState {
 				}
 				ACTION_COPY_DEFINITION => {
 					self.restore_input_source_if_needed(effects);
+					self.record_dictionary_history(&dict_entry, effects);
 					let text = dict_entry
 						.summary()
 						.map(str::to_owned)
@@ -637,12 +787,55 @@ impl LauncherState {
 		}
 	}
 
+	fn record_indexed_history(&mut self, record: &IndexRecord, effects: &mut Vec<Effect>) {
+		let mut changed = false;
+		if let Some(recent_file) = RecentFile::from_record(record) {
+			changed |= self.history.record_file(recent_file);
+		}
+		match self.mode {
+			ModeId::Default => {
+				changed |= self.history.record_query(&self.query);
+			}
+			ModeId::FileSearch => {
+				changed |= self.history.record_query(&self.config.file_mode_prefix);
+			}
+			ModeId::Dictionary => {
+				changed |= self
+					.history
+					.record_query(&self.config.dictionary_mode_prefix);
+			}
+		}
+		if changed {
+			effects.push(Effect::PersistHistory);
+		}
+	}
+
+	fn record_dictionary_history(&mut self, entry: &DictEntry, effects: &mut Vec<Effect>) {
+		let mut changed = self.history.record_dict_entry(entry.clone());
+		changed |= self
+			.history
+			.record_query(&self.config.dictionary_mode_prefix);
+		if changed {
+			effects.push(Effect::PersistHistory);
+		}
+	}
+
+	fn record_active_dictionary_lookup(&mut self, effects: &mut Vec<Effect>) {
+		if self.mode != ModeId::Dictionary || self.query.trim().is_empty() {
+			return;
+		}
+		if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry().cloned() {
+			self.record_dictionary_history(&entry, effects);
+		}
+	}
+
 	fn hide_after_confirm(&mut self, effects: &mut Vec<Effect>) {
 		self.visible = false;
 		self.close_action_menu();
 		// Reset transient query and prefix mode so the next summon starts fresh.
 		self.query.clear();
 		self.mode = ModeId::Default;
+		self.history_cursor = None;
 		self.selection_pinned_by_user = false;
 		self.clear_mode_async_state();
 		self.entries.clear();
@@ -951,7 +1144,7 @@ mod tests {
 		assert_eq!(view.selected_index, Some(0));
 
 		// Move selection down to 微信读书 and launch it.
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
 		assert_eq!(view.selected_index, Some(1));
 
 		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 102 });
@@ -965,10 +1158,12 @@ mod tests {
 					bundle_id: Some("com.tencent.weread".into()),
 				},
 				Effect::PersistFrecency,
+				Effect::PersistHistory,
 				Effect::HidePanel,
 			]
 		);
 		assert_eq!(state.frecency().get("com.tencent.weread").unwrap().count, 1);
+		assert_eq!(state.history().queries(), &["wx"]);
 	}
 
 	#[test]
@@ -1038,11 +1233,15 @@ mod tests {
 		assert_eq!(view.window_tier, WindowTier::Expanded);
 		assert_eq!(view.detail_pane, Some(DetailPane::Dictionary { entry }));
 
-		// Escape clears query first, second Escape exits Dictionary mode, third hides panel.
+		// Escape clears query first (recording the matched lookup), second Escape exits
+		// Dictionary mode, third hides panel.
 		let (view, effects) = state.step(InputEvent::Cancel);
 		assert!(view.query.is_empty());
 		assert_eq!(view.mode, ModeId::Dictionary);
-		assert!(effects.is_empty());
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "serendipity");
+		assert_eq!(state.history().queries(), &["d"]);
 
 		let (view, effects) = state.step(InputEvent::Cancel);
 		assert_eq!(view.mode, ModeId::Default);
@@ -1100,9 +1299,13 @@ mod tests {
 				Effect::CopyText {
 					text: "/Users/dev/todo.md".into(),
 				},
+				Effect::PersistHistory,
 				Effect::HidePanel,
 			]
 		);
+		assert_eq!(state.history().queries(), &["f"]);
+		assert_eq!(state.history().recent_files().len(), 1);
+		assert_eq!(state.history().recent_files()[0].title, "todo.md");
 	}
 
 	#[test]
@@ -1183,7 +1386,7 @@ mod tests {
 		assert_eq!(view.selected_index, Some(0));
 
 		// Once the user moves selection to Beta, a subsequent background refresh preserves it.
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
 		assert_eq!(view.selected_index, Some(1));
 		assert_eq!(view.results[1].id, "win:2");
 
@@ -1275,6 +1478,7 @@ mod tests {
 					bundle_id: Some("com.apple.Safari".into()),
 				},
 				Effect::PersistFrecency,
+				Effect::PersistHistory,
 				Effect::HidePanel,
 			]
 		);
@@ -1418,21 +1622,21 @@ mod tests {
 		assert_eq!(view.selected_index, Some(0));
 
 		// Pressing Up at the first item is a no-op and does not wrap to the bottom.
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
 		assert_eq!(view.selected_index, Some(0));
 
 		// Moving down stops at the last item without wrapping back to the top.
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
 		assert_eq!(view.selected_index, Some(1));
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
 		assert_eq!(view.selected_index, Some(2));
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
 		assert_eq!(view.selected_index, Some(2));
 
 		// Moving up returns to the top and clamps at index 0.
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: -2 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -2 });
 		assert_eq!(view.selected_index, Some(0));
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
 		assert_eq!(view.selected_index, Some(0));
 
 		// Action menu navigation also clamps at both ends.
@@ -1441,12 +1645,12 @@ mod tests {
 		assert_eq!(view.action_menu.items.len(), 3);
 		assert_eq!(view.action_menu.selected_index, Some(0));
 
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
 		assert_eq!(view.action_menu.selected_index, Some(0));
 
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 2 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 2 });
 		assert_eq!(view.action_menu.selected_index, Some(2));
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: 1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
 		assert_eq!(view.action_menu.selected_index, Some(2));
 	}
 
@@ -1464,7 +1668,7 @@ mod tests {
 		assert_eq!(view.results[0].id, "cmd:open-settings");
 
 		// A clamped Up at index 0 must not pin the top item.
-		let (view, _) = state.step(InputEvent::MoveSelection { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
 		assert_eq!(view.selected_index, Some(0));
 
 		let (view, _) = state.step(InputEvent::WindowsUpdated {
@@ -1473,5 +1677,197 @@ mod tests {
 		});
 		assert_eq!(view.selected_index, Some(0));
 		assert_eq!(view.results[0].id, "win:1");
+	}
+
+	#[test]
+	fn shell_style_query_history_navigation_and_space_exit() {
+		let mut history = HistoryStore::new();
+		history.record_query("f");
+		history.record_query("foo");
+		// MRU order: ["foo", "f"]
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![
+				app_record("com.example.foo1", "FooAlpha", &[]),
+				app_record("com.example.foo2", "FooBeta", &[]),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:1", "WinOne", 1, 100),
+				window_record("win:2", "WinTwo", 2, 101),
+			],
+			now_secs: 100,
+		});
+
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert!(view.query.is_empty());
+		assert_eq!(view.selected_index, Some(0));
+
+		// Moving down in the empty-query list and pressing Up returns to index 0 before entering history.
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
+		assert_eq!(view.selected_index, Some(1));
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.selected_index, Some(0));
+		assert!(view.query.is_empty());
+
+		// Pressing Up at index 0 with empty input recalls the most recent query.
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.query, "foo");
+		assert_eq!(view.results.len(), 2);
+		assert_eq!(view.selected_index, Some(0));
+
+		// Pressing Up again recalls the older entry ("f") and clamps at the oldest entry.
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.query, "f");
+		assert_eq!(view.mode, ModeId::Default);
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.query, "f");
+
+		// Pressing Down steps forward to newer history ("foo"), then clears back to empty query.
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
+		assert_eq!(view.query, "foo");
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
+		assert!(view.query.is_empty());
+		assert_eq!(view.selected_index, Some(0));
+
+		// One more Down navigates the empty-query result list normally.
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
+		assert!(view.query.is_empty());
+		assert_eq!(view.selected_index, Some(1));
+
+		// Return to top, recall "foo", then press Space to exit history mode and pick the 2nd result.
+		let _ = state.step(InputEvent::Navigate { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.query, "foo");
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "foo ".into(),
+			now_secs: 102,
+		});
+		assert_eq!(view.results.len(), 2);
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
+		assert_eq!(view.query, "foo ");
+		assert_eq!(view.selected_index, Some(1));
+
+		// Non-empty query at index 0 does not enter history on Up.
+		let _ = state.step(InputEvent::Navigate { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.query, "foo ");
+		assert_eq!(view.selected_index, Some(0));
+
+		// Recall bare prefix "f" and press Space to enter FileSearch mode immediately.
+		let _ = state.step(InputEvent::Cancel);
+		let _ = state.step(InputEvent::Navigate { delta: -1 });
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.query, "f");
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "f ".into(),
+			now_secs: 103,
+		});
+		assert_eq!(view.mode, ModeId::FileSearch);
+		assert!(view.query.is_empty());
+	}
+
+	#[test]
+	fn prefix_modes_show_recent_items_on_empty_query_and_record_only_after_use() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		// Entering and immediately cancelling FileSearch or Dictionary records nothing.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "f ".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.mode, ModeId::FileSearch);
+		assert!(view.results.is_empty());
+		assert!(effects.is_empty());
+		let (_, effects) = state.step(InputEvent::BackspaceOnEmpty);
+		assert!(effects.is_empty());
+		assert!(state.history().queries().is_empty());
+
+		// Performing an action in FileSearch records both the recent file and the bare prefix.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "f notes".into(),
+			now_secs: 102,
+		});
+		let _ = state.step(InputEvent::FileSearchResults {
+			request_id: 2,
+			items: vec![file_record("notes.md", "/Users/dev/notes.md")],
+			now_secs: 103,
+		});
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 104 });
+		assert!(effects.contains(&Effect::PersistHistory));
+		assert_eq!(state.history().queries(), &["f"]);
+
+		// Re-entering FileSearch with empty query displays the recent file and preview immediately;
+		// pressing Up at index 0 stays in FileSearch without triggering default query history.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "f ".into(),
+			now_secs: 106,
+		});
+		assert_eq!(view.mode, ModeId::FileSearch);
+		assert!(view.query.is_empty());
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "notes.md");
+		assert!(matches!(
+			view.detail_pane,
+			Some(DetailPane::FilePreview { ref name, .. }) if name == "notes.md"
+		));
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert!(view.query.is_empty());
+		assert_eq!(view.selected_index, Some(0));
+
+		// Dictionary lookup dismissed via PanelHidden records the entry and bare "d" prefix.
+		let _ = state.step(InputEvent::BackspaceOnEmpty);
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "d rust".into(),
+			now_secs: 107,
+		});
+		let dict_req_id = match effects.first() {
+			Some(Effect::QueryDictionary { request_id, .. }) => *request_id,
+			other => panic!("expected QueryDictionary effect, got {other:?}"),
+		};
+		let entry = DictEntry::plain("rust", "a systems programming language", Some("Dict"));
+		let _ = state.step(InputEvent::DictionaryResults {
+			request_id: dict_req_id,
+			entries: vec![entry.clone()],
+			error: None,
+		});
+		let (_, effects) = state.step(InputEvent::PanelHidden);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(state.history().queries(), &["d", "f"]);
+		assert_eq!(
+			state.history().recent_dict_entries(),
+			std::slice::from_ref(&entry)
+		);
+
+		// Re-opening and entering Dictionary with empty query immediately shows the recent entry.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 108,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::Cancel);
+		let _ = state.step(InputEvent::Cancel);
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "d ".into(),
+			now_secs: 109,
+		});
+		assert_eq!(view.mode, ModeId::Dictionary);
+		assert!(view.query.is_empty());
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "rust");
+		assert_eq!(view.detail_pane, Some(DetailPane::Dictionary { entry }));
 	}
 }

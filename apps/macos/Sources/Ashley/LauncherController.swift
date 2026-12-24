@@ -145,6 +145,12 @@ final class LauncherController {
 				try? session.saveFrecency()
 			}
 
+		case .persistHistory:
+			let session = self.session
+			Task.detached(priority: .utility) {
+				try? session.saveHistory()
+			}
+
 		case .searchFiles(let requestId, let query, let paths, let excludedPaths, let limit):
 			fileSearchTask?.cancel()
 			fileSearchTask = Task { @MainActor [weak self] in

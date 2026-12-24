@@ -52,14 +52,16 @@ impl LauncherSession {
 		})
 	}
 
-	/// Creates a session seeded from the local persisted `config.toml` and
-	/// `frecency.json`, falling back to defaults if files are absent or unreadable.
+	/// Creates a session seeded from the local persisted `config.toml`,
+	/// `frecency.json`, and `history.json`, falling back to defaults if files are
+	/// absent or unreadable.
 	#[uniffi::constructor]
 	pub fn open_persisted() -> Arc<Self> {
 		let config = storage::load_config().unwrap_or_default();
 		let frecency = storage::load_frecency().unwrap_or_default();
+		let history = storage::load_history().unwrap_or_default();
 		Arc::new(Self {
-			state: Mutex::new(LauncherState::with_frecency(config, frecency)),
+			state: Mutex::new(LauncherState::with_persisted(config, frecency, history)),
 		})
 	}
 
@@ -70,6 +72,17 @@ impl LauncherSession {
 			state.frecency().clone()
 		};
 		storage::save_frecency(&snapshot).map_err(|err| PlatformError::Message {
+			detail: err.to_string(),
+		})
+	}
+
+	/// Atomically writes the current query history and prefix-mode recents to disk.
+	pub fn save_history(&self) -> Result<(), PlatformError> {
+		let snapshot = {
+			let state = self.state.lock().expect("launcher state mutex poisoned");
+			state.history().clone()
+		};
+		storage::save_history(&snapshot).map_err(|err| PlatformError::Message {
 			detail: err.to_string(),
 		})
 	}

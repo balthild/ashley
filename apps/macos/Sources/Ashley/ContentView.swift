@@ -70,8 +70,8 @@ struct ContentView: View {
 						.queryChanged(text: text, nowSecs: LauncherController.nowSecs())
 					)
 				},
-				onMoveSelection: { delta in
-					controller.dispatch(.moveSelection(delta: delta))
+				onNavigate: { delta in
+					controller.dispatch(.navigate(delta: delta))
 				},
 				onConfirm: {
 					controller.dispatch(.confirm(nowSecs: LauncherController.nowSecs()))
