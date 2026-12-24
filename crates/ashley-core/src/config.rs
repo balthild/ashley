@@ -11,6 +11,13 @@ use std::fmt;
 use ashley_match::FuzzyPinyin;
 use serde::{Deserialize, Serialize};
 
+/// Default fixed launcher panel width in points.
+pub const DEFAULT_PANEL_WIDTH: u32 = 680;
+/// Minimum allowed launcher panel width in points.
+pub const MIN_PANEL_WIDTH: u32 = 500;
+/// Maximum allowed launcher panel width in points.
+pub const MAX_PANEL_WIDTH: u32 = 1200;
+
 /// Visual density preset for launcher result rows and spacing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,6 +110,8 @@ pub struct Config {
 	pub show_recent_on_empty_query: bool,
 	/// Maximum number of result rows emitted per query.
 	pub max_results: u32,
+	/// Fixed launcher panel width in points.
+	pub panel_width: u32,
 	/// Row density preset.
 	pub density: UiDensity,
 	/// Base font size in points.
@@ -131,6 +140,7 @@ impl Default for Config {
 			show_windows_on_empty_query: true,
 			show_recent_on_empty_query: true,
 			max_results: 20,
+			panel_width: DEFAULT_PANEL_WIDTH,
 			density: UiDensity::Comfortable,
 			font_size: 14,
 			row_padding: 8,
@@ -387,6 +397,17 @@ impl Config {
 						title: "Appearance".into(),
 						fields: vec![
 							SettingField {
+								key: "appearance.panel_width".into(),
+								label: "Panel Width".into(),
+								description: "Fixed launcher panel width in points.".into(),
+								kind: SettingKind::Slider {
+									min: MIN_PANEL_WIDTH as i32,
+									max: MAX_PANEL_WIDTH as i32,
+									step: 20,
+								},
+								value: SettingValue::Int(self.panel_width as i32),
+							},
+							SettingField {
 								key: "appearance.density".into(),
 								label: "Density".into(),
 								description: "Overall row density preset.".into(),
@@ -573,6 +594,15 @@ impl Config {
 				validate_mode_prefix(key, &v, &self.file_mode_prefix, "file prefix")?;
 				self.dictionary_mode_prefix = v;
 			}
+			("appearance.panel_width", SettingValue::Int(v)) => {
+				if !(MIN_PANEL_WIDTH as i32..=MAX_PANEL_WIDTH as i32).contains(&v) {
+					return Err(ConfigError::InvalidValue {
+						key: key.into(),
+						reason: format!("must be between {MIN_PANEL_WIDTH} and {MAX_PANEL_WIDTH}"),
+					});
+				}
+				self.panel_width = v as u32;
+			}
 			("appearance.density", SettingValue::Text(v)) => {
 				let Some(density) = UiDensity::from_key(&v) else {
 					return Err(ConfigError::InvalidValue {
@@ -619,6 +649,7 @@ impl Config {
 				| "general.max_results"
 				| "general.file_mode_prefix"
 				| "general.dictionary_mode_prefix"
+				| "appearance.panel_width"
 				| "appearance.density"
 				| "appearance.font_size"
 				| "appearance.row_padding"
@@ -642,9 +673,11 @@ impl Config {
 		Ok(())
 	}
 
-	/// Normalizes loaded configuration values, migrating legacy trailing-space
-	/// mode prefixes (such as `"f "` and `"d "`) to bare keywords.
+	/// Normalizes loaded configuration values, clamping out-of-range dimensions
+	/// and migrating legacy trailing-space mode prefixes (such as `"f "` and `"d "`)
+	/// to bare keywords.
 	pub fn normalize(&mut self) {
+		self.panel_width = self.panel_width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
 		self.file_mode_prefix = normalize_mode_prefix(&self.file_mode_prefix, "f");
 		self.dictionary_mode_prefix = normalize_mode_prefix(&self.dictionary_mode_prefix, "d");
 		if self.file_mode_prefix == self.dictionary_mode_prefix {
@@ -876,5 +909,54 @@ mod tests {
 			)
 			.unwrap_err();
 		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
+	}
+
+	#[test]
+	fn panel_width_round_trips_validates_and_normalizes() {
+		let mut config = Config::default();
+		assert_eq!(config.panel_width, DEFAULT_PANEL_WIDTH);
+
+		config
+			.apply_setting("appearance.panel_width", SettingValue::Int(760))
+			.unwrap();
+		assert_eq!(config.panel_width, 760);
+
+		let schema = config.schema();
+		let width_field = schema
+			.groups
+			.iter()
+			.flat_map(|g| &g.sections)
+			.flat_map(|s| &s.fields)
+			.find(|f| f.key == "appearance.panel_width")
+			.unwrap();
+		assert_eq!(
+			width_field.kind,
+			SettingKind::Slider {
+				min: MIN_PANEL_WIDTH as i32,
+				max: MAX_PANEL_WIDTH as i32,
+				step: 20,
+			}
+		);
+		assert_eq!(width_field.value, SettingValue::Int(760));
+
+		for out_of_range in [MIN_PANEL_WIDTH as i32 - 1, MAX_PANEL_WIDTH as i32 + 1] {
+			let err = config
+				.apply_setting("appearance.panel_width", SettingValue::Int(out_of_range))
+				.unwrap_err();
+			assert!(matches!(err, ConfigError::InvalidValue { .. }));
+		}
+
+		let err = config
+			.apply_setting("appearance.panel_width", SettingValue::Text("760".into()))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
+
+		config.panel_width = 100;
+		config.normalize();
+		assert_eq!(config.panel_width, MIN_PANEL_WIDTH);
+
+		config.panel_width = 9999;
+		config.normalize();
+		assert_eq!(config.panel_width, MAX_PANEL_WIDTH);
 	}
 }

@@ -123,9 +123,10 @@ source) and a `DictionaryProvider` trait.
   - **Global hotkey and placement**: Global hotkeys use Carbon `RegisterEventHotKey` (fires over
     fullscreen Spaces without Accessibility or Input Monitoring permissions). Summoning anchors the
     panel horizontally centred near the upper third of the `NSScreen` containing
-    `NSEvent.mouseLocation`, and resizing (`compact` 680x60, `expanded` list width 680 with
-    content-adaptive height capped at 440, `expanded` split detail 780x460) keeps `frame.maxY` and
-    `frame.midX` fixed so the search bar stays put. The `Cmd+K` context action menu runs in a child
+    `NSEvent.mouseLocation`, and resizing keeps the configured `panel_width` fixed (default 680,
+    range 500..=1200) across `compact` (height 60), `expanded` content-adaptive list (height capped
+    at 440), and `expanded` split detail (height 460) while keeping `frame.maxY` and `frame.midX`
+    fixed so the search bar stays put. The `Cmd+K` context action menu runs in a child
     `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
     scrollable result area so it floats outside short panels without stretching `LauncherPanel`,
     with `windowDidResignKey` deferred one runloop turn to handle key-window handoffs between the

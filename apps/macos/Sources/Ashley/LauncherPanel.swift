@@ -12,15 +12,14 @@ final class LauncherPanel: NSPanel {
 	static let footerBarHeight: CGFloat = 32
 	private static let chromeDividerHeight: CGFloat = 2
 	private static let emptyListHeight: CGFloat = 100
-
-	static let compactSize = NSSize(width: 680, height: searchBarHeight)
-	static let maxExpandedListSize = NSSize(width: 680, height: 440)
-	static let expandedSplitSize = NSSize(width: 780, height: 460)
+	private static let maxExpandedListHeight: CGFloat = 440
+	private static let expandedSplitHeight: CGFloat = 460
 
 	private let controller: LauncherController
 	let actionMenuPanel: ActionMenuPanel
 	private var keyMonitor: Any?
 
+	private var currentPanelWidth: CGFloat
 	private var currentTier: WindowTier = .compact
 	private var currentHasDetailPane = false
 	private var currentResultCount = 0
@@ -33,7 +32,12 @@ final class LauncherPanel: NSPanel {
 	init(controller: LauncherController) {
 		self.controller = controller
 		self.actionMenuPanel = ActionMenuPanel(controller: controller)
-		let contentRect = NSRect(origin: .zero, size: Self.compactSize)
+		let initialWidth = CGFloat(controller.config.panelWidth)
+		self.currentPanelWidth = initialWidth
+		let contentRect = NSRect(
+			origin: .zero,
+			size: NSSize(width: initialWidth, height: Self.searchBarHeight)
+		)
 
 		// `.titled` and `.fullSizeContentView` are required to keep the native window rim highlight
 		// and rounded-corner clipping for `.behindWindow` materials. The title bar and window buttons
@@ -139,6 +143,7 @@ final class LauncherPanel: NSPanel {
 	/// top anchor and horizontal center, and synchronizes the floating child
 	/// `ActionMenuPanel` without stretching the launcher panel itself.
 	func applyLayout(for viewState: ViewState, config: Config) {
+		currentPanelWidth = CGFloat(config.panelWidth)
 		currentTier = viewState.windowTier
 		currentHasDetailPane = viewState.detailPane != nil
 		currentResultCount = viewState.results.count
@@ -195,12 +200,13 @@ final class LauncherPanel: NSPanel {
 	}
 
 	private func resolvedPanelSize() -> NSSize {
+		let width = currentPanelWidth
 		switch currentTier {
 		case .compact:
-			return Self.compactSize
+			return NSSize(width: width, height: Self.searchBarHeight)
 		case .expanded:
 			if currentHasDetailPane {
-				return Self.expandedSplitSize
+				return NSSize(width: width, height: Self.expandedSplitHeight)
 			}
 			let chromeHeight =
 				Self.searchBarHeight + Self.chromeDividerHeight + Self.footerBarHeight
@@ -213,10 +219,10 @@ final class LauncherPanel: NSPanel {
 			let desiredHeight = chromeHeight + listHeight
 
 			let clampedHeight = min(
-				Self.maxExpandedListSize.height,
-				max(Self.compactSize.height, ceil(desiredHeight))
+				Self.maxExpandedListHeight,
+				max(Self.searchBarHeight, ceil(desiredHeight))
 			)
-			return NSSize(width: Self.maxExpandedListSize.width, height: clampedHeight)
+			return NSSize(width: width, height: clampedHeight)
 		}
 	}
 

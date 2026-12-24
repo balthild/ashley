@@ -370,6 +370,8 @@ private struct ResultRowCell: View {
 			Text(row.badge)
 				.font(.system(size: 11, weight: .medium))
 				.foregroundStyle(isSelected ? Color.primary : PanelPalette.secondaryText)
+				.lineLimit(1)
+				.fixedSize(horizontal: true, vertical: false)
 				.padding(.horizontal, 7)
 				.padding(.vertical, 2)
 				.background(

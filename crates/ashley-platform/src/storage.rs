@@ -174,7 +174,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 mod tests {
 	use std::time::{SystemTime, UNIX_EPOCH};
 
-	use ashley_core::UiDensity;
+	use ashley_core::{DEFAULT_PANEL_WIDTH, MAX_PANEL_WIDTH, UiDensity};
 
 	use super::*;
 
@@ -204,6 +204,7 @@ mod tests {
 			panel_input_source: Some("com.apple.keylayout.ABC".into()),
 			show_windows_on_empty_query: false,
 			show_recent_on_empty_query: false,
+			panel_width: 820,
 			density: UiDensity::Compact,
 			font_size: 16,
 			..Config::default()
@@ -222,8 +223,14 @@ mod tests {
 		let partial = load_config_from(&config_path).unwrap();
 		assert!(partial.show_windows_on_empty_query);
 		assert!(partial.show_recent_on_empty_query);
+		assert_eq!(partial.panel_width, DEFAULT_PANEL_WIDTH);
 		assert_eq!(partial.file_mode_prefix, "f");
 		assert_eq!(partial.dictionary_mode_prefix, "d");
+
+		// Out-of-range persisted panel widths are clamped on load.
+		fs::write(&config_path, "panel_width = 5000\n").unwrap();
+		let clamped = load_config_from(&config_path).unwrap();
+		assert_eq!(clamped.panel_width, MAX_PANEL_WIDTH);
 
 		let mut frec = FrecencyStore::new();
 		frec.record_use("app:com.apple.finder", 123_456);

@@ -98,9 +98,10 @@ struct ContentView: View {
 	@ViewBuilder
 	private func mainContent(view: ViewState) -> some View {
 		if let detailPane = view.detailPane {
+			let listWidth = round(CGFloat(controller.config.panelWidth) * 0.42)
 			HStack(spacing: 0) {
 				resultColumn(view: view)
-					.frame(width: 310)
+					.frame(width: listWidth)
 
 				Rectangle()
 					.fill(PanelPalette.divider)
@@ -164,6 +165,7 @@ struct ContentView: View {
 					} label: {
 						Label("Enable Accessibility for Window Switching", systemImage: "lock.shield")
 							.font(.system(size: 11, weight: .medium))
+							.lineLimit(1)
 					}
 					.buttonStyle(.plain)
 					.foregroundStyle(.orange)
@@ -181,9 +183,11 @@ struct ContentView: View {
 						Text(hint.label)
 							.font(.system(size: 11))
 							.foregroundStyle(PanelPalette.secondaryText)
+							.lineLimit(1)
 						Text(hint.key)
 							.font(.system(size: 10, weight: .medium, design: .monospaced))
 							.foregroundStyle(.primary)
+							.lineLimit(1)
 							.padding(.horizontal, 5)
 							.padding(.vertical, 2)
 							.background(
@@ -191,6 +195,7 @@ struct ContentView: View {
 								in: RoundedRectangle(cornerRadius: 4, style: .continuous)
 							)
 					}
+					.fixedSize(horizontal: true, vertical: false)
 				}
 			}
 			.padding(.horizontal, 14)

@@ -315,6 +315,8 @@ pub struct Config {
 	pub show_recent_on_empty_query: bool,
 	/// Maximum result rows emitted per query.
 	pub max_results: u32,
+	/// Fixed launcher panel width in points.
+	pub panel_width: u32,
 	/// Row density preset.
 	pub density: UiDensity,
 	/// Base font size in points.
@@ -343,6 +345,7 @@ impl From<core::Config> for Config {
 			show_windows_on_empty_query: value.show_windows_on_empty_query,
 			show_recent_on_empty_query: value.show_recent_on_empty_query,
 			max_results: value.max_results,
+			panel_width: value.panel_width,
 			density: value.density.into(),
 			font_size: value.font_size,
 			row_padding: value.row_padding,
@@ -364,6 +367,7 @@ impl From<Config> for core::Config {
 			show_windows_on_empty_query: value.show_windows_on_empty_query,
 			show_recent_on_empty_query: value.show_recent_on_empty_query,
 			max_results: value.max_results,
+			panel_width: value.panel_width,
 			density: value.density.into(),
 			font_size: value.font_size,
 			row_padding: value.row_padding,
