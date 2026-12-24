@@ -24,6 +24,7 @@ struct ListLayoutKey: Equatable, Sendable {
 enum ResultListMetrics {
 	static let rowSpacing: CGFloat = 2
 	static let listVerticalPadding: CGFloat = 6
+	private static let defaultFontSize: CGFloat = 14
 
 	static func verticalPadding(for config: Config) -> CGFloat {
 		let base = CGFloat(config.rowPadding)
@@ -35,11 +36,14 @@ enum ResultListMetrics {
 	}
 
 	static func iconSize(for config: Config) -> CGFloat {
-		switch config.density {
-		case .compact: return 22
-		case .comfortable: return 28
-		case .spacious: return 32
-		}
+		let baseSize: CGFloat =
+			switch config.density {
+			case .compact: 22
+			case .comfortable: 28
+			case .spacious: 32
+			}
+		let scale = CGFloat(config.fontSize) / defaultFontSize
+		return max(16, round(baseSize * scale))
 	}
 
 	/// Estimates total `ResultListView` content height using AppKit font metrics
