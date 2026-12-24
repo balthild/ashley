@@ -43,12 +43,18 @@ const CALC_ROW_ID: &str = "calc:result";
 /// Minimum cooldown in seconds before retrying a failed exchange-rate fetch automatically.
 const EXCHANGE_RATES_RETRY_COOLDOWN_SECS: u64 = 60;
 
-/// Status placeholder shown when a currency calculation needs exchange rates.
+/// Status or error row shown in place of a computed calculator value.
 #[derive(Debug, Clone)]
-struct CalcStatusEntry {
-	expression: String,
-	loading: bool,
-	error: Option<String>,
+enum CalcStatusEntry {
+	/// Exchange rates are being fetched for a currency expression.
+	LoadingExchangeRates { expression: String },
+	/// Fetching exchange rates failed; user can retry.
+	ExchangeRatesUnavailable {
+		expression: String,
+		error: Option<String>,
+	},
+	/// Expression combined or converted incompatible units (for example, `1 usd in kg`).
+	IncompatibleUnits { expression: String },
 }
 
 /// Backing item for one displayed row in the current result list.
@@ -664,18 +670,23 @@ impl LauncherState {
 							if should_fetch {
 								self.pending_exchange_rates_fetch = true;
 							}
-							let loading = self.exchange_rates_in_flight || should_fetch;
-							let error = if loading {
-								None
+							let expression = self.query.trim().to_owned();
+							let status = if self.exchange_rates_in_flight || should_fetch {
+								CalcStatusEntry::LoadingExchangeRates { expression }
 							} else {
-								self.exchange_rates_error.clone()
+								CalcStatusEntry::ExchangeRatesUnavailable {
+									expression,
+									error: self.exchange_rates_error.clone(),
+								}
 							};
+							entries.insert(0, ActiveEntry::CalculatorStatus(status));
+							entries.truncate(limit);
+						}
+						Some(Err(CalcError::IncompatibleDimension { .. })) => {
 							entries.insert(
 								0,
-								ActiveEntry::CalculatorStatus(CalcStatusEntry {
+								ActiveEntry::CalculatorStatus(CalcStatusEntry::IncompatibleUnits {
 									expression: self.query.trim().to_owned(),
-									loading,
-									error,
 								}),
 							);
 							entries.truncate(limit);
@@ -800,17 +811,15 @@ impl LauncherState {
 				actions.push(action(ACTION_CALC_COPY_EXPRESSION, "Copy Expression", None));
 				actions
 			}
-			ActiveEntry::CalculatorStatus(status) => {
-				if status.loading {
-					Vec::new()
-				} else {
-					vec![action(
-						ACTION_CALC_RETRY_RATES,
-						"Retry Loading Exchange Rates",
-						Some("↩"),
-					)]
-				}
-			}
+			ActiveEntry::CalculatorStatus(status) => match status {
+				CalcStatusEntry::ExchangeRatesUnavailable { .. } => vec![action(
+					ACTION_CALC_RETRY_RATES,
+					"Retry Loading Exchange Rates",
+					Some("↩"),
+				)],
+				CalcStatusEntry::LoadingExchangeRates { .. }
+				| CalcStatusEntry::IncompatibleUnits { .. } => Vec::new(),
+			},
 		}
 	}
 
@@ -1254,34 +1263,38 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 			highlights: Vec::new(),
 			matched_alias: None,
 		},
-		ActiveEntry::CalculatorStatus(status) => {
-			if status.loading {
-				ResultRow {
-					id: CALC_ROW_ID.into(),
-					kind: RowKind::Calculator,
-					title: "Loading exchange rates…".into(),
-					subtitle: Some(status.expression.clone()),
-					badge: "Currency".into(),
-					icon_key: "symbol:arrow.triangle.2.circlepath".into(),
-					highlights: Vec::new(),
-					matched_alias: None,
-				}
-			} else {
-				ResultRow {
-					id: CALC_ROW_ID.into(),
-					kind: RowKind::Calculator,
-					title: "Exchange rates unavailable".into(),
-					subtitle: status
-						.error
-						.clone()
-						.or_else(|| Some(status.expression.clone())),
-					badge: "Currency".into(),
-					icon_key: "symbol:exclamationmark.triangle".into(),
-					highlights: Vec::new(),
-					matched_alias: None,
-				}
-			}
-		}
+		ActiveEntry::CalculatorStatus(status) => match status {
+			CalcStatusEntry::LoadingExchangeRates { expression } => ResultRow {
+				id: CALC_ROW_ID.into(),
+				kind: RowKind::Calculator,
+				title: "Loading exchange rates…".into(),
+				subtitle: Some(expression.clone()),
+				badge: "Currency".into(),
+				icon_key: "symbol:arrow.triangle.2.circlepath".into(),
+				highlights: Vec::new(),
+				matched_alias: None,
+			},
+			CalcStatusEntry::ExchangeRatesUnavailable { expression, error } => ResultRow {
+				id: CALC_ROW_ID.into(),
+				kind: RowKind::Calculator,
+				title: "Exchange rates unavailable".into(),
+				subtitle: error.clone().or_else(|| Some(expression.clone())),
+				badge: "Currency".into(),
+				icon_key: "symbol:exclamationmark.triangle".into(),
+				highlights: Vec::new(),
+				matched_alias: None,
+			},
+			CalcStatusEntry::IncompatibleUnits { expression } => ResultRow {
+				id: CALC_ROW_ID.into(),
+				kind: RowKind::Calculator,
+				title: "Error: incompatible units".into(),
+				subtitle: Some(expression.clone()),
+				badge: "Calculator".into(),
+				icon_key: "symbol:exclamationmark.triangle".into(),
+				highlights: Vec::new(),
+				matched_alias: None,
+			},
+		},
 	}
 }
 
@@ -2337,5 +2350,24 @@ mod tests {
 		});
 		assert_eq!(view.results[0].title, "6.71 CNY");
 		assert_eq!(effects, vec![Effect::FetchExchangeRates]);
+
+		// Incompatible unit conversions display a clear error row with no copy action.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "1 usd in kg".into(),
+			now_secs: 1_006,
+		});
+		assert!(effects.is_empty());
+		assert_eq!(view.results[0].kind, RowKind::Calculator);
+		assert_eq!(view.results[0].title, "Error: incompatible units");
+		assert_eq!(view.results[0].subtitle.as_deref(), Some("1 usd in kg"));
+		let (_, confirm_effects) = state.step(InputEvent::Confirm { now_secs: 1_006 });
+		assert!(confirm_effects.is_empty());
+
+		// Physical dimension mismatch shows the same error immediately without needing rates.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "1 m + 2 s".into(),
+			now_secs: 1_007,
+		});
+		assert_eq!(view.results[0].title, "Error: incompatible units");
 	}
 }
