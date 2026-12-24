@@ -246,11 +246,11 @@ mod tests {
 		save_config_to(&config_path, &config).unwrap();
 		assert_eq!(load_config_from(&config_path).unwrap(), config);
 
-		// Existing config files omitting newer fields fall back to defaults,
-		// and legacy trailing-space mode prefixes are trimmed to bare keywords.
+		// Existing config files omitting newer fields or containing removed keys
+		// fall back cleanly, and legacy trailing-space mode prefixes are trimmed.
 		fs::write(
 			&config_path,
-			"hotkey = \"Cmd+Space\"\nfile_mode_prefix = \"f \"\ndictionary_mode_prefix = \"d \"\n",
+			"hotkey = \"Cmd+Space\"\nfile_mode_prefix = \"f \"\ndictionary_mode_prefix = \"d \"\ndictionary_sources = [\"system\"]\n",
 		)
 		.unwrap();
 		let partial = load_config_from(&config_path).unwrap();

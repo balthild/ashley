@@ -345,8 +345,6 @@ pub struct Config {
 	pub search_paths: Vec<String>,
 	/// Excluded path patterns.
 	pub excluded_paths: Vec<String>,
-	/// Ordered dictionary provider IDs.
-	pub dictionary_sources: Vec<String>,
 }
 
 impl From<core::Config> for Config {
@@ -368,7 +366,6 @@ impl From<core::Config> for Config {
 			fuzzy_pinyin: value.fuzzy_pinyin.into(),
 			search_paths: value.search_paths,
 			excluded_paths: value.excluded_paths,
-			dictionary_sources: value.dictionary_sources,
 		}
 	}
 }
@@ -392,7 +389,6 @@ impl From<Config> for core::Config {
 			fuzzy_pinyin: value.fuzzy_pinyin.into(),
 			search_paths: value.search_paths,
 			excluded_paths: value.excluded_paths,
-			dictionary_sources: value.dictionary_sources,
 		}
 	}
 }

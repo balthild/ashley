@@ -291,7 +291,6 @@ private struct SettingsView: View {
 		case "appearance": return "paintbrush"
 		case "matching": return "character.book.closed"
 		case "files": return "folder"
-		case "dictionary": return "book"
 		default: return "slider.horizontal.3"
 		}
 	}

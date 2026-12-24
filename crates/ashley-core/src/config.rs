@@ -1,9 +1,8 @@
 //! Configuration model and schema-driven settings definitions.
 //!
-//! User preferences (hotkeys, density, spacing, typography, dictionary
-//! sources, search paths, and exclusions) live here alongside declarative
-//! form descriptors that native shells render without duplicating settings
-//! logic.
+//! User preferences (hotkeys, density, spacing, typography, search paths,
+//! and exclusions) live here alongside declarative form descriptors that
+//! native shells render without duplicating settings logic.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -132,8 +131,6 @@ pub struct Config {
 	pub search_paths: Vec<String>,
 	/// Directory or path patterns excluded from file indexing/search.
 	pub excluded_paths: Vec<String>,
-	/// Ordered dictionary provider IDs enabled for lookup.
-	pub dictionary_sources: Vec<String>,
 }
 
 impl Default for Config {
@@ -155,7 +152,6 @@ impl Default for Config {
 			fuzzy_pinyin: FuzzyPinyinConfig::default(),
 			search_paths: vec!["~".into()],
 			excluded_paths: vec![".git".into(), "node_modules".into(), "target".into()],
-			dictionary_sources: vec!["system".into()],
 		}
 	}
 }
@@ -192,7 +188,7 @@ pub enum SettingKind {
 	Text,
 	/// Global keyboard shortcut recorder.
 	Hotkey,
-	/// Ordered list of path or source strings.
+	/// Ordered list of path strings.
 	StringList,
 }
 
@@ -545,22 +541,6 @@ impl Config {
 						],
 					}],
 				},
-				SettingGroup {
-					id: "dictionary".into(),
-					title: "Dictionary".into(),
-					sections: vec![SettingSection {
-						id: "dictionary".into(),
-						title: String::new(),
-						description: None,
-						fields: vec![SettingField {
-							key: "dictionary.sources".into(),
-							label: "Dictionary Sources".into(),
-							description: "Ordered dictionary providers queried in dictionary mode.".into(),
-							kind: SettingKind::StringList,
-							value: SettingValue::StringList(self.dictionary_sources.clone()),
-						}],
-					}],
-				},
 			],
 		}
 	}
@@ -690,7 +670,6 @@ impl Config {
 			("matching.fuzzy.in_ing", SettingValue::Bool(v)) => self.fuzzy_pinyin.in_ing = v,
 			("files.search_paths", SettingValue::StringList(v)) => self.search_paths = v,
 			("files.excluded_paths", SettingValue::StringList(v)) => self.excluded_paths = v,
-			("dictionary.sources", SettingValue::StringList(v)) => self.dictionary_sources = v,
 			(
 				"general.hotkey"
 				| "general.panel_input_source"
@@ -714,8 +693,7 @@ impl Config {
 				| "matching.fuzzy.en_eng"
 				| "matching.fuzzy.in_ing"
 				| "files.search_paths"
-				| "files.excluded_paths"
-				| "dictionary.sources",
+				| "files.excluded_paths",
 				_,
 			) => {
 				return Err(ConfigError::TypeMismatch { key: key.into() });

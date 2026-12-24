@@ -76,8 +76,8 @@ ashley-dict  ──┴─────────────────┴─�
   structured `ActionItem` trees with keybinding metadata. Shells render and filter them as a
   keyboard-navigable overlay without inventing action rules.
 - **Schema-driven settings**: Configuration options are described declaratively by `ashley-core`
-  (groups, toggles, sliders, hotkey fields, path lists, dictionary sources). Native shells render
-  the form from that schema so adding a setting touches Rust once.
+  (groups, toggles, sliders, hotkey fields, path lists). Native shells render the form from that
+  schema so adding a setting touches Rust once.
 
 ## Core Subsystems
 
