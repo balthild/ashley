@@ -51,6 +51,7 @@ Core principles:
 
 | Path | Responsibility |
 | - | - |
+| `crates/ashley-calc` | Whitespace-sensitive Pratt expression evaluator, math functions, dimensional/currency algebra. |
 | `crates/ashley-match` | Bilingual fuzzy matching, polyphone pinyin graphs, boundary scoring. |
 | `crates/ashley-dict` | Structured dictionary entry model and provider trait. |
 | `crates/ashley-core` | Pure state machine: modes, index, frecency, view state, effects, settings schema. |
@@ -58,8 +59,8 @@ Core principles:
 | `crates/ashley-ffi` | UniFFI `0.32.2` `staticlib`: events in, view state and effects out. |
 | `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `Scripts/bundle.sh`. |
 
-- **One-way dependencies**: `match` and `dict` are leaves, `core` depends on both, `platform`
-  depends on `core` and `dict`, and `ffi` depends on `core` and `platform`. Workspace
+- **One-way dependencies**: `calc`, `match`, and `dict` are leaves, `core` depends on all three,
+  `platform` depends on `core` and `dict`, and `ffi` depends on `core` and `platform`. Workspace
   `unused_dependencies` is allowed because layering edges are declared ahead of code. Do not remove
   them.
 - **Nightly Rust**: Selected by `rust-toolchain.toml`. Enable unstable features per crate with

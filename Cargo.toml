@@ -9,6 +9,7 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
+ashley-calc = { path = "crates/ashley-calc" }
 ashley-core = { path = "crates/ashley-core" }
 ashley-dict = { path = "crates/ashley-dict" }
 ashley-ffi = { path = "crates/ashley-ffi" }

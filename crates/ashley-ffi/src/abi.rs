@@ -1183,6 +1183,8 @@ pub enum RowKind {
 	Command,
 	/// Dictionary entry.
 	DictionaryEntry,
+	/// Inline calculator evaluation result.
+	Calculator,
 }
 
 impl From<core::RowKind> for RowKind {
@@ -1193,6 +1195,7 @@ impl From<core::RowKind> for RowKind {
 			core::RowKind::File => Self::File,
 			core::RowKind::Command => Self::Command,
 			core::RowKind::DictionaryEntry => Self::DictionaryEntry,
+			core::RowKind::Calculator => Self::Calculator,
 		}
 	}
 }

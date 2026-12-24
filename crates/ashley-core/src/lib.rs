@@ -17,6 +17,7 @@ pub mod mode;
 pub mod state;
 pub mod view;
 
+pub use ashley_calc as calc;
 pub use ashley_dict as dict;
 pub use config::{
 	Config, ConfigError, DEFAULT_PANEL_WIDTH, FuzzyPinyinConfig, InputSource, MAX_PANEL_WIDTH,

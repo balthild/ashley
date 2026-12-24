@@ -314,6 +314,8 @@ final class LauncherPanel: NSPanel {
 			controller.dispatch(.triggerAction(actionId: "item.copy_title", nowSecs: now))
 		case .dictionaryEntry:
 			controller.dispatch(.triggerAction(actionId: "dict.copy_headword", nowSecs: now))
+		case .calculator:
+			controller.dispatch(.triggerAction(actionId: "calc.copy_value", nowSecs: now))
 		case .command:
 			break
 		}

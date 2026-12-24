@@ -4,6 +4,7 @@
 //! state, and detail pane visibility. Transitions are deterministic and free
 //! of OS calls, so interaction flows are testable as plain data in and out.
 
+use ashley_calc::{Engine as CalcEngine, EvalContext, EvalResult, ExchangeRates, InputTriviality};
 use ashley_dict::DictEntry;
 use ashley_match::{MatchConfig, MatchProfile, Matcher};
 
@@ -30,12 +31,18 @@ const ACTION_OPEN_FILE: &str = "file.open";
 const ACTION_RUN_COMMAND: &str = "command.run";
 const ACTION_COPY_HEADWORD: &str = "dict.copy_headword";
 const ACTION_COPY_DEFINITION: &str = "dict.copy_definition";
+const ACTION_CALC_COPY_RESULT: &str = "calc.copy_result";
+const ACTION_CALC_COPY_VALUE: &str = "calc.copy_value";
+const ACTION_CALC_COPY_EXPRESSION: &str = "calc.copy_expression";
+
+const CALC_ROW_ID: &str = "calc:result";
 
 /// Backing item for one displayed row in the current result list.
 #[derive(Debug, Clone)]
 enum ActiveEntry {
 	Indexed(SearchHit),
 	Dictionary(DictEntry),
+	Calculator(EvalResult),
 }
 
 /// Input source switch applied when opening the launcher panel.
@@ -49,6 +56,8 @@ struct SavedInputSource {
 #[derive(Debug)]
 pub struct LauncherState {
 	config: Config,
+	calc_engine: CalcEngine,
+	calc_context: EvalContext,
 	index: SearchIndex,
 	frecency: FrecencyStore,
 	history: HistoryStore,
@@ -102,6 +111,8 @@ impl LauncherState {
 		config.normalize();
 		Self {
 			config,
+			calc_engine: CalcEngine::new(),
+			calc_context: EvalContext::default(),
 			index: SearchIndex::new(),
 			frecency,
 			history,
@@ -142,6 +153,14 @@ impl LauncherState {
 	/// Returns the current persisted query history and prefix-mode recent item store.
 	pub fn history(&self) -> &HistoryStore {
 		&self.history
+	}
+
+	/// Updates the cached currency exchange-rate snapshot used by inline calculator evaluation.
+	pub fn set_exchange_rates(&mut self, rates: ExchangeRates) {
+		self.calc_context.exchange_rates = Some(rates);
+		if self.mode == ModeId::Default && !self.query.trim().is_empty() {
+			self.recompute_entries(self.last_now_secs);
+		}
 	}
 
 	/// Produces the current [`ViewState`] snapshot without mutating state.
@@ -549,19 +568,45 @@ impl LauncherState {
 		};
 
 		self.entries = match self.mode {
-			ModeId::Default => self
-				.index
-				.search(
-					&self.query,
-					match_config,
-					&self.frecency,
-					now_secs,
-					limit,
-					empty_query,
-				)
-				.into_iter()
-				.map(ActiveEntry::Indexed)
-				.collect(),
+			ModeId::Default => {
+				let mut entries: Vec<ActiveEntry> = self
+					.index
+					.search(
+						&self.query,
+						match_config,
+						&self.frecency,
+						now_secs,
+						limit,
+						empty_query,
+					)
+					.into_iter()
+					.map(ActiveEntry::Indexed)
+					.collect();
+
+				if !self.query.trim().is_empty() {
+					self.calc_context.now_secs = now_secs;
+					if let Ok(result) = self
+						.calc_engine
+						.eval_with_context(&self.query, &self.calc_context)
+					{
+						match result.triviality {
+							InputTriviality::NonTrivial => {
+								entries.insert(0, ActiveEntry::Calculator(result));
+								entries.truncate(limit);
+							}
+							InputTriviality::BareWordConstant => {
+								if entries.len() < limit {
+									entries.push(ActiveEntry::Calculator(result));
+								}
+							}
+							InputTriviality::BareNumber
+							| InputTriviality::BareSingleLetterConstant
+							| InputTriviality::BareUnit => {}
+						}
+					}
+				}
+				entries
+			}
 			ModeId::FileSearch => {
 				if self.query.trim().is_empty() {
 					self
@@ -665,6 +710,18 @@ impl LauncherState {
 				action(ACTION_COPY_DEFINITION, "Copy Definition", Some("↩")),
 				action(ACTION_COPY_HEADWORD, "Copy Headword", Some("⌘⇧C")),
 			],
+			ActiveEntry::Calculator(calc) => {
+				let mut actions = vec![action(ACTION_CALC_COPY_RESULT, "Copy Result", Some("↩"))];
+				if calc.unit_symbol.is_some() {
+					actions.push(action(
+						ACTION_CALC_COPY_VALUE,
+						"Copy Number Only",
+						Some("⌘⇧C"),
+					));
+				}
+				actions.push(action(ACTION_CALC_COPY_EXPRESSION, "Copy Expression", None));
+				actions
+			}
 		}
 	}
 
@@ -793,6 +850,22 @@ impl LauncherState {
 				}
 				_ => {}
 			},
+			ActiveEntry::Calculator(calc) => {
+				let text = match action_id {
+					ACTION_CALC_COPY_RESULT => Some(calc.formatted),
+					ACTION_CALC_COPY_VALUE => Some(calc.numeric_text),
+					ACTION_CALC_COPY_EXPRESSION => Some(format!("{} = {}", calc.expression, calc.formatted)),
+					_ => None,
+				};
+				if let Some(text) = text {
+					self.restore_input_source_if_needed(effects);
+					if self.history.record_query(&self.query) {
+						effects.push(Effect::PersistHistory);
+					}
+					effects.push(Effect::CopyText { text });
+					self.hide_after_confirm(effects);
+				}
+			}
 		}
 	}
 
@@ -1010,6 +1083,7 @@ fn entry_id(entry: &ActiveEntry) -> &str {
 	match entry {
 		ActiveEntry::Indexed(hit) => &hit.record.id,
 		ActiveEntry::Dictionary(dict) => &dict.headword,
+		ActiveEntry::Calculator(_) => CALC_ROW_ID,
 	}
 }
 
@@ -1047,6 +1121,16 @@ fn entry_to_row(entry: &ActiveEntry) -> ResultRow {
 			subtitle: dict.summary().map(str::to_owned),
 			badge: dict.source.clone().unwrap_or_else(|| "Dict".into()),
 			icon_key: "symbol:book.closed".into(),
+			highlights: Vec::new(),
+			matched_alias: None,
+		},
+		ActiveEntry::Calculator(calc) => ResultRow {
+			id: CALC_ROW_ID.into(),
+			kind: RowKind::Calculator,
+			title: calc.formatted.clone(),
+			subtitle: Some(calc.expression.clone()),
+			badge: calc.category.into(),
+			icon_key: "symbol:equal.square".into(),
 			highlights: Vec::new(),
 			matched_alias: None,
 		},
@@ -1934,5 +2018,108 @@ mod tests {
 			now_secs: 102,
 		});
 		assert!(view.results.is_empty());
+	}
+
+	#[test]
+	fn inline_calculator_evaluates_copies_and_avoids_false_positives() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![
+				app_record("com.pixelmator", "Pixelmator", &[]),
+				app_record("com.apple.Safari", "Safari", &[]),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		// Bare numbers, bare single-letter constants, and bare units do not hijack search.
+		for trivial in ["2025", "e", "min", "s"] {
+			let (view, _) = state.step(InputEvent::QueryChanged {
+				text: trivial.into(),
+				now_secs: 101,
+			});
+			assert!(
+				view.results.iter().all(|r| r.kind != RowKind::Calculator),
+				"expected no calculator row for trivial query {trivial:?}"
+			);
+		}
+
+		// Bare word constant `pi` does not displace matching app `Pixelmator`.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "pi".into(),
+			now_secs: 102,
+		});
+		assert_eq!(view.results[0].kind, RowKind::App);
+		assert_eq!(view.results[0].title, "Pixelmator");
+		assert_eq!(view.results.last().unwrap().kind, RowKind::Calculator);
+
+		// Dimensional calculation surfaces at index 0 with copy actions.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "5000 MiB / 50 Mbps".into(),
+			now_secs: 103,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].kind, RowKind::Calculator);
+		assert_eq!(view.results[0].title, "838.8608 s");
+		assert_eq!(
+			view.results[0].subtitle.as_deref(),
+			Some("5000 MiB / 50 Mbps")
+		);
+		assert_eq!(view.results[0].badge, "Time");
+
+		// Action menu offers Copy Result, Copy Number Only, and Copy Expression.
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(menu_view.action_menu.open);
+		let titles: Vec<&str> = menu_view
+			.action_menu
+			.items
+			.iter()
+			.map(|item| item.title.as_str())
+			.collect();
+		assert_eq!(
+			titles,
+			vec!["Copy Result", "Copy Number Only", "Copy Expression"]
+		);
+
+		// Triggering Copy Number Only copies the bare scalar without the unit.
+		let (_, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_CALC_COPY_VALUE.into(),
+			now_secs: 104,
+		});
+		assert!(effects.contains(&Effect::CopyText {
+			text: "838.8608".into(),
+		}));
+		assert!(effects.contains(&Effect::HidePanel));
+		assert_eq!(state.history().queries(), ["5000 MiB / 50 Mbps"]);
+
+		// Primary confirm copies the full formatted result.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "2^3!".into(),
+			now_secs: 105,
+		});
+		assert_eq!(view.results[0].title, "64");
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 106 });
+		assert!(effects.contains(&Effect::CopyText { text: "64".into() }));
+
+		// Currency queries evaluate once exchange rates are populated on the state.
+		state.set_exchange_rates(ExchangeRates::new("USD", [("CNY".into(), 6.71)], 100));
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 107,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "1 usd in rmb".into(),
+			now_secs: 107,
+		});
+		assert_eq!(view.results[0].kind, RowKind::Calculator);
+		assert_eq!(view.results[0].title, "6.71 CNY");
+		assert_eq!(view.results[0].badge, "Currency");
 	}
 }

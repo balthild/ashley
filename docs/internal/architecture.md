@@ -87,6 +87,34 @@ source) and a `DictionaryProvider` trait.
 - For cross-platform parity on Windows (and optional custom lexicons on macOS), additional providers
   can read local offline databases such as SQLite (ECDICT) or MDX files behind the same trait.
 
+## Calculator and dimensional engine
+
+`ashley-calc` is a pure, zero-I/O leaf crate providing real-time inline evaluation in default mode
+without adding a second async or effect runtime:
+
+- **Whitespace-sensitive Pratt parser**: The lexer records a single `preceded_by_space` bit per
+  token instead of emitting whitespace tokens. Binding powers separate postfix factorial (`!`,
+  highest), right-associative exponentiation (`^` / `**`), unit attachment (`5000 MiB`, `90 deg`),
+  tight implicit multiplication (`2pi`), tight `*` / `/` (`pi/2`, `MiB/s`), prefix function
+  operators (`sin`, `cos`, `tan`, `ln`, `log`, `exp`, `sqrt`, ...), prefix unary `+`/`-`, spaced `*`
+  / `/` and spaced implicit multiplication (`sin 2 pi` -> `sin(2) * pi`, whereas `sin 2pi` ->
+  `sin(2 * pi)`), additive operators, and trailing unit conversions (`in` / `to` / `as`).
+- **Dimensional algebra and currencies**: Values evaluate to a `Quantity` carrying a stack-allocated
+  7-axis `Dimension` exponent vector (`Time`, `Length`, `Mass`, `Data`, `Current`, `Angle`,
+  `Currency`). Physical units combine case-sensitive SI decimal and IEC binary prefixes (`5000 MiB /
+  50 Mbps` -> `838.8608 s`), while currency codes/aliases (`usd`, `cny`, `rmb`, `$`, `€`, `£`)
+  resolve dynamically against an immutable `EvalContext::exchange_rates` snapshot.
+- **External-data dependency contract**: Rather than embedding networking or a separate effect
+  system inside `ashley-calc`, missing exchange rates return
+  `CalcError::MissingExternalData(ExternalDataKind::ExchangeRates)` and expired cached snapshots
+  still evaluate immediately while flagging `EvalResult::needs_refresh`. `ashley-core` can therefore
+  drive background fetches and disk caching through its existing `InputEvent -> (ViewState,
+  Vec<Effect>)` loop.
+- **Launcher guardrails**: `ashley-calc` classifies bare numbers, bare single-letter constants
+  (`e`), and bare units (`min`, `s`) as trivial so default-mode app search is not hijacked, while
+  non-trivial calculations surface at index `0` with `Copy Result` (`↩`) and `Copy Number Only` /
+  `Copy Expression` (`⌘K`) actions.
+
 ## Platform windowing and switching
 
 - **macOS (`apps/macos`)**: The launcher window is an `NSPanel` configured with `[.titled,

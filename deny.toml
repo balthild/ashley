@@ -26,6 +26,7 @@ allow = [
 	"MPL-2.0",
 ]
 exceptions = [
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley-calc" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-match" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-dict" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-core" },

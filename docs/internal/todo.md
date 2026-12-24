@@ -47,6 +47,7 @@ dropped for the stated reason.
 | `GPL-3.0-or-later` | Single copyright holder leaves future licensing flexibility open | `AGPL-3.0-or-later` - Ashley is a local desktop launcher, not a network service, so AGPL adds no benefit. Premature CLA or dual-licensing machinery |
 | 100-year self-signed certificate + `sign-app.sh` | Gives a stable Designated Requirement (`identifier` + `certificate root`) so macOS Accessibility TCC grants survive rebuilds without a paid Apple Developer account; `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds | Ad-hoc-only signing (`cdhash` resets TCC every rebuild). Requiring paid Developer ID for local dev |
 | Defer standalone `KeychainHelper` | Ashley stores no Keychain secrets yet. If added without a Team ID, follow the C-helper + Nix pin design recorded in `architecture.md` | Building Keychain helper machinery before any secret exists |
+| `ashley-calc` custom leaf crate (Pratt parser + dimensional algebra + pure `EvalContext`) | Full control over whitespace-sensitive precedence (`sin 2 pi` vs `sin 2pi`, tight `/`), launcher triviality guardrails, and zero-I/O currency extensibility via `ashley-core`'s existing `Effect` loop | Embedding `fend-core` or `numbat` - upstream grammar rules are fixed (`numbat` also carries a heavier compiler dependency tree). Embedding a separate async effect system inside the calculator - duplicates `ashley-core`'s state machine |
 
 ## 3. State and view protocol
 
@@ -72,15 +73,16 @@ Native shells do not parse mode prefixes, rank items, or decide action availabil
 ## 4. Crates
 
 ```text
-ashley-match ──┐
-               ├─> ashley-core ──┬─> ashley-platform ──┐
+ashley-calc  ──┐
+ashley-match ──┼─> ashley-core ──┬─> ashley-platform ──┐
 ashley-dict  ──┴─────────────────┴─────────────────────┴─> ashley-ffi
 ```
 
-Dependencies point one way. `match` and `dict` are leaves.
+Dependencies point one way. `calc`, `match`, and `dict` are leaves.
 
 | Crate | Responsibility | Must not |
 | - | - | - |
+| `ashley-calc` | Whitespace-sensitive Pratt expression parser, math functions, dimensional/currency algebra, pure `EvalContext` | perform I/O, network requests, or hold app state |
 | `ashley-match` | Polyphone pinyin syllable graph, boundary-weighted scoring, match spans | touch OS APIs or hold app state |
 | `ashley-dict` | Structured dictionary entry model and `DictionaryProvider` trait | depend on platform UI frameworks |
 | `ashley-core` | Modes, unified index, frecency, state machine, `ViewState`, `Effect`, settings schema | perform I/O or call OS APIs |
@@ -91,6 +93,12 @@ Dependencies point one way. `match` and `dict` are leaves.
 
 - **Offline cross-platform dictionary**: SQLite (ECDICT) or MDX provider behind `DictionaryProvider`
   alongside macOS `DCSCopyTextDefinition` (deferred with Windows P4).
+- **Live currency exchange rates**: `ashley-calc` already supports `Dimension::CURRENCY` and
+  `EvalContext::exchange_rates` with stale/missing data signals; wiring `Effect::FetchExchangeRates`
+  and cached API fetching in `ashley-platform` remains a follow-up step.
+- **Dedicated calculator card UI**: Default mode currently renders inline `RowKind::Calculator`
+  results using standard `ResultRow` cells; a dedicated Raycast-style split expression/result card
+  can be layered on later without changing `ashley-calc`.
 
 ## 6. Roadmap
 
@@ -175,10 +183,16 @@ external commits if alternative licensing is ever needed.
 
 What exists:
 
-- Workspace with five crates (`ashley-match`, `ashley-dict`, `ashley-core`, `ashley-platform`,
-  `ashley-ffi`).
+- Workspace with six crates (`ashley-calc`, `ashley-match`, `ashley-dict`, `ashley-core`,
+  `ashley-platform`, `ashley-ffi`).
 - Every module file carries a concise responsibility doc comment. Internal dependency edges are
   declared ahead of code, with `unused_dependencies` allowed at workspace level.
+- `ashley-calc` implements a whitespace-sensitive Pratt parser (`sin 2 pi` vs `sin 2pi`, tight `/`
+  like `sin pi/2` and `50 MiB/s`, highest-precedence postfix factorial `!` with exact integer +
+  Lanczos gamma evaluation), constants (`pi`/`π`/`tau`/`τ`/`e`), prefix-callable and parenthesized
+  math functions (`sin`/`cos`/`tan`/`ln`/`log`/`exp`/`sqrt`/etc.), 7-axis dimensional algebra with
+  SI/IEC prefixes (`5000 MiB / 50 Mbps -> 838.8608 s`) and explicit conversions (`in`/`to`/`as`),
+  plus a pure `EvalContext` + `ExchangeRates` + `ExternalDataKind` contract for currency conversion.
 - `ashley-dict` implements structured dictionary entries (`DictEntry`, `Phonetic`,
   `PartOfSpeechGroup`, `Sense`, `Example`), `DictionaryProvider`, `CompositeDictionaryProvider`, and
   `InMemoryDictionary`.

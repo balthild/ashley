@@ -44,6 +44,8 @@ pub enum RowKind {
 	Command,
 	/// Dictionary entry headword.
 	DictionaryEntry,
+	/// Inline calculator evaluation result.
+	Calculator,
 }
 
 /// Single row rendered in the launcher result list.
