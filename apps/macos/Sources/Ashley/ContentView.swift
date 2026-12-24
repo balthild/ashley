@@ -8,6 +8,7 @@ import SwiftUI
 /// otherwise washes out over the panel's translucent backdrop.
 enum PanelPalette {
 	static let backdropFill = Color(white: 0.96).opacity(0.56)
+	static let footerFill = Color.white.opacity(0.72)
 	static let placeholderNSColor = NSColor.black.withAlphaComponent(0.38)
 	static let primaryText = Color.black.opacity(0.88)
 	static let secondaryText = Color.black.opacity(0.58)
@@ -33,25 +34,26 @@ struct ContentView: View {
 		let view = controller.viewState
 
 		VStack(spacing: 0) {
-			searchBar(view: view)
+			VStack(spacing: 0) {
+				searchBar(view: view)
+
+				if view.windowTier == .expanded {
+					Rectangle()
+						.fill(PanelPalette.divider)
+						.frame(height: 1)
+
+					mainContent(view: view)
+						.frame(maxWidth: .infinity, maxHeight: .infinity)
+				}
+			}
+			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+			.background(PanelPalette.backdropFill)
 
 			if view.windowTier == .expanded {
-				Rectangle()
-					.fill(PanelPalette.divider)
-					.frame(height: 1)
-
-				mainContent(view: view)
-					.frame(maxWidth: .infinity, maxHeight: .infinity)
-
-				Rectangle()
-					.fill(PanelPalette.divider)
-					.frame(height: 1)
-
 				footerBar(view: view)
 			}
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-		.background(PanelPalette.backdropFill)
 		.onChange(of: view.visible) { _, isVisible in
 			if isVisible {
 				searchFocusToken += 1
@@ -169,44 +171,53 @@ struct ContentView: View {
 	}
 
 	private func footerBar(view: ViewState) -> some View {
-		HStack(spacing: 12) {
-			if !controller.accessibilityTrusted {
-				Button {
-					controller.requestAccessibilityPermission()
-				} label: {
-					Label("Enable Accessibility for Window Switching", systemImage: "lock.shield")
-						.font(.system(size: 11, weight: .medium))
-				}
-				.buttonStyle(.plain)
-				.foregroundStyle(.orange)
-			} else if let status = view.statusMessage {
-				Text(status)
-					.font(.system(size: 11))
-					.foregroundStyle(PanelPalette.secondaryText)
-					.lineLimit(1)
-			}
+		VStack(spacing: 0) {
+			// Composite the footer separator over `footerFill` rather than `backdropFill`
+			// so its perceived darkness matches the search-bar divider against the brighter bar.
+			Rectangle()
+				.fill(PanelPalette.divider)
+				.frame(height: 1)
 
-			Spacer()
-
-			ForEach(Array(view.footerHints.enumerated()), id: \.offset) { _, hint in
-				HStack(spacing: 4) {
-					Text(hint.label)
+			HStack(spacing: 12) {
+				if !controller.accessibilityTrusted {
+					Button {
+						controller.requestAccessibilityPermission()
+					} label: {
+						Label("Enable Accessibility for Window Switching", systemImage: "lock.shield")
+							.font(.system(size: 11, weight: .medium))
+					}
+					.buttonStyle(.plain)
+					.foregroundStyle(.orange)
+				} else if let status = view.statusMessage {
+					Text(status)
 						.font(.system(size: 11))
 						.foregroundStyle(PanelPalette.secondaryText)
-					Text(hint.key)
-						.font(.system(size: 10, weight: .medium, design: .monospaced))
-						.foregroundStyle(.primary)
-						.padding(.horizontal, 5)
-						.padding(.vertical, 2)
-						.background(
-							PanelPalette.chipFill,
-							in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-						)
+						.lineLimit(1)
+				}
+
+				Spacer()
+
+				ForEach(Array(view.footerHints.enumerated()), id: \.offset) { _, hint in
+					HStack(spacing: 4) {
+						Text(hint.label)
+							.font(.system(size: 11))
+							.foregroundStyle(PanelPalette.secondaryText)
+						Text(hint.key)
+							.font(.system(size: 10, weight: .medium, design: .monospaced))
+							.foregroundStyle(.primary)
+							.padding(.horizontal, 5)
+							.padding(.vertical, 2)
+							.background(
+								PanelPalette.chipFill,
+								in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+							)
+					}
 				}
 			}
+			.padding(.horizontal, 14)
+			.frame(height: LauncherPanel.footerBarHeight)
 		}
-		.padding(.horizontal, 14)
-		.frame(height: LauncherPanel.footerBarHeight)
+		.background(PanelPalette.footerFill)
 	}
 
 	private func leadingIconName(for mode: ModeId) -> String {
