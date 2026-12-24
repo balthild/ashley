@@ -85,6 +85,11 @@ Current files in `docs/internal/`:
   `make macos-sign` runs `Scripts/sign-app.sh` and verifies the bundle. `make macos-package` runs
   `Scripts/package-dmg.sh` (with `Scripts/dmg-background.swift` and `mkdmg`) to build
   `apps/macos/build/dist/Ashley-v<version>.dmg`. Bare `swift build` does not rebuild Rust.
+- **Releases**: Run `cargo release <level|version> --execute` locally to bump `Cargo.toml`, create a
+  single release commit and `v<version>` tag, and push. `.github/workflows/release.yml` builds and
+  signs the `arm64` macOS DMG on `macos-26` (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`),
+  publishes the GitHub Release with `SHA256SUMS.txt`, and dispatches `balthild/homebrew-tap`'s
+  `update-cask.yml` via `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
 - **TCC and signing**: Window switching requires macOS Accessibility permission, and native window
