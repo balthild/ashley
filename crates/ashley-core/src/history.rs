@@ -1,9 +1,10 @@
 //! Persisted MRU query history and prefix-mode recent item stores.
 //!
-//! Default mode stores recently executed query strings (plus bare mode
-//! prefixes when prefix modes are used) for shell-style Up/Down recall on
-//! empty input. File search and dictionary modes store recently used items
-//! directly so they appear immediately in the result list on an empty query.
+//! Default mode stores queries recorded on confirm or panel dismissal for
+//! shell-style Up/Down recall on empty input (special prefix modes never write
+//! bare prefixes into default query history). File search and dictionary modes
+//! store recently used items directly so they appear immediately in the result
+//! list on an empty query.
 
 use ashley_dict::DictEntry;
 use serde::{Deserialize, Serialize};

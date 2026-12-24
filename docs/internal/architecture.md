@@ -43,10 +43,14 @@ preserving 100% native window behavior, zero WebView overhead, and first-class C
   calculator expressions (excluding open windows), while empty default input still surfaces open
   windows and recent items when enabled. Window switching mode lists and searches open windows
   directly without a split detail pane. `ViewState` emits the active mode pill, placeholder text,
-  scoped providers, and footer hints. Default mode retains a persisted MRU query history (storing
-  bare prefix keywords when prefix modes are used) for shell-style `Up`/`Down` recall on an empty
-  query, while file and dictionary modes surface their own persisted recent items directly in the
-  result list when their query is empty.
+  scoped providers, and footer hints. `Escape` closes the context action menu when open and
+  otherwise directly dismisses the panel (in any mode, without clearing the input first), while
+  `Backspace` on empty input exits prefix modes. Default mode retains a persisted MRU query history
+  recorded on confirm and on panel dismissal (`Escape` or `PanelHidden`) for shell-style `Up`/`Down`
+  recall on an empty query. Special prefix modes never write bare mode prefixes into default query
+  history (though a default-mode query whose text happens to match a prefix keyword is still
+  recorded normally), while file and dictionary modes surface their own persisted recent items
+  directly in the result list when their query is empty.
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
   split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and

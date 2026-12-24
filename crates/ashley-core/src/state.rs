@@ -254,7 +254,7 @@ impl LauncherState {
 				self.recompute_entries(now_secs);
 			}
 			InputEvent::PanelHidden => {
-				self.record_active_dictionary_lookup(&mut effects);
+				self.record_session_history_on_dismiss(&mut effects);
 				self.visible = false;
 				self.reset_transient_session();
 				self.restore_input_source_if_needed(&mut effects);
@@ -300,20 +300,8 @@ impl LauncherState {
 			InputEvent::Cancel => {
 				if self.action_menu_open {
 					self.close_action_menu();
-				} else if !self.query.is_empty() {
-					self.record_active_dictionary_lookup(&mut effects);
-					self.query.clear();
-					self.history_cursor = None;
-					self.selection_pinned_by_user = false;
-					self.clear_mode_async_state();
-					self.recompute_entries(self.last_now_secs);
-				} else if self.mode != ModeId::Default {
-					self.mode = ModeId::Default;
-					self.history_cursor = None;
-					self.selection_pinned_by_user = false;
-					self.clear_mode_async_state();
-					self.recompute_entries(self.last_now_secs);
 				} else {
+					self.record_session_history_on_dismiss(&mut effects);
 					self.visible = false;
 					self.reset_transient_session();
 					self.restore_input_source_if_needed(&mut effects);
@@ -988,21 +976,8 @@ impl LauncherState {
 		if let Some(recent_file) = RecentFile::from_record(record) {
 			changed |= self.history.record_file(recent_file);
 		}
-		match self.mode {
-			ModeId::Default => {
-				changed |= self.history.record_query(&self.query);
-			}
-			ModeId::Windows => {
-				changed |= self.history.record_query(&self.config.window_mode_prefix);
-			}
-			ModeId::FileSearch => {
-				changed |= self.history.record_query(&self.config.file_mode_prefix);
-			}
-			ModeId::Dictionary => {
-				changed |= self
-					.history
-					.record_query(&self.config.dictionary_mode_prefix);
-			}
+		if self.mode == ModeId::Default {
+			changed |= self.history.record_query(&self.query);
 		}
 		if changed {
 			effects.push(Effect::PersistHistory);
@@ -1010,11 +985,7 @@ impl LauncherState {
 	}
 
 	fn record_dictionary_history(&mut self, entry: &DictEntry, effects: &mut Vec<Effect>) {
-		let mut changed = self.history.record_dict_entry(entry.clone());
-		changed |= self
-			.history
-			.record_query(&self.config.dictionary_mode_prefix);
-		if changed {
+		if self.history.record_dict_entry(entry.clone()) {
 			effects.push(Effect::PersistHistory);
 		}
 	}
@@ -1025,6 +996,20 @@ impl LauncherState {
 		}
 		if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry().cloned() {
 			self.record_dictionary_history(&entry, effects);
+		}
+	}
+
+	fn record_session_history_on_dismiss(&mut self, effects: &mut Vec<Effect>) {
+		match self.mode {
+			ModeId::Default => {
+				if self.history.record_query(&self.query) {
+					effects.push(Effect::PersistHistory);
+				}
+			}
+			ModeId::Dictionary => {
+				self.record_active_dictionary_lookup(effects);
+			}
+			ModeId::Windows | ModeId::FileSearch => {}
 		}
 	}
 
@@ -1170,12 +1155,6 @@ impl LauncherState {
 			hints.push(FooterHint {
 				key: "⌘K".into(),
 				label: "Actions".into(),
-			});
-		}
-		if self.mode != ModeId::Default {
-			hints.push(FooterHint {
-				key: "Esc".into(),
-				label: "Exit Mode".into(),
 			});
 		}
 		hints
@@ -1498,25 +1477,31 @@ mod tests {
 		});
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.window_tier, WindowTier::Expanded);
-		assert_eq!(view.detail_pane, Some(DetailPane::Dictionary { entry }));
+		assert_eq!(
+			view.detail_pane,
+			Some(DetailPane::Dictionary {
+				entry: entry.clone()
+			})
+		);
+		assert!(
+			view
+				.footer_hints
+				.iter()
+				.all(|hint| hint.label != "Exit Mode")
+		);
 
-		// Escape clears query first (recording the matched lookup), second Escape exits
-		// Dictionary mode, third hides panel.
-		let (view, effects) = state.step(InputEvent::Cancel);
-		assert!(view.query.is_empty());
-		assert_eq!(view.mode, ModeId::Dictionary);
-		assert_eq!(effects, vec![Effect::PersistHistory]);
-		assert_eq!(view.results.len(), 1);
-		assert_eq!(view.results[0].title, "serendipity");
-		assert_eq!(state.history().queries(), &["d"]);
-
-		let (view, effects) = state.step(InputEvent::Cancel);
-		assert_eq!(view.mode, ModeId::Default);
-		assert!(effects.is_empty());
-
+		// Escape directly closes the panel, records the matched dictionary entry,
+		// and does not record the bare mode prefix into default query history.
 		let (view, effects) = state.step(InputEvent::Cancel);
 		assert!(!view.visible);
-		assert_eq!(effects, vec![Effect::HidePanel]);
+		assert!(view.query.is_empty());
+		assert_eq!(view.mode, ModeId::Default);
+		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
+		assert!(state.history().queries().is_empty());
+		assert_eq!(
+			state.history().recent_dict_entries(),
+			std::slice::from_ref(&entry)
+		);
 	}
 
 	#[test]
@@ -1570,7 +1555,7 @@ mod tests {
 				Effect::HidePanel,
 			]
 		);
-		assert_eq!(state.history().queries(), &["f"]);
+		assert!(state.history().queries().is_empty());
 		assert_eq!(state.history().recent_files().len(), 1);
 		assert_eq!(state.history().recent_files()[0].title, "todo.md");
 	}
@@ -1717,16 +1702,32 @@ mod tests {
 		});
 		assert!(effects.is_empty());
 
-		// Cancelling an active query keeps the panel open without restoring yet.
+		// Cancelling an active query directly hides the panel, records the query,
+		// and restores the previous input source before HidePanel.
 		let (_, _) = state.step(InputEvent::QueryChanged {
 			text: "saf".into(),
 			now_secs: 103,
 		});
 		let (view, effects) = state.step(InputEvent::Cancel);
-		assert!(view.visible);
-		assert!(effects.is_empty());
+		assert!(!view.visible);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::PersistHistory,
+				Effect::RestoreInputSource {
+					previous_source_id: "com.apple.inputmethod.SCIM.ITABC".into(),
+					expected_current_source_id: "com.apple.keylayout.ABC".into(),
+				},
+				Effect::HidePanel,
+			]
+		);
+		assert_eq!(state.history().queries(), &["saf"]);
 
 		// Confirming an app restores the previous input source BEFORE launching the app.
+		let (_, _) = state.step(InputEvent::PanelShown {
+			now_secs: 104,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
 		let (_, _) = state.step(InputEvent::QueryChanged {
 			text: "saf".into(),
 			now_secs: 104,
@@ -1745,7 +1746,6 @@ mod tests {
 					bundle_id: Some("com.apple.Safari".into()),
 				},
 				Effect::PersistFrecency,
-				Effect::PersistHistory,
 				Effect::HidePanel,
 			]
 		);
@@ -1832,13 +1832,16 @@ mod tests {
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.results[0].id, "win:42");
 
-		// Clearing the query shows all open windows in window mode, and second Escape returns to recent-only default state.
-		let (view, _) = state.step(InputEvent::Cancel);
+		// Clearing the query shows all open windows in window mode, and Backspace on empty returns to recent-only default state.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: String::new(),
+			now_secs: 102,
+		});
 		assert_eq!(view.mode, ModeId::Windows);
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.results[0].id, "win:42");
 
-		let (view, _) = state.step(InputEvent::Cancel);
+		let (view, _) = state.step(InputEvent::BackspaceOnEmpty);
 		assert_eq!(view.mode, ModeId::Default);
 		assert_eq!(
 			view
@@ -2041,8 +2044,11 @@ mod tests {
 		assert_eq!(view.query, "foo ");
 		assert_eq!(view.selected_index, Some(0));
 
-		// Recall bare prefix "f" and press Space to enter FileSearch mode immediately.
-		let _ = state.step(InputEvent::Cancel);
+		// Recall "f" from default query history and press Space to enter FileSearch mode immediately.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: String::new(),
+			now_secs: 103,
+		});
 		let _ = state.step(InputEvent::Navigate { delta: -1 });
 		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
 		assert_eq!(view.query, "f");
@@ -2074,7 +2080,7 @@ mod tests {
 		assert!(effects.is_empty());
 		assert!(state.history().queries().is_empty());
 
-		// Performing an action in FileSearch records both the recent file and the bare prefix.
+		// Performing an action in FileSearch records the recent file without adding bare "f" to query history.
 		let _ = state.step(InputEvent::QueryChanged {
 			text: "f notes".into(),
 			now_secs: 102,
@@ -2086,7 +2092,7 @@ mod tests {
 		});
 		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 104 });
 		assert!(effects.contains(&Effect::PersistHistory));
-		assert_eq!(state.history().queries(), &["f"]);
+		assert!(state.history().queries().is_empty());
 
 		// Re-entering FileSearch with empty query displays the recent file and preview immediately;
 		// pressing Up at index 0 stays in FileSearch without triggering default query history.
@@ -2110,7 +2116,7 @@ mod tests {
 		assert!(view.query.is_empty());
 		assert_eq!(view.selected_index, Some(0));
 
-		// Dictionary lookup dismissed via PanelHidden records the entry and bare "d" prefix.
+		// Dictionary lookup dismissed via PanelHidden records the entry without adding bare "d" to query history.
 		let _ = state.step(InputEvent::BackspaceOnEmpty);
 		let (_, effects) = state.step(InputEvent::QueryChanged {
 			text: "d rust".into(),
@@ -2133,7 +2139,7 @@ mod tests {
 		assert!(hidden_view.results.is_empty());
 		assert!(hidden_view.detail_pane.is_none());
 		assert_eq!(effects, vec![Effect::PersistHistory]);
-		assert_eq!(state.history().queries(), &["d", "f"]);
+		assert!(state.history().queries().is_empty());
 		assert_eq!(
 			state.history().recent_dict_entries(),
 			std::slice::from_ref(&entry)
@@ -2189,13 +2195,15 @@ mod tests {
 		let (view, _) = state.step(InputEvent::ToggleActionMenu);
 		assert!(view.action_menu.open);
 
-		let (hidden, _) = state.step(InputEvent::PanelHidden);
+		let (hidden, effects) = state.step(InputEvent::PanelHidden);
 		assert!(!hidden.visible);
 		assert_eq!(hidden.mode, ModeId::Default);
 		assert!(hidden.query.is_empty());
 		assert!(!hidden.action_menu.open);
 		assert!(hidden.results.is_empty());
 		assert_eq!(hidden.window_tier, WindowTier::Compact);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(state.history().queries(), &["saf"]);
 
 		let (reopened, _) = state.step(InputEvent::PanelShown {
 			now_secs: 103,
@@ -2206,7 +2214,7 @@ mod tests {
 		assert!(reopened.query.is_empty());
 		assert!(!reopened.action_menu.open);
 
-		// Prefix mode with an active query also resets to Default on PanelHidden.
+		// Prefix mode with an active query resets to Default on PanelHidden without recording a bare prefix.
 		let (file_view, _) = state.step(InputEvent::QueryChanged {
 			text: "f report".into(),
 			now_secs: 104,
@@ -2214,9 +2222,11 @@ mod tests {
 		assert_eq!(file_view.mode, ModeId::FileSearch);
 		assert_eq!(file_view.query, "report");
 
-		let (hidden, _) = state.step(InputEvent::PanelHidden);
+		let (hidden, effects) = state.step(InputEvent::PanelHidden);
 		assert_eq!(hidden.mode, ModeId::Default);
 		assert!(hidden.query.is_empty());
+		assert!(effects.is_empty());
+		assert_eq!(state.history().queries(), &["saf"]);
 
 		let (reopened, _) = state.step(InputEvent::PanelShown {
 			now_secs: 105,
@@ -2224,6 +2234,97 @@ mod tests {
 		});
 		assert_eq!(reopened.mode, ModeId::Default);
 		assert!(reopened.query.is_empty());
+	}
+
+	#[test]
+	fn escape_and_dismiss_save_default_queries_without_saving_special_mode_prefixes() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+
+		// Escape with open action menu closes only the action menu and keeps the query intact.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 102,
+		});
+		let (view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(view.action_menu.open);
+
+		let (view, effects) = state.step(InputEvent::Cancel);
+		assert!(view.visible);
+		assert!(!view.action_menu.open);
+		assert_eq!(view.query, "saf");
+		assert!(effects.is_empty());
+		assert!(state.history().queries().is_empty());
+
+		// Pressing Escape again directly closes the panel and records the default-mode query.
+		let (view, effects) = state.step(InputEvent::Cancel);
+		assert!(!view.visible);
+		assert!(view.query.is_empty());
+		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
+		assert_eq!(state.history().queries(), &["saf"]);
+
+		// Typing text matching a mode prefix keyword in Default mode (without entering the mode)
+		// is saved as a normal query when closed.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 103,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "f".into(),
+			now_secs: 104,
+		});
+		assert_eq!(view.mode, ModeId::Default);
+		let (view, effects) = state.step(InputEvent::Cancel);
+		assert!(!view.visible);
+		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
+		assert_eq!(state.history().queries(), &["f", "saf"]);
+
+		// Dismissing with whitespace-only default query does not persist history.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "   ".into(),
+			now_secs: 106,
+		});
+		let (view, effects) = state.step(InputEvent::Cancel);
+		assert!(!view.visible);
+		assert_eq!(effects, vec![Effect::HidePanel]);
+		assert_eq!(state.history().queries(), &["f", "saf"]);
+
+		// Escape inside Windows or FileSearch mode closes directly without recording bare prefixes.
+		for prefix_query in ["w ", "w safari", "f ", "f notes"] {
+			let _ = state.step(InputEvent::PanelShown {
+				now_secs: 107,
+				current_input_source: None,
+			});
+			let (mode_view, _) = state.step(InputEvent::QueryChanged {
+				text: prefix_query.into(),
+				now_secs: 108,
+			});
+			assert_ne!(mode_view.mode, ModeId::Default);
+			assert!(
+				mode_view
+					.footer_hints
+					.iter()
+					.all(|hint| hint.label != "Exit Mode")
+			);
+
+			let (hidden, effects) = state.step(InputEvent::Cancel);
+			assert!(!hidden.visible);
+			assert_eq!(hidden.mode, ModeId::Default);
+			assert!(hidden.query.is_empty());
+			assert_eq!(effects, vec![Effect::HidePanel]);
+			assert_eq!(state.history().queries(), &["f", "saf"]);
+		}
 	}
 
 	#[test]
@@ -2595,7 +2696,7 @@ mod tests {
 			vec!["win:30"]
 		);
 
-		// Confirming focuses the window, records frecency, records bare `"w"` prefix in history, and hides panel.
+		// Confirming focuses the window, records frecency, does not record bare `"w"`, and hides panel.
 		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 108 });
 		assert!(!view.visible);
 		assert_eq!(view.mode, ModeId::Default);
@@ -2607,11 +2708,10 @@ mod tests {
 					pid: 500,
 				},
 				Effect::PersistFrecency,
-				Effect::PersistHistory,
 				Effect::HidePanel,
 			]
 		);
 		assert_eq!(state.frecency().get("win:30").unwrap().count, 1);
-		assert_eq!(state.history().queries(), &["w"]);
+		assert!(state.history().queries().is_empty());
 	}
 }
