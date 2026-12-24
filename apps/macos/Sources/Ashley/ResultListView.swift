@@ -362,7 +362,7 @@ private struct ResultRowCell: View {
 							spans: row.highlights,
 							fontSize: fontSize,
 							baseColor: PanelPalette.primaryText,
-							highlightColor: .accentColor
+							highlightColor: PanelPalette.primaryAccent
 						)
 					)
 					.lineLimit(1)
