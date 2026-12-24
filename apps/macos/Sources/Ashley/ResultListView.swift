@@ -35,12 +35,16 @@ enum ResultListMetrics {
 		}
 	}
 
+	static func iconVerticalPadding(for config: Config) -> CGFloat {
+		max(2, round(verticalPadding(for: config) * 0.5))
+	}
+
 	static func iconSize(for config: Config) -> CGFloat {
 		let baseSize: CGFloat =
 			switch config.density {
-			case .compact: 22
-			case .comfortable: 28
-			case .spacious: 32
+			case .compact: 26
+			case .comfortable: 34
+			case .spacious: 38
 			}
 		let scale = CGFloat(config.fontSize) / referenceFontSize
 		return max(16, round(baseSize * scale))
@@ -88,6 +92,7 @@ enum ResultListMetrics {
 		let subtitleLineHeight: CGFloat
 		let iconSize: CGFloat
 		let verticalPadding: CGFloat
+		let iconVerticalPadding: CGFloat
 	}
 
 	private static func rowFontMetrics(for config: Config) -> RowFontMetrics {
@@ -96,7 +101,8 @@ enum ResultListMetrics {
 			titleLineHeight: singleLineHeight(forSize: fontSize),
 			subtitleLineHeight: singleLineHeight(forSize: max(10, fontSize - 2.5)),
 			iconSize: iconSize(for: config),
-			verticalPadding: verticalPadding(for: config)
+			verticalPadding: verticalPadding(for: config),
+			iconVerticalPadding: iconVerticalPadding(for: config)
 		)
 	}
 
@@ -106,7 +112,9 @@ enum ResultListMetrics {
 			hasSubtitle
 			? (metrics.titleLineHeight + 2 + metrics.subtitleLineHeight)
 			: metrics.titleLineHeight
-		return max(metrics.iconSize, textHeight) + (metrics.verticalPadding * 2)
+		let iconColumnHeight = metrics.iconSize + (metrics.iconVerticalPadding * 2)
+		let textColumnHeight = textHeight + (metrics.verticalPadding * 2)
+		return max(iconColumnHeight, textColumnHeight)
 	}
 
 	private static func singleLineHeight(forSize size: CGFloat) -> CGFloat {
@@ -149,6 +157,10 @@ struct ResultListView: View {
 		ResultListMetrics.verticalPadding(for: config)
 	}
 
+	private var iconVerticalPadding: CGFloat {
+		ResultListMetrics.iconVerticalPadding(for: config)
+	}
+
 	private var iconSize: CGFloat {
 		ResultListMetrics.iconSize(for: config)
 	}
@@ -181,6 +193,7 @@ struct ResultListView: View {
 						isHovered: hoveredRowID == rowID,
 						fontSize: baseFontSize,
 						verticalPadding: verticalPadding,
+						iconVerticalPadding: iconVerticalPadding,
 						iconSize: iconSize
 					)
 					.id(rowID)
@@ -333,15 +346,17 @@ private struct ResultRowCell: View {
 	let isHovered: Bool
 	let fontSize: CGFloat
 	let verticalPadding: CGFloat
+	let iconVerticalPadding: CGFloat
 	let iconSize: CGFloat
 
 	var body: some View {
-		HStack(spacing: 10) {
+		HStack(spacing: 8) {
 			Image(nsImage: IconCache.shared.icon(forKey: row.iconKey))
 				.resizable()
 				.interpolation(.high)
 				.aspectRatio(contentMode: .fit)
 				.frame(width: iconSize, height: iconSize)
+				.padding(.vertical, iconVerticalPadding)
 
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(spacing: 6) {
@@ -368,6 +383,7 @@ private struct ResultRowCell: View {
 						.truncationMode(.middle)
 				}
 			}
+			.padding(.vertical, verticalPadding)
 
 			Spacer(minLength: 8)
 
@@ -383,8 +399,8 @@ private struct ResultRowCell: View {
 						.fill(isSelected ? PanelPalette.badgeFillSelected : PanelPalette.badgeFill)
 				)
 		}
-		.padding(.horizontal, 10)
-		.padding(.vertical, verticalPadding)
+		.padding(.leading, 7)
+		.padding(.trailing, 10)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)
 				.fill(
