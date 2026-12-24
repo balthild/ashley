@@ -355,19 +355,18 @@ private struct ResultRowCell: View {
 				.padding(.vertical, iconVerticalPadding)
 
 			VStack(alignment: .leading, spacing: 2) {
-				HStack(spacing: 6) {
+				HStack(alignment: .firstTextBaseline, spacing: 6) {
 					Text(highlightedTitle(row.title, spans: row.highlights, fontSize: fontSize))
 						.lineLimit(1)
 						.truncationMode(.tail)
+						.layoutPriority(1)
 
 					if let alias = row.matchedAlias, !alias.isEmpty {
 						Text(alias)
-							.font(.system(size: max(10, fontSize - 3), weight: .medium))
-							.foregroundStyle(PanelPalette.secondaryText)
-							.padding(.horizontal, 5)
-							.padding(.vertical, 1)
-							.background(PanelPalette.chipFill, in: Capsule())
+							.font(.system(size: fontSize, weight: .regular))
+							.foregroundStyle(PanelPalette.tertiaryText)
 							.lineLimit(1)
+							.truncationMode(.tail)
 					}
 				}
 

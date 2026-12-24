@@ -78,7 +78,7 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   English and Chinese locales. The primary `title` resolves to the user's preferred localized name
   (respecting `CFBundleDevelopmentRegion` when a bundle omits its base language from `loctable`),
   `subtitle` carries the English name only when it differs from `title` (otherwise `None`), and all
-  distinct names remain searchable as aliases (suppressing duplicate `matched_alias` chips in
+  distinct names remain searchable as aliases (suppressing duplicate `matched_alias` labels in
   `ashley-core` when the matched alias already matches `subtitle`).
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles under
   `/System/Library/ExtensionKit/Extensions` and `System Settings.app/Contents/PlugIns` (requiring
