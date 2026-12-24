@@ -156,12 +156,25 @@ AppKit's public `NSSpellChecker` (`completions` and `guesses`).
   executables inside-out before signing the outer bundle. `Scripts/create-signing-cert.sh` generates
   a 100-year self-signed RSA-2048 code-signing certificate whose Designated Requirement is
   `identifier "com.balthild.ashley" and certificate root = H"<sha1>"` (independent of `cdhash`), so
-  macOS Accessibility TCC grants survive rebuilds without a paid Apple Developer account. When
+  macOS TCC grants survive rebuilds without a paid Apple Developer account. When
   `MACOS_SIGN_IDENTITY=auto`, `sign-app.sh` imports the `.p12` into a throwaway keychain, prepends
   it to the user keychain search list (because `codesign --keychain` alone cannot find identities
   outside the search list), extracts the SHA-1 hash with `security find-certificate -a -Z`
   (self-signed certs do not appear under `find-identity -v`), and restores the original search list
   in an `EXIT HUP INT TERM` trap.
+- **TCC `csreq` poisoning from in-place ad-hoc bundle overwrites**: On Apple Silicon, `swift build`
+  emits a linker-ad-hoc-signed executable (`designated => cdhash H"..."`). Running `make macos-app`
+  (`Scripts/bundle.sh`) replaces `apps/macos/build/Ashley.app` in place with that ad-hoc bundle
+  without stopping a running signed instance or running `sign-app.sh` (running `make macos-run`
+  without `MACOS_SIGN_IDENTITY=auto` produces the same ad-hoc bundle). Because `tccd` validates
+  static code requirements against the bundle on disk (logging `-67034` when disk and running code
+  diverge), any subsequent prompting TCC check from the running app (for example,
+  `kTCCServiceMediaLibrary` during `f ` file search) sees the ad-hoc `cdhash` and re-prompts.
+  Approving that prompt overwrites the stored TCC `csreq` with the ad-hoc `cdhash`, causing a second
+  re-prompt after the next self-signed `make macos-run` restores the `certificate root` requirement.
+  `kTCCServiceAccessibility` also fails validation while the on-disk bundle is ad-hoc, but it never
+  auto-prompts or overwrites its stored `csreq`, so it recovers once the self-signed bundle is
+  restored. Routine verification therefore runs `make macos-build` instead of `make macos-app`.
 
 ### Deferred: Keychain Helper
 

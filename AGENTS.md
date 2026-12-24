@@ -93,9 +93,12 @@ Current files in `docs/internal/`:
   `ashley-platform` calls Apple frameworks (`CoreServices`, `ApplicationServices`), ensure
   `Package.swift` links them if autolinking does not pick up `#[link]` attributes.
 - **Verification**: `cargo clippy --all-targets`, `cargo fmt --all --check`, `cargo test
-  --workspace`, `dprint check`, and `make macos-app` must all pass cleanly. Run `make macos-sign`
-  (with `MACOS_SIGN_IDENTITY=-` in non-interactive environments) only when changing packaging,
-  signing scripts, `Info.plist`, entitlements, or nested bundle binaries.
+  --workspace`, `dprint check`, and `make macos-build` must all pass cleanly. Run `make macos-app`
+  or `make macos-sign` (with `MACOS_SIGN_IDENTITY=-` in non-interactive environments) only when
+  changing packaging, signing scripts, `Info.plist`, entitlements, or nested bundle binaries,
+  because overwriting `apps/macos/build/Ashley.app` in place with an ad-hoc bundle while a signed
+  instance is running poisons prompting TCC entries (see
+  [docs/internal/macos.md](docs/internal/macos.md)).
 
 ## 6. Formatting and Commits
 
