@@ -407,7 +407,7 @@ mod tests {
 
 	#[test]
 	fn session_exposes_version_and_steps_cleanly() {
-		assert_eq!(ashley_core_version(), "0.0.0");
+		assert_eq!(ashley_core_version(), env!("CARGO_PKG_VERSION"));
 
 		let session = LauncherSession::new();
 		let shown = session.step(InputEvent::PanelShown {
