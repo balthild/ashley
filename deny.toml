@@ -25,6 +25,9 @@ allow = [
 	"Unicode-3.0",
 	"MPL-2.0",
 ]
+# Allow GPL-3.0-or-later only on first-party workspace crates rather than globally.
+# First-party code can be relicensed freely, whereas strong-copyleft third-party
+# dependencies would restrict relicensing the build artifacts (unlike file-level MPL-2.0).
 exceptions = [
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-calc" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-match" },
