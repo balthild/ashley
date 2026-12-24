@@ -65,3 +65,12 @@ unused_workspace_dependencies = "allow"
 
 [profile.release]
 lto = "thin"
+
+[workspace.metadata.release]
+publish = false
+verify = false
+shared-version = true
+consolidate-commits = true
+tag-name = "v{{version}}"
+pre-release-commit-message = "chore: release version {{version}}"
+tag-message = "chore: release version {{version}}"
