@@ -71,15 +71,24 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 - **Global hotkey**: Uses Carbon `RegisterEventHotKey`, which fires over fullscreen Spaces without
   requiring Accessibility or Input Monitoring permissions.
-- **Bilingual app discovery**: Discovery reads `Info.plist`, modern
-  `Contents/Resources/InfoPlist.loctable` binary plists (used by system apps such as Finder and
-  Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8
-  `.strings`) across the system's preferred languages (`CFLocaleCopyPreferredLanguages`) plus
-  English and Chinese locales. The primary `title` resolves to the user's preferred localized name
-  (respecting `CFBundleDevelopmentRegion` when a bundle omits its base language from `loctable`),
-  `subtitle` carries the English name only when it differs from `title` (otherwise `None`), and all
-  distinct names remain searchable as aliases (suppressing duplicate `matched_alias` labels in
-  `ashley-core` when the matched alias already matches `subtitle`).
+- **Bilingual app discovery**: Discovery scans `/Applications`, `/System/Applications`,
+  `/System/Applications/Utilities`, `~/Applications`, and `Finder.app`, resolving both POSIX
+  symlinks and macOS Finder Aliases (`CFURL` bookmark resolution with `WithoutUIMask |
+  WithoutMountingMask` so offline volumes never prompt or hang) for both `.app` bundles and
+  subfolders while guarding against link cycles. Resolved target `.app` paths are stored in
+  `payload.path` and `icon_key` so icons load without alias badges. Bundle inspection handles all
+  three macOS `.app` layouts: standard deep bundles (`Contents/Info.plist` + `Contents/Resources`),
+  Apple Silicon wrapped iOS/iPadOS bundles (`WrappedBundle/Info.plist` + `WrappedBundle/`), and
+  shallow iOS-style bundles (`Info.plist` and `.lproj` at the bundle root, such as PlayCover apps).
+  Localization reads `Info.plist`, modern `InfoPlist.loctable` binary plists (used by system apps
+  such as Finder and Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists
+  or UTF-16/UTF-8 `.strings`) across the system's preferred languages
+  (`CFLocaleCopyPreferredLanguages`) plus English and Chinese locales. The primary `title` resolves
+  to the user's preferred localized name (respecting `CFBundleDevelopmentRegion` when a bundle omits
+  its base language from `loctable`), `subtitle` carries the English name only when it differs from
+  `title` (otherwise `None`), and all distinct names remain searchable as aliases (suppressing
+  duplicate `matched_alias` labels in `ashley-core` when the matched alias already matches
+  `subtitle`).
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles under
   `/System/Library/ExtensionKit/Extensions` and `System Settings.app/Contents/PlugIns` (requiring
   `allowsXAppleSystemPreferencesURLScheme`), plus third-party `.prefPane` bundles under

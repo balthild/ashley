@@ -8,13 +8,21 @@
 //! and all distinct English/Chinese names remain searchable as aliases.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
+use std::ptr::{self, NonNull};
 
 use ashley_core::{IndexRecord, ItemKind, ItemPayload};
-use objc2_core_foundation::{CFLocale, CFRetained, CFString, CFType};
+use objc2_core_foundation::{
+	CFBoolean, CFIndex, CFLocale, CFRetained, CFString, CFType, CFURL,
+	CFURLBookmarkResolutionOptions, CFURLPathStyle, kCFURLIsAliasFileKey,
+};
 use plist::Value;
+
+/// Maximum number of chained symlinks or Finder Aliases followed per entry.
+const MAX_LINK_HOPS: usize = 8;
 
 /// Preferred locales inspected for bilingual application and settings names.
 pub(crate) const LOCALES: &[&str] = &[
@@ -75,7 +83,7 @@ pub fn default_app_roots() -> Vec<PathBuf> {
 	];
 	if let Ok(home) = std::env::var("HOME") {
 		let user_apps = PathBuf::from(home).join("Applications");
-		if user_apps.is_dir() {
+		if resolve_dir_target(&user_apps).is_some() {
 			roots.push(user_apps);
 		}
 	}
@@ -113,6 +121,7 @@ fn discover_apps_in_for_languages(
 	let mut records = Vec::new();
 	let mut seen_ids: HashSet<String> = HashSet::new();
 	let mut seen_paths: HashSet<PathBuf> = HashSet::new();
+	let mut visited_dirs: HashMap<PathBuf, usize> = HashMap::new();
 
 	for root in roots {
 		scan_dir(
@@ -122,6 +131,7 @@ fn discover_apps_in_for_languages(
 			&mut records,
 			&mut seen_ids,
 			&mut seen_paths,
+			&mut visited_dirs,
 		);
 	}
 
@@ -135,11 +145,23 @@ fn scan_dir(
 	out: &mut Vec<IndexRecord>,
 	seen_ids: &mut HashSet<String>,
 	seen_paths: &mut HashSet<PathBuf>,
+	visited_dirs: &mut HashMap<PathBuf, usize>,
 ) {
 	if depth > 2 {
 		return;
 	}
-	let Ok(entries) = fs::read_dir(dir) else {
+	let Some(resolved_dir) = resolve_dir_target(dir) else {
+		return;
+	};
+	let canonical_dir = fs::canonicalize(&resolved_dir).unwrap_or_else(|_| resolved_dir.clone());
+	if let Some(&prev_depth) = visited_dirs.get(&canonical_dir)
+		&& prev_depth <= depth
+	{
+		return;
+	}
+	visited_dirs.insert(canonical_dir, depth);
+
+	let Ok(entries) = fs::read_dir(&resolved_dir) else {
 		return;
 	};
 
@@ -152,16 +174,16 @@ fn scan_dir(
 		if name.starts_with('.') {
 			continue;
 		}
-		if !path.is_dir() {
+		let Some(resolved) = resolve_dir_target(&path) else {
 			continue;
-		}
+		};
 
-		if name.ends_with(".app") {
-			let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+		if is_app_bundle_path(&resolved) || is_app_bundle_path(&path) {
+			let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
 			if !seen_paths.insert(canonical) {
 				continue;
 			}
-			if let Some(record) = inspect_app_bundle_for_languages(&path, preferred_languages)
+			if let Some(record) = inspect_app_bundle_for_languages(&resolved, preferred_languages)
 				&& seen_ids.insert(record.id.clone())
 			{
 				out.push(record);
@@ -169,32 +191,169 @@ fn scan_dir(
 		} else if depth < 2 {
 			// Recurse into vendor subfolders (for example `/Applications/Adobe Photoshop 2024`).
 			scan_dir(
-				&path,
+				&resolved,
 				depth + 1,
 				preferred_languages,
 				out,
 				seen_ids,
 				seen_paths,
+				visited_dirs,
 			);
 		}
 	}
 }
 
-/// Inspects a single `.app` bundle directory and produces a bilingual [`IndexRecord`].
+fn is_app_bundle_path(path: &Path) -> bool {
+	path
+		.extension()
+		.and_then(|ext| ext.to_str())
+		.is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+}
+
+/// Resolves a filesystem entry through any chain of POSIX symlinks and macOS
+/// Finder Aliases, returning the target directory path when it resolves to a
+/// directory.
 ///
-/// Returns `None` for pure background helpers (`LSBackgroundOnly = true`) or
-/// directories lacking a valid `Contents/Info.plist`.
+/// Regular directories are returned unchanged without calling CoreFoundation or
+/// canonicalizing APFS firmlinks.
+fn resolve_dir_target(path: &Path) -> Option<PathBuf> {
+	let mut current = path.to_path_buf();
+	for _ in 0..MAX_LINK_HOPS {
+		let file_type = fs::symlink_metadata(&current).ok()?.file_type();
+		if file_type.is_dir() {
+			return Some(current);
+		}
+		if file_type.is_symlink() {
+			let next = fs::canonicalize(&current).ok()?;
+			if next == current {
+				return None;
+			}
+			current = next;
+			continue;
+		}
+		if file_type.is_file() {
+			let next = resolve_finder_alias(&current)?;
+			if next == current {
+				return None;
+			}
+			current = next;
+			continue;
+		}
+		return None;
+	}
+	None
+}
+
+/// Resolves a macOS Finder Alias / bookmark file to its target filesystem path
+/// without showing UI prompts or mounting offline volumes.
+fn resolve_finder_alias(path: &Path) -> Option<PathBuf> {
+	let raw_bytes = path.as_os_str().as_bytes();
+	if raw_bytes.is_empty() {
+		return None;
+	}
+	let buf_len = CFIndex::try_from(raw_bytes.len()).ok()?;
+	// SAFETY: `raw_bytes` points to `buf_len` valid POSIX path bytes for the duration of this call.
+	let url =
+		unsafe { CFURL::from_file_system_representation(None, raw_bytes.as_ptr(), buf_len, false) }?;
+
+	// Fast metadata check via `kCFURLIsAliasFileKey` so ordinary non-alias files are never read.
+	// SAFETY: `kCFURLIsAliasFileKey` is an immutable CoreFoundation global constant.
+	let alias_key = unsafe { kCFURLIsAliasFileKey }?;
+	let mut prop_raw: *const c_void = ptr::null();
+	// SAFETY: `prop_raw` receives a retained CFTypeRef (or null) when `resource_property_for_key` returns true.
+	let ok = unsafe {
+		url.resource_property_for_key(
+			Some(alias_key),
+			(&raw mut prop_raw).cast::<c_void>(),
+			ptr::null_mut(),
+		)
+	};
+	if !ok {
+		return None;
+	}
+	let is_alias = NonNull::new(prop_raw.cast::<CFType>().cast_mut())
+		// SAFETY: `CFURLCopyResourcePropertyForKey` follows the Copy rule and transfers ownership to the caller.
+		.map(|ptr| unsafe { CFRetained::from_raw(ptr) })
+		.and_then(|value| value.downcast::<CFBoolean>().ok())
+		.is_some_and(|flag| flag.value());
+	if !is_alias {
+		return None;
+	}
+
+	// SAFETY: `url` is a valid file URL; a null error out-pointer omits error allocation.
+	let bookmark = unsafe { CFURL::new_bookmark_data_from_file(None, Some(&url), ptr::null_mut()) }?;
+
+	// Never display UI or trigger network/volume mounts during background app discovery.
+	let options = CFURLBookmarkResolutionOptions::CFURLBookmarkResolutionWithoutUIMask
+		| CFURLBookmarkResolutionOptions::CFURLBookmarkResolutionWithoutMountingMask;
+	// SAFETY: `bookmark` is valid CoreFoundation bookmark data; null out-pointers omit stale/error details.
+	let resolved_url = unsafe {
+		CFURL::new_by_resolving_bookmark_data(
+			None,
+			Some(&bookmark),
+			options,
+			None,
+			None,
+			ptr::null_mut(),
+			ptr::null_mut(),
+		)
+	}?;
+
+	let cf_path = resolved_url.file_system_path(CFURLPathStyle::CFURLPOSIXPathStyle)?;
+	let path_string = cf_path.to_string();
+	if path_string.is_empty() {
+		return None;
+	}
+	let normalized = path_string.trim_end_matches('/');
+	if normalized.is_empty() {
+		Some(PathBuf::from("/"))
+	} else {
+		Some(PathBuf::from(normalized))
+	}
+}
+
+/// Inspects a single `.app` bundle directory (or symlink / Finder Alias to one)
+/// and produces a bilingual [`IndexRecord`].
+///
+/// Supports standard macOS bundles (`Contents/Info.plist`), wrapped iOS/iPadOS
+/// bundles (`WrappedBundle/Info.plist`), and shallow iOS-style bundles
+/// (`Info.plist` at bundle root, such as PlayCover apps). Returns `None` for
+/// pure background helpers (`LSBackgroundOnly = true`) or directories lacking a
+/// valid `Info.plist`.
 pub fn inspect_app_bundle(bundle_path: &Path) -> Option<IndexRecord> {
 	let preferred_languages = system_preferred_languages();
-	inspect_app_bundle_for_languages(bundle_path, &preferred_languages)
+	let resolved = resolve_dir_target(bundle_path)?;
+	inspect_app_bundle_for_languages(&resolved, &preferred_languages)
+}
+
+/// Locates `(info_plist_path, resources_dir)` for standard macOS bundles,
+/// Apple Silicon wrapped iOS/iPadOS bundles, and shallow iOS-style bundles.
+fn resolve_bundle_layout(bundle_path: &Path) -> Option<(PathBuf, PathBuf)> {
+	let contents_dir = bundle_path.join("Contents");
+	let deep_plist = contents_dir.join("Info.plist");
+	if deep_plist.is_file() {
+		return Some((deep_plist, contents_dir.join("Resources")));
+	}
+
+	let wrapped_dir = bundle_path.join("WrappedBundle");
+	let wrapped_plist = wrapped_dir.join("Info.plist");
+	if wrapped_plist.is_file() {
+		return Some((wrapped_plist, wrapped_dir));
+	}
+
+	let shallow_plist = bundle_path.join("Info.plist");
+	if shallow_plist.is_file() {
+		return Some((shallow_plist, bundle_path.to_path_buf()));
+	}
+
+	None
 }
 
 fn inspect_app_bundle_for_languages(
 	bundle_path: &Path,
 	preferred_languages: &[String],
 ) -> Option<IndexRecord> {
-	let contents_dir = bundle_path.join("Contents");
-	let info_plist_path = contents_dir.join("Info.plist");
+	let (info_plist_path, resources_dir) = resolve_bundle_layout(bundle_path)?;
 	let info = Value::from_file(&info_plist_path).ok()?;
 	let dict = info.as_dictionary()?;
 
@@ -224,7 +383,6 @@ fn inspect_app_bundle_for_languages(
 		.or(info_name.as_deref())
 		.unwrap_or(&stem);
 
-	let resources_dir = contents_dir.join("Resources");
 	let query_locales = build_query_locales(preferred_languages);
 	let localized_entries = collect_localized_entries(&resources_dir, &query_locales);
 
@@ -951,5 +1109,262 @@ mod tests {
 		assert!(en_record.aliases.iter().any(|a| a == "鸣潮"));
 
 		let _ = fs::remove_dir_all(root);
+	}
+
+	fn create_finder_alias(target: &Path, alias_path: &Path) {
+		use objc2_core_foundation::CFURLBookmarkCreationOptions;
+
+		let target_bytes = target.as_os_str().as_bytes();
+		let target_url = unsafe {
+			CFURL::from_file_system_representation(
+				None,
+				target_bytes.as_ptr(),
+				CFIndex::try_from(target_bytes.len()).expect("target path length"),
+				target.is_dir(),
+			)
+		}
+		.expect("target CFURL");
+
+		let bookmark = unsafe {
+			CFURL::new_bookmark_data(
+				None,
+				Some(&target_url),
+				CFURLBookmarkCreationOptions::SuitableForBookmarkFile,
+				None,
+				None,
+				ptr::null_mut(),
+			)
+		}
+		.expect("create bookmark data");
+
+		let alias_bytes = alias_path.as_os_str().as_bytes();
+		let alias_url = unsafe {
+			CFURL::from_file_system_representation(
+				None,
+				alias_bytes.as_ptr(),
+				CFIndex::try_from(alias_bytes.len()).expect("alias path length"),
+				false,
+			)
+		}
+		.expect("alias CFURL");
+
+		let written = unsafe {
+			CFURL::write_bookmark_data_to_file(Some(&bookmark), Some(&alias_url), 0, ptr::null_mut())
+		};
+		assert!(written, "failed to write Finder alias at {alias_path:?}");
+	}
+
+	fn write_minimal_bundle(bundle_path: &Path, bundle_id: &str, display_name: &str) {
+		let contents = bundle_path.join("Contents");
+		fs::create_dir_all(&contents).expect("create bundle Contents");
+		let info = format!(
+			r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>{bundle_id}</string>
+	<key>CFBundleDisplayName</key><string>{display_name}</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+</dict></plist>"#
+		);
+		fs::write(contents.join("Info.plist"), info).expect("write Info.plist");
+	}
+
+	#[test]
+	fn discovers_symlinked_and_finder_aliased_apps_and_subfolders() {
+		use std::os::unix::fs::symlink;
+
+		let nonce = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.expect("system clock after epoch")
+			.as_nanos();
+		let sandbox = std::env::temp_dir().join(format!(
+			"ashley_links_test_{}_{}",
+			std::process::id(),
+			nonce
+		));
+		let targets_dir = sandbox.join("nix-store");
+		let apps_root = sandbox.join("Applications");
+		fs::create_dir_all(&targets_dir).expect("create targets dir");
+		fs::create_dir_all(&apps_root).expect("create apps root");
+
+		// 1. Direct symlink to an `.app` bundle (with `.app` suffix).
+		let sym_target = targets_dir.join("SymApp.app");
+		write_minimal_bundle(&sym_target, "com.example.symapp", "SymApp");
+		symlink(&sym_target, apps_root.join("SymApp.app")).expect("create app symlink");
+
+		// 2. Finder Alias to an `.app` bundle (like nix-darwin / home-manager `mkalias`).
+		let alias_target = targets_dir.join("AliasApp.app");
+		write_minimal_bundle(&alias_target, "com.example.aliasapp", "AliasApp");
+		let alias_file = apps_root.join("AliasApp.app");
+		create_finder_alias(&alias_target, &alias_file);
+		assert!(
+			alias_file.is_file(),
+			"Finder alias should be a regular file"
+		);
+
+		// 3. Finder Alias without `.app` suffix pointing to an `.app` bundle.
+		let renamed_target = targets_dir.join("RenamedTarget.app");
+		write_minimal_bundle(&renamed_target, "com.example.renamed", "RenamedTarget");
+		create_finder_alias(&renamed_target, &apps_root.join("RenamedTarget alias"));
+
+		// 4. Symlinked subfolder containing a Finder-aliased app.
+		let linked_folder_target = targets_dir.join("HomeManagerApps");
+		fs::create_dir_all(&linked_folder_target).expect("create linked folder");
+		let nested_target = targets_dir.join("NestedApp.app");
+		write_minimal_bundle(&nested_target, "com.example.nested", "NestedApp");
+		create_finder_alias(&nested_target, &linked_folder_target.join("NestedApp.app"));
+		symlink(&linked_folder_target, apps_root.join("Home Manager Apps"))
+			.expect("create folder symlink");
+
+		// 5. Finder-aliased subfolder containing an app.
+		let aliased_folder_target = targets_dir.join("AliasedFolder");
+		fs::create_dir_all(&aliased_folder_target).expect("create aliased folder");
+		let folder_app = aliased_folder_target.join("FolderApp.app");
+		write_minimal_bundle(&folder_app, "com.example.folderapp", "FolderApp");
+		create_finder_alias(&aliased_folder_target, &apps_root.join("Aliased Folder"));
+
+		// 6. Duplicate alias pointing to an already-discovered app must deduplicate.
+		create_finder_alias(&sym_target, &apps_root.join("SymApp Duplicate.app"));
+
+		// 7. Broken symlink, broken Finder alias, regular file, and symlink cycle must be ignored safely.
+		symlink(
+			targets_dir.join("Missing.app"),
+			apps_root.join("BrokenSym.app"),
+		)
+		.expect("create broken symlink");
+		let ephemeral_target = targets_dir.join("Ephemeral.app");
+		write_minimal_bundle(&ephemeral_target, "com.example.ephemeral", "Ephemeral");
+		create_finder_alias(&ephemeral_target, &apps_root.join("BrokenAlias.app"));
+		fs::remove_dir_all(&ephemeral_target).expect("remove ephemeral target");
+		fs::write(apps_root.join("README.txt"), "not an alias").expect("write regular file");
+		symlink(&apps_root, apps_root.join("Loop")).expect("create symlink cycle");
+
+		let records =
+			discover_apps_in_for_languages(std::slice::from_ref(&apps_root), &["en-US".to_owned()]);
+		let ids: HashSet<&str> = records.iter().map(|r| r.id.as_str()).collect();
+
+		assert_eq!(records.len(), 5, "unexpected records: {records:?}");
+		assert!(ids.contains("app:com.example.symapp"));
+		assert!(ids.contains("app:com.example.aliasapp"));
+		assert!(ids.contains("app:com.example.renamed"));
+		assert!(ids.contains("app:com.example.nested"));
+		assert!(ids.contains("app:com.example.folderapp"));
+
+		// Resolved target bundle path is stored in payload and icon_key (avoiding alias badges).
+		let alias_record = records
+			.iter()
+			.find(|r| r.id == "app:com.example.aliasapp")
+			.expect("alias record");
+		let expected_canonical = fs::canonicalize(&alias_target).expect("canonical alias target");
+		let expected_str = expected_canonical.to_string_lossy().into_owned();
+		assert_eq!(alias_record.icon_key, format!("app:{expected_str}"));
+		assert_eq!(
+			alias_record.payload,
+			ItemPayload::App {
+				bundle_id: Some("com.example.aliasapp".into()),
+				path: expected_str,
+			}
+		);
+
+		// Direct `inspect_app_bundle` also resolves Finder aliases.
+		let inspected = inspect_app_bundle(&alias_file).expect("inspect Finder alias directly");
+		assert_eq!(inspected.id, "app:com.example.aliasapp");
+
+		let _ = fs::remove_dir_all(sandbox);
+	}
+
+	#[test]
+	fn inspects_shallow_and_wrapped_ios_bundles() {
+		use std::os::unix::fs::symlink;
+
+		let nonce = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.expect("system clock after epoch")
+			.as_nanos();
+		let sandbox =
+			std::env::temp_dir().join(format!("ashley_ios_test_{}_{}", std::process::id(), nonce));
+		fs::create_dir_all(&sandbox).expect("create sandbox");
+
+		// 1. Shallow iOS-style bundle (PlayCover layout: root `Info.plist` + root `.lproj`).
+		let shallow_app = sandbox.join("绝区零.app");
+		fs::create_dir_all(shallow_app.join("en.lproj")).expect("create shallow en.lproj");
+		fs::create_dir_all(shallow_app.join("zh-Hans.lproj")).expect("create shallow zh-Hans.lproj");
+		fs::write(
+			shallow_app.join("Info.plist"),
+			r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>com.example.zzz</string>
+	<key>CFBundleDisplayName</key><string>绝区零</string>
+	<key>CFBundleName</key><string>ZenlessZoneZero</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+</dict></plist>"#,
+		)
+		.expect("write shallow Info.plist");
+		fs::write(
+			shallow_app.join("en.lproj/InfoPlist.strings"),
+			"\"CFBundleDisplayName\" = \"Zenless Zone Zero\";",
+		)
+		.expect("write en strings");
+		fs::write(
+			shallow_app.join("zh-Hans.lproj/InfoPlist.strings"),
+			"\"CFBundleDisplayName\" = \"绝区零\";",
+		)
+		.expect("write zh-Hans strings");
+
+		// 2. Wrapped iOS/iPadOS bundle (`WrappedBundle -> Wrapper/Inner.app`).
+		let wrapped_app = sandbox.join("WrappedApp.app");
+		let inner_app = wrapped_app.join("Wrapper").join("WrappedApp.app");
+		fs::create_dir_all(inner_app.join("zh-Hans.lproj")).expect("create wrapped inner dir");
+		symlink("Wrapper/WrappedApp.app", wrapped_app.join("WrappedBundle"))
+			.expect("create WrappedBundle symlink");
+		fs::write(
+			inner_app.join("Info.plist"),
+			r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>com.example.wrapped</string>
+	<key>CFBundleDisplayName</key><string>Wrapped App</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+</dict></plist>"#,
+		)
+		.expect("write wrapped Info.plist");
+		fs::write(
+			inner_app.join("zh-Hans.lproj/InfoPlist.strings"),
+			"\"CFBundleDisplayName\" = \"封装应用\";",
+		)
+		.expect("write wrapped zh-Hans strings");
+
+		let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
+		let records = discover_apps_in_for_languages(std::slice::from_ref(&sandbox), &zh_hans);
+		assert_eq!(records.len(), 2, "unexpected records: {records:?}");
+
+		let zzz = records
+			.iter()
+			.find(|r| r.id == "app:com.example.zzz")
+			.expect("shallow iOS app should be discovered");
+		assert_eq!(zzz.title, "绝区零");
+		assert_eq!(zzz.subtitle.as_deref(), Some("Zenless Zone Zero"));
+		assert!(zzz.aliases.iter().any(|a| a == "Zenless Zone Zero"));
+		assert!(zzz.aliases.iter().any(|a| a == "ZenlessZoneZero"));
+
+		let wrapped = records
+			.iter()
+			.find(|r| r.id == "app:com.example.wrapped")
+			.expect("wrapped iOS app should be discovered");
+		assert_eq!(wrapped.title, "封装应用");
+		assert_eq!(wrapped.subtitle.as_deref(), Some("Wrapped App"));
+		// Outer `.app` bundle path is preserved for launching and icon lookup.
+		let expected_wrapped_path = wrapped_app.to_string_lossy().into_owned();
+		assert_eq!(wrapped.icon_key, format!("app:{expected_wrapped_path}"));
+		assert_eq!(
+			wrapped.payload,
+			ItemPayload::App {
+				bundle_id: Some("com.example.wrapped".into()),
+				path: expected_wrapped_path,
+			}
+		);
+
+		let _ = fs::remove_dir_all(sandbox);
 	}
 }
