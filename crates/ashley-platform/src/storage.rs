@@ -269,10 +269,21 @@ mod tests {
 
 		let mut frec = FrecencyStore::new();
 		frec.record_use("app:com.apple.finder", 123_456);
-		frec.record_use("app:com.apple.finder", 123_500);
+		frec.record_use_for_query("app:com.apple.finder", "fin", 123_500);
 		save_frecency_to(&frecency_path, &frec).unwrap();
 		let loaded = load_frecency_from(&frecency_path).unwrap();
 		assert_eq!(loaded, frec);
+
+		// Legacy frecency.json files without `query_entries` deserialize cleanly.
+		let legacy_frecency_path = dir.join("frecency-legacy.json");
+		fs::write(
+			&legacy_frecency_path,
+			r#"{"entries":{"app:com.apple.finder":{"count":2,"last_used_secs":123500}}}"#,
+		)
+		.unwrap();
+		let legacy = load_frecency_from(&legacy_frecency_path).unwrap();
+		assert_eq!(legacy.get("app:com.apple.finder").unwrap().count, 2);
+		assert_eq!(legacy.get_for_query("app:com.apple.finder", "fin"), None);
 
 		let history_path = dir.join("history.json");
 		assert_eq!(

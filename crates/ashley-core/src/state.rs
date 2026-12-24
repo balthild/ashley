@@ -930,7 +930,9 @@ impl LauncherState {
 				let record = hit.record;
 				match (action_id, &record.payload) {
 					(ACTION_LAUNCH_APP, ItemPayload::App { bundle_id, path }) => {
-						self.frecency.record_use(&record.id, now_secs);
+						self
+							.frecency
+							.record_use_for_query(&record.id, &self.query, now_secs);
 						// Restore the previous app's input source before activating the target app.
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::LaunchApp {
@@ -942,7 +944,9 @@ impl LauncherState {
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_FOCUS_WINDOW, ItemPayload::Window { window_id, pid, .. }) => {
-						self.frecency.record_use(&record.id, now_secs);
+						self
+							.frecency
+							.record_use_for_query(&record.id, &self.query, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::FocusWindow {
 							window_id: *window_id,
@@ -953,7 +957,9 @@ impl LauncherState {
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_OPEN_FILE, ItemPayload::File { path, .. }) => {
-						self.frecency.record_use(&record.id, now_secs);
+						self
+							.frecency
+							.record_use_for_query(&record.id, &self.query, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::OpenFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
@@ -969,7 +975,9 @@ impl LauncherState {
 								.map(|path| Effect::OpenFile { path: path.clone() })
 						};
 						if let Some(effect) = effect {
-							self.frecency.record_use(&record.id, now_secs);
+							self
+								.frecency
+								.record_use_for_query(&record.id, &self.query, now_secs);
 							self.restore_input_source_if_needed(effects);
 							effects.push(effect);
 							effects.push(Effect::PersistFrecency);
@@ -985,7 +993,9 @@ impl LauncherState {
 							..
 						},
 					) => {
-						self.frecency.record_use(&record.id, now_secs);
+						self
+							.frecency
+							.record_use_for_query(&record.id, &self.query, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::EjectDisk {
 							mount_point: mount_point.clone(),
@@ -1005,7 +1015,9 @@ impl LauncherState {
 							path: Some(path), ..
 						},
 					) => {
-						self.frecency.record_use(&record.id, now_secs);
+						self
+							.frecency
+							.record_use_for_query(&record.id, &self.query, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::RevealFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
@@ -1047,7 +1059,9 @@ impl LauncherState {
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_RUN_COMMAND, ItemPayload::Command { command_id }) => {
-						self.frecency.record_use(&record.id, now_secs);
+						self
+							.frecency
+							.record_use_for_query(&record.id, &self.query, now_secs);
 						effects.push(Effect::PersistFrecency);
 						self.record_indexed_history(&record, effects);
 						match command_id.as_str() {
@@ -1595,6 +1609,14 @@ mod tests {
 			]
 		);
 		assert_eq!(state.frecency().get("com.tencent.weread").unwrap().count, 1);
+		assert_eq!(
+			state
+				.frecency()
+				.get_for_query("com.tencent.weread", "wx")
+				.unwrap()
+				.count,
+			1
+		);
 		assert_eq!(state.history().queries(), &["wx"]);
 	}
 
@@ -3511,5 +3533,65 @@ mod tests {
 				end: "計算".len() as u32,
 			}]
 		);
+	}
+
+	#[test]
+	fn replay_query_aware_frecency_keeps_per_query_winners_separate() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record(
+				"com.apple.systempreferences",
+				"System Settings",
+				&["系统设置"],
+			)],
+			now_secs: 1_000,
+		});
+
+		// Pick Ashley Settings 10 times via "ash".
+		for i in 0..10 {
+			let t = 1_000 + i * 10;
+			let _ = state.step(InputEvent::PanelShown {
+				now_secs: t,
+				current_input_source: None,
+			});
+			let (view, _) = state.step(InputEvent::QueryChanged {
+				text: "ash".into(),
+				now_secs: t + 1,
+			});
+			assert_eq!(view.results[0].title, "Ashley Settings");
+			let _ = state.step(InputEvent::Confirm { now_secs: t + 2 });
+		}
+
+		// Pick System Settings 3 times via "set".
+		for i in 0..3 {
+			let t = 1_200 + i * 10;
+			let _ = state.step(InputEvent::PanelShown {
+				now_secs: t,
+				current_input_source: None,
+			});
+			let (view, _) = state.step(InputEvent::QueryChanged {
+				text: "set".into(),
+				now_secs: t + 1,
+			});
+			let idx = view
+				.results
+				.iter()
+				.position(|row| row.title == "System Settings")
+				.expect("System Settings row");
+			let _ = state.step(InputEvent::SelectIndex { index: idx as u32 });
+			let _ = state.step(InputEvent::Confirm { now_secs: t + 2 });
+		}
+
+		// Searching "set" now ranks System Settings above Ashley Settings despite lower global count.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 1_300,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "set".into(),
+			now_secs: 1_301,
+		});
+		assert_eq!(view.results[0].title, "System Settings");
+		assert_eq!(view.results[1].title, "Ashley Settings");
 	}
 }

@@ -117,10 +117,16 @@ pub struct FrecencyEntry {
 ///
 /// Scores depend solely on local confirmation count and elapsed time buckets
 /// supplied by the caller (`now_secs`), so ranking stays explainable and
-/// deterministic in tests.
+/// deterministic in tests. Non-empty search queries combine a bounded global
+/// frecency bonus with a stronger query-aware affinity bonus (exact match or
+/// shared prefix) so selections made under one query do not hijack unrelated
+/// queries.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FrecencyStore {
 	entries: HashMap<String, FrecencyEntry>,
+	#[serde(skip_serializing_if = "HashMap::is_empty")]
+	query_entries: HashMap<String, HashMap<String, FrecencyEntry>>,
 }
 
 const SECS_PER_HOUR: u64 = 3_600;
@@ -128,11 +134,32 @@ const SECS_PER_DAY: u64 = 86_400;
 const SECS_PER_WEEK: u64 = 7 * SECS_PER_DAY;
 const SECS_PER_MONTH: u64 = 30 * SECS_PER_DAY;
 
-/// Upper bound on the frecency tie-breaking bonus added to non-empty query match scores.
+/// Upper bound on the global frecency bonus added to non-empty query match scores.
 ///
-/// Keeping this bounded prevents a frequently used item with a weak fuzzy match
-/// from outranking a crisp prefix match on a different item.
-const MAX_QUERY_FRECENCY_BONUS: u32 = 36;
+/// Kept low so an item frequently launched via one query does not override an
+/// item that matches the current query or has explicit affinity for it.
+const MAX_GLOBAL_QUERY_BONUS: u32 = 16;
+
+/// Upper bound on the affinity bonus when the current query exactly matches a
+/// recorded query for the candidate item.
+const MAX_EXACT_QUERY_AFFINITY_BONUS: u32 = 40;
+
+/// Upper bound on the affinity bonus when the current query shares a prefix
+/// relationship with a recorded query for the candidate item.
+const MAX_PREFIX_QUERY_AFFINITY_BONUS: u32 = 24;
+
+/// Minimum character length required on both sides before prefix affinity
+/// applies, avoiding noisy cross-talk from single-character queries.
+const MIN_PREFIX_AFFINITY_CHARS: usize = 2;
+
+/// Maximum UTF-8 byte length of a normalized query recorded for query affinity.
+const MAX_RECORDED_QUERY_BYTES: usize = 64;
+
+/// Maximum distinct queries retained per item in [`FrecencyStore`].
+const MAX_QUERIES_PER_ITEM: usize = 16;
+
+/// Maximum distinct items retained in the per-query affinity table.
+const MAX_QUERY_TRACKED_ITEMS: usize = 500;
 
 impl FrecencyStore {
 	/// Creates an empty frecency store.
@@ -140,25 +167,78 @@ impl FrecencyStore {
 		Self::default()
 	}
 
-	/// Records a user confirmation of `item_id` at `now_secs`.
+	/// Records a global user confirmation of `item_id` at `now_secs`.
 	pub fn record_use(&mut self, item_id: &str, now_secs: u64) {
-		let entry = self
-			.entries
-			.entry(item_id.to_owned())
-			.or_insert(FrecencyEntry {
-				count: 0,
-				last_used_secs: now_secs,
-			});
-		entry.count = entry.count.saturating_add(1);
-		entry.last_used_secs = entry.last_used_secs.max(now_secs);
+		record_entry(&mut self.entries, item_id, now_secs);
 	}
 
-	/// Returns the stored usage record for `item_id`, if any.
+	/// Records a user confirmation of `item_id` made under `query` at `now_secs`.
+	///
+	/// Always updates the global usage count. When `query` is non-empty after
+	/// normalization (and within the stored length cap), also records per-query
+	/// affinity for `(item_id, normalized_query)`.
+	pub fn record_use_for_query(&mut self, item_id: &str, query: &str, now_secs: u64) {
+		self.record_use(item_id, now_secs);
+
+		let normalized = normalize_frecency_query(query);
+		if normalized.is_empty() || normalized.len() > MAX_RECORDED_QUERY_BYTES {
+			return;
+		}
+
+		let per_item = self.query_entries.entry(item_id.to_owned()).or_default();
+		record_entry(per_item, &normalized, now_secs);
+
+		if per_item.len() > MAX_QUERIES_PER_ITEM
+			&& let Some(victim) = per_item
+				.iter()
+				.filter(|(q, _)| q.as_str() != normalized.as_str())
+				.min_by(|(qa, ea), (qb, eb)| {
+					entry_raw_score(**ea, now_secs)
+						.cmp(&entry_raw_score(**eb, now_secs))
+						.then_with(|| ea.last_used_secs.cmp(&eb.last_used_secs))
+						.then_with(|| ea.count.cmp(&eb.count))
+						.then_with(|| qa.cmp(qb))
+				})
+				.map(|(q, _)| q.clone())
+		{
+			per_item.remove(&victim);
+		}
+
+		if self.query_entries.len() > MAX_QUERY_TRACKED_ITEMS
+			&& let Some(victim_item) = self
+				.query_entries
+				.iter()
+				.filter(|(id, _)| id.as_str() != item_id)
+				.min_by(|(id_a, queries_a), (id_b, queries_b)| {
+					item_query_summary(queries_a, now_secs)
+						.cmp(&item_query_summary(queries_b, now_secs))
+						.then_with(|| id_a.cmp(id_b))
+				})
+				.map(|(id, _)| id.clone())
+		{
+			self.query_entries.remove(&victim_item);
+		}
+	}
+
+	/// Returns the stored global usage record for `item_id`, if any.
 	pub fn get(&self, item_id: &str) -> Option<FrecencyEntry> {
 		self.entries.get(item_id).copied()
 	}
 
-	/// Computes the raw transparent frecency score at `now_secs`.
+	/// Returns the stored query-specific usage record for `(item_id, query)`, if any.
+	pub fn get_for_query(&self, item_id: &str, query: &str) -> Option<FrecencyEntry> {
+		let normalized = normalize_frecency_query(query);
+		if normalized.is_empty() {
+			return None;
+		}
+		self
+			.query_entries
+			.get(item_id)
+			.and_then(|per_item| per_item.get(&normalized))
+			.copied()
+	}
+
+	/// Computes the raw transparent global frecency score at `now_secs`.
 	///
 	/// Formula: `recency_bucket_weight * count`, where buckets are:
 	/// - `< 1 hour`: 100
@@ -170,31 +250,135 @@ impl FrecencyStore {
 		let Some(entry) = self.entries.get(item_id) else {
 			return 0;
 		};
-		let age = now_secs.saturating_sub(entry.last_used_secs);
-		let bucket_weight: u32 = if age < SECS_PER_HOUR {
-			100
-		} else if age < SECS_PER_DAY {
-			70
-		} else if age < SECS_PER_WEEK {
-			40
-		} else if age < SECS_PER_MONTH {
-			20
-		} else {
-			10
-		};
-		bucket_weight.saturating_mul(entry.count)
+		entry_raw_score(*entry, now_secs)
 	}
 
-	/// Computes the bounded tie-break bonus added to non-empty query scores.
-	pub fn query_bonus(&self, item_id: &str, now_secs: u64) -> u32 {
-		let raw = self.score(item_id, now_secs);
-		if raw == 0 {
-			return 0;
+	/// Computes the bounded bonus added to non-empty query match scores.
+	///
+	/// Combines a small global frecency bonus with a stronger query-affinity
+	/// bonus derived from exact matches or shared prefixes against queries
+	/// previously used to select `item_id`.
+	pub fn query_bonus(&self, item_id: &str, query: &str, now_secs: u64) -> u32 {
+		let global = global_query_bonus(self.score(item_id, now_secs));
+		let Some(per_item) = self.query_entries.get(item_id) else {
+			return global;
+		};
+
+		let normalized = normalize_frecency_query(query);
+		if normalized.is_empty() {
+			return global;
 		}
-		// Logarithmic-ish stepped compression onto 1..=MAX_QUERY_FRECENCY_BONUS.
-		let scaled = (raw / 25).saturating_add(4);
-		scaled.min(MAX_QUERY_FRECENCY_BONUS)
+
+		let q_chars = normalized.chars().count();
+		let mut best_affinity = 0u32;
+
+		for (recorded_query, entry) in per_item {
+			let raw = entry_raw_score(*entry, now_secs);
+			if raw == 0 {
+				continue;
+			}
+			if recorded_query == &normalized {
+				best_affinity = best_affinity.max(exact_affinity_bonus(raw));
+				continue;
+			}
+
+			let rec_chars = recorded_query.chars().count();
+			let shorter = q_chars.min(rec_chars);
+			if shorter >= MIN_PREFIX_AFFINITY_CHARS
+				&& (recorded_query.starts_with(normalized.as_str())
+					|| normalized.starts_with(recorded_query.as_str()))
+			{
+				let longer = q_chars.max(rec_chars) as u64;
+				let scaled_raw =
+					((u64::from(raw) * shorter as u64) / longer).min(u64::from(u32::MAX)) as u32;
+				best_affinity = best_affinity.max(prefix_affinity_bonus(scaled_raw));
+			}
+		}
+
+		global.saturating_add(best_affinity)
 	}
+}
+
+fn record_entry(map: &mut HashMap<String, FrecencyEntry>, key: &str, now_secs: u64) {
+	let entry = map.entry(key.to_owned()).or_insert(FrecencyEntry {
+		count: 0,
+		last_used_secs: now_secs,
+	});
+	entry.count = entry.count.saturating_add(1);
+	entry.last_used_secs = entry.last_used_secs.max(now_secs);
+}
+
+fn entry_raw_score(entry: FrecencyEntry, now_secs: u64) -> u32 {
+	let age = now_secs.saturating_sub(entry.last_used_secs);
+	let bucket_weight: u32 = if age < SECS_PER_HOUR {
+		100
+	} else if age < SECS_PER_DAY {
+		70
+	} else if age < SECS_PER_WEEK {
+		40
+	} else if age < SECS_PER_MONTH {
+		20
+	} else {
+		10
+	};
+	bucket_weight.saturating_mul(entry.count)
+}
+
+fn global_query_bonus(raw: u32) -> u32 {
+	if raw == 0 {
+		return 0;
+	}
+	(raw / 50).saturating_add(2).min(MAX_GLOBAL_QUERY_BONUS)
+}
+
+fn exact_affinity_bonus(raw: u32) -> u32 {
+	if raw == 0 {
+		return 0;
+	}
+	(raw / 20)
+		.saturating_add(8)
+		.min(MAX_EXACT_QUERY_AFFINITY_BONUS)
+}
+
+fn prefix_affinity_bonus(scaled_raw: u32) -> u32 {
+	if scaled_raw == 0 {
+		return 0;
+	}
+	(scaled_raw / 25)
+		.saturating_add(4)
+		.min(MAX_PREFIX_QUERY_AFFINITY_BONUS)
+}
+
+fn item_query_summary(queries: &HashMap<String, FrecencyEntry>, now_secs: u64) -> (u64, u32) {
+	let mut max_last_used = 0u64;
+	let mut max_raw = 0u32;
+	for entry in queries.values() {
+		max_last_used = max_last_used.max(entry.last_used_secs);
+		max_raw = max_raw.max(entry_raw_score(*entry, now_secs));
+	}
+	(max_last_used, max_raw)
+}
+
+fn normalize_frecency_query(query: &str) -> String {
+	let mut out = String::with_capacity(query.len());
+	let mut prev_space = true;
+	for ch in query.chars() {
+		if ch.is_whitespace() {
+			if !prev_space {
+				out.push(' ');
+				prev_space = true;
+			}
+		} else {
+			for lower in ch.to_lowercase() {
+				out.push(lower);
+			}
+			prev_space = false;
+		}
+	}
+	if out.ends_with(' ') {
+		out.pop();
+	}
+	out
 }
 
 /// Compiled entry pairing an [`IndexRecord`] with prebuilt pinyin [`TextGraph`]s.
@@ -574,7 +758,7 @@ fn score_compiled_record(
 	}
 
 	let alias_idx = best_alias_idx?;
-	let bonus = frecency.query_bonus(&compiled.record.id, now_secs);
+	let bonus = frecency.query_bonus(&compiled.record.id, query, now_secs);
 
 	let (title_spans, matched_alias, alias_spans) = if alias_idx == 0 {
 		(best_spans, None, Vec::new())
@@ -844,5 +1028,111 @@ mod tests {
 				.collect::<Vec<_>>(),
 			vec!["win:1"]
 		);
+	}
+
+	#[test]
+	fn query_aware_frecency_prefers_query_matched_item_over_globally_hot_item() {
+		let mut index = SearchIndex::new();
+		index.set_apps(vec![sample_app(
+			"com.apple.systempreferences",
+			"System Settings",
+			&["系统设置"],
+		)]);
+
+		let mut frec = FrecencyStore::new();
+		for i in 0..10 {
+			frec.record_use_for_query("cmd:open-settings", "ash", 1_000 + i);
+		}
+		for i in 0..3 {
+			frec.record_use_for_query("com.apple.systempreferences", "set", 1_100 + i);
+		}
+
+		let set_hits = index.search(
+			"set",
+			MatchConfig::default(),
+			&frec,
+			1_200,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(set_hits[0].record.title, "System Settings");
+		assert_eq!(set_hits[1].record.title, "Ashley Settings");
+
+		let ash_hits = index.search(
+			"ash",
+			MatchConfig::default(),
+			&frec,
+			1_200,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(ash_hits[0].record.title, "Ashley Settings");
+	}
+
+	#[test]
+	fn query_aware_frecency_applies_prefix_affinity_with_min_length_guard() {
+		let mut frec = FrecencyStore::new();
+		for i in 0..3 {
+			frec.record_use_for_query("app:sys", "sett", 1_000 + i);
+		}
+		for i in 0..10 {
+			frec.record_use_for_query("cmd:ashley", "ash", 1_000 + i);
+		}
+
+		// Shorter query `"set"` inherits prefix affinity from recorded `"sett"`,
+		// and longer query `"setting"` inherits from `"sett"`.
+		let sys_set = frec.query_bonus("app:sys", "set", 1_100);
+		let sys_setting = frec.query_bonus("app:sys", "setting", 1_100);
+		let sys_exact = frec.query_bonus("app:sys", "sett", 1_100);
+		let ash_set = frec.query_bonus("cmd:ashley", "set", 1_100);
+		assert!(sys_exact > sys_set);
+		assert!(sys_set > ash_set);
+		assert!(sys_setting > ash_set);
+
+		// Single-character queries do not inherit prefix affinity from longer queries.
+		let sys_single = frec.query_bonus("app:sys", "s", 1_100);
+		let sys_unrelated = frec.query_bonus("app:sys", "xyz", 1_100);
+		assert_eq!(sys_single, sys_unrelated);
+
+		// Single-character recorded queries only match exact single-character lookups.
+		let mut single_rec = FrecencyStore::new();
+		single_rec.record_use_for_query("app:safari", "s", 1_000);
+		assert!(
+			single_rec.query_bonus("app:safari", "s", 1_100)
+				> single_rec.query_bonus("app:safari", "sa", 1_100)
+		);
+		assert_eq!(
+			single_rec.query_bonus("app:safari", "sa", 1_100),
+			single_rec.query_bonus("app:safari", "xyz", 1_100)
+		);
+	}
+
+	#[test]
+	fn query_aware_frecency_normalizes_and_enforces_per_item_cap() {
+		let mut frec = FrecencyStore::new();
+		frec.record_use_for_query("app:sys", "  SET   Now  ", 1_000);
+		frec.record_use_for_query("app:sys", "set now", 1_005);
+		assert_eq!(
+			frec.get_for_query("app:sys", "SET now"),
+			Some(FrecencyEntry {
+				count: 2,
+				last_used_secs: 1_005,
+			})
+		);
+
+		// Empty and oversized queries update global count without adding query entries.
+		frec.record_use_for_query("app:sys", "   ", 1_010);
+		let oversized = "a".repeat(MAX_RECORDED_QUERY_BYTES + 1);
+		frec.record_use_for_query("app:sys", &oversized, 1_011);
+		assert_eq!(frec.get("app:sys").unwrap().count, 4);
+		assert_eq!(frec.get_for_query("app:sys", &oversized), None);
+
+		// Exceeding MAX_QUERIES_PER_ITEM evicts the weakest query while retaining hot queries.
+		for i in 0..(MAX_QUERIES_PER_ITEM + 5) {
+			frec.record_use_for_query("app:sys", &format!("q{i:02}"), 2_000 + i as u64);
+		}
+		assert_eq!(frec.query_entries["app:sys"].len(), MAX_QUERIES_PER_ITEM);
+		// `"set now"` had count 2, so it survives eviction against single-use queries.
+		assert!(frec.get_for_query("app:sys", "set now").is_some());
 	}
 }

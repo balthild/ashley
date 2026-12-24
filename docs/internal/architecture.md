@@ -97,7 +97,10 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
   aliases are scored with `nucleo-matcher` on a calibrated score scale, and each item keeps the
   highest score across its aliases.
 - **Transparent frecency**: Local selection frequency and recency break ties deterministically with
-  no hidden suggestion feeds.
+  no hidden suggestion feeds. Non-empty queries combine a low-cap global frecency bonus with a
+  higher-cap query-affinity bonus (exact match or shared prefix of at least two characters against
+  previously confirmed queries, bounded per item and overall) so frequent launches under one query
+  do not override selections learned under a different query.
 
 ### Dictionary Model
 
