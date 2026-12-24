@@ -57,7 +57,7 @@ struct ContentView: View {
 					.foregroundStyle(.white)
 					.padding(.horizontal, 8)
 					.padding(.vertical, 3)
-					.background(Color.accentColor, in: Capsule())
+					.background(PanelPalette.modePillFill, in: Capsule())
 			}
 
 			SearchField(
