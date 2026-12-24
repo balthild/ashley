@@ -112,7 +112,7 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout) when trusted, so
   minimised and off-Space windows are discovered and helper windows are filtered out. When Screen
   Recording permission is granted (optional, exposed via `CGPreflightScreenCaptureAccess` /
-  `CGRequestScreenCaptureAccess` in Settings under `macOS Permissions`), native WindowServer
+  `CGRequestScreenCaptureAccess` in Settings under `Permissions`), native WindowServer
   `kCGWindowName` titles take precedence over `AXTitle` so Chromium browsers report clean
   Mission-Control page titles instead of screen-reader `AXTitle` strings carrying memory alerts or
   app-name suffixes; missing or ungranted `kCGWindowName` entries fall back to `AXTitle`. On summon,

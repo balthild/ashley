@@ -151,19 +151,11 @@ private struct SettingsView: View {
 						if let group = activeGroup(in: schema) {
 							Form {
 								ForEach(group.sections, id: \.id) { section in
-									Section(section.title) {
-										ForEach(section.fields, id: \.key) { field in
-											SettingFieldRow(field: field) { newValue in
-												controller.dispatch(
-													.updateSetting(key: field.key, value: newValue)
-												)
-											}
-										}
-									}
+									sectionView(for: section)
 								}
 
 								if group.id == "general" {
-									Section("macOS Permissions") {
+									Section("Permissions") {
 										accessibilityRow
 										screenRecordingRow
 									}
@@ -187,10 +179,49 @@ private struct SettingsView: View {
 		.frame(minWidth: 540, minHeight: 380)
 	}
 
+	@ViewBuilder
+	private func sectionView(for section: SettingSection) -> some View {
+		let hasTitle = !section.title.isEmpty
+		let description = section.description.flatMap { $0.isEmpty ? nil : $0 }
+
+		if !hasTitle && description == nil {
+			Section {
+				sectionFields(section.fields)
+			}
+		} else {
+			Section {
+				sectionFields(section.fields)
+			} header: {
+				VStack(alignment: .leading, spacing: 2) {
+					if hasTitle {
+						Text(section.title)
+					}
+					if let description {
+						Text(description)
+							.font(.caption)
+							.fontWeight(.regular)
+							.foregroundStyle(.secondary)
+					}
+				}
+			}
+		}
+	}
+
+	@ViewBuilder
+	private func sectionFields(_ fields: [SettingField]) -> some View {
+		ForEach(fields, id: \.key) { field in
+			SettingFieldRow(field: field) { newValue in
+				controller.dispatch(
+					.updateSetting(key: field.key, value: newValue)
+				)
+			}
+		}
+	}
+
 	private var accessibilityRow: some View {
 		HStack {
 			VStack(alignment: .leading, spacing: 2) {
-				Text("Accessibility Access")
+				Text("Accessibility")
 				Text("Required to enumerate titles and switch windows across Spaces.")
 					.font(.caption)
 					.foregroundStyle(.secondary)
@@ -205,7 +236,7 @@ private struct SettingsView: View {
 				.foregroundStyle(.green)
 				.font(.system(size: 12, weight: .medium))
 			} else {
-				Button("Grant Permission…") {
+				Button("Grant…") {
 					controller.requestAccessibilityPermission()
 					if let url = URL(
 						string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -235,7 +266,7 @@ private struct SettingsView: View {
 				.foregroundStyle(.green)
 				.font(.system(size: 12, weight: .medium))
 			} else {
-				Button("Grant Permission…") {
+				Button("Grant…") {
 					controller.requestScreenRecordingPermission()
 					if let url = URL(
 						string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
@@ -539,8 +570,8 @@ private struct StringListSettingRow: View {
 			HStack(spacing: 6) {
 				PaddedTextField(
 					text: $newEntry,
-					placeholder: "Add entry…",
-					accessibilityLabel: "Add entry",
+					placeholder: "New entry…",
+					accessibilityLabel: "New entry",
 					onSubmit: {
 						appendNewEntry()
 					}

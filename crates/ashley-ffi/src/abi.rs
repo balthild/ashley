@@ -536,8 +536,10 @@ impl From<core::SettingField> for SettingField {
 pub struct SettingSection {
 	/// Stable section identifier within its group.
 	pub id: String,
-	/// Heading rendered above this form section.
+	/// Optional heading rendered above this form section (empty omits the header).
 	pub title: String,
+	/// Optional subtitle rendered below the section heading.
+	pub description: Option<String>,
 	/// Ordered fields in this section.
 	pub fields: Vec<SettingField>,
 }
@@ -547,6 +549,7 @@ impl From<core::SettingSection> for SettingSection {
 		Self {
 			id: value.id,
 			title: value.title,
+			description: value.description,
 			fields: value.fields.into_iter().map(Into::into).collect(),
 		}
 	}

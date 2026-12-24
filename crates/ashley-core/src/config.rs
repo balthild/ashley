@@ -229,8 +229,10 @@ pub struct SettingField {
 pub struct SettingSection {
 	/// Stable section identifier within its group.
 	pub id: String,
-	/// Heading rendered above this form section.
+	/// Optional heading rendered above this form section (empty omits the header).
 	pub title: String,
+	/// Optional subtitle rendered below the section heading.
+	pub description: Option<String>,
 	/// Ordered fields belonging to this section.
 	pub fields: Vec<SettingField>,
 }
@@ -329,7 +331,8 @@ impl Config {
 					sections: vec![
 						SettingSection {
 							id: "general".into(),
-							title: "General".into(),
+							title: String::new(),
+							description: None,
 							fields: vec![
 								SettingField {
 									key: "general.hotkey".into(),
@@ -364,32 +367,33 @@ impl Config {
 						SettingSection {
 							id: "mode_prefixes".into(),
 							title: "Mode Prefixes".into(),
+							description: Some("Type the prefix followed by a space to enter the mode.".into()),
 							fields: vec![
 								SettingField {
 									key: "general.window_mode_prefix".into(),
 									label: "Window Switcher".into(),
-									description: "Keyword followed by Space to enter window switcher mode.".into(),
+									description: String::new(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.window_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.file_mode_prefix".into(),
 									label: "File Search".into(),
-									description: "Keyword followed by Space to enter file search mode.".into(),
+									description: String::new(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.file_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.dictionary_mode_prefix".into(),
 									label: "Dictionary".into(),
-									description: "Keyword followed by Space to enter dictionary lookup mode.".into(),
+									description: String::new(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.eject_mode_prefix".into(),
 									label: "Eject Disks".into(),
-									description: "Keyword followed by Space to enter disk ejection mode.".into(),
+									description: String::new(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.eject_mode_prefix.clone()),
 								},
@@ -398,17 +402,18 @@ impl Config {
 						SettingSection {
 							id: "empty_query".into(),
 							title: "Empty Query".into(),
+							description: None,
 							fields: vec![
 								toggle_field(
 									"general.show_windows_on_empty_query",
 									"Show Open Windows",
-									"List open windows when the search field is empty.",
+									"",
 									self.show_windows_on_empty_query,
 								),
 								toggle_field(
 									"general.show_recent_on_empty_query",
 									"Show Recent Items",
-									"List recently used apps and commands when the search field is empty.",
+									"Recently used apps and commands.",
 									self.show_recent_on_empty_query,
 								),
 							],
@@ -420,7 +425,8 @@ impl Config {
 					title: "Appearance".into(),
 					sections: vec![SettingSection {
 						id: "appearance".into(),
-						title: "Appearance".into(),
+						title: String::new(),
+						description: None,
 						fields: vec![
 							SettingField {
 								key: "appearance.panel_width".into(),
@@ -482,57 +488,33 @@ impl Config {
 				},
 				SettingGroup {
 					id: "matching".into(),
-					title: "Pinyin Matching".into(),
+					title: "Matching".into(),
 					sections: vec![SettingSection {
-						id: "matching".into(),
-						title: "Pinyin Matching".into(),
+						id: "fuzzy_pinyin".into(),
+						title: "Fuzzy Pinyin".into(),
+						description: None,
 						fields: vec![
-							toggle_field(
-								"matching.fuzzy.zh_z",
-								"Fuzzy zh / z",
-								"Treat zh and z initials as equivalent.",
-								self.fuzzy_pinyin.zh_z,
-							),
-							toggle_field(
-								"matching.fuzzy.ch_c",
-								"Fuzzy ch / c",
-								"Treat ch and c initials as equivalent.",
-								self.fuzzy_pinyin.ch_c,
-							),
-							toggle_field(
-								"matching.fuzzy.sh_s",
-								"Fuzzy sh / s",
-								"Treat sh and s initials as equivalent.",
-								self.fuzzy_pinyin.sh_s,
-							),
-							toggle_field(
-								"matching.fuzzy.l_n",
-								"Fuzzy l / n",
-								"Treat l and n initials as equivalent.",
-								self.fuzzy_pinyin.l_n,
-							),
-							toggle_field(
-								"matching.fuzzy.f_h",
-								"Fuzzy f / h",
-								"Treat f and h initials as equivalent.",
-								self.fuzzy_pinyin.f_h,
-							),
+							toggle_field("matching.fuzzy.zh_z", "zh / z", "", self.fuzzy_pinyin.zh_z),
+							toggle_field("matching.fuzzy.ch_c", "ch / c", "", self.fuzzy_pinyin.ch_c),
+							toggle_field("matching.fuzzy.sh_s", "sh / s", "", self.fuzzy_pinyin.sh_s),
+							toggle_field("matching.fuzzy.l_n", "l / n", "", self.fuzzy_pinyin.l_n),
+							toggle_field("matching.fuzzy.f_h", "f / h", "", self.fuzzy_pinyin.f_h),
 							toggle_field(
 								"matching.fuzzy.an_ang",
-								"Fuzzy an / ang",
-								"Treat an and ang finals as equivalent.",
+								"an / ang",
+								"",
 								self.fuzzy_pinyin.an_ang,
 							),
 							toggle_field(
 								"matching.fuzzy.en_eng",
-								"Fuzzy en / eng",
-								"Treat en and eng finals as equivalent.",
+								"en / eng",
+								"",
 								self.fuzzy_pinyin.en_eng,
 							),
 							toggle_field(
 								"matching.fuzzy.in_ing",
-								"Fuzzy in / ing",
-								"Treat in and ing finals as equivalent.",
+								"in / ing",
+								"",
 								self.fuzzy_pinyin.in_ing,
 							),
 						],
@@ -543,7 +525,8 @@ impl Config {
 					title: "File Search".into(),
 					sections: vec![SettingSection {
 						id: "files".into(),
-						title: "File Search".into(),
+						title: String::new(),
+						description: None,
 						fields: vec![
 							SettingField {
 								key: "files.search_paths".into(),
@@ -567,7 +550,8 @@ impl Config {
 					title: "Dictionary".into(),
 					sections: vec![SettingSection {
 						id: "dictionary".into(),
-						title: "Dictionary".into(),
+						title: String::new(),
+						description: None,
 						fields: vec![SettingField {
 							key: "dictionary.sources".into(),
 							label: "Dictionary Sources".into(),
