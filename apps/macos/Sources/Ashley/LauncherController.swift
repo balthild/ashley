@@ -65,6 +65,7 @@ final class LauncherController {
 	private var fileSearchTask: Task<Void, Never>?
 	private var exchangeRatesTask: Task<Void, Never>?
 	private var refreshAppsTask: Task<Void, Never>?
+	private var refreshSystemSettingsTask: Task<Void, Never>?
 	private var refreshWindowsTask: Task<Void, Never>?
 	private var pendingShowTask: Task<Void, Never>?
 	private var windowRefreshGeneration: UInt64 = 0
@@ -88,11 +89,12 @@ final class LauncherController {
 		UInt64(max(0, Date().timeIntervalSince1970))
 	}
 
-	/// Performs initial discovery of installed applications, open windows, and input sources,
-	/// and pre-warms offline dictionary indices in the background.
+	/// Performs initial discovery of installed applications, system settings, open windows,
+	/// and input sources, and pre-warms offline dictionary indices in the background.
 	func bootstrapIndex() {
 		refreshInputSources()
 		refreshApps()
+		refreshSystemSettings()
 		refreshWindows()
 		dictionaryWorker.warmUp()
 	}
@@ -232,6 +234,7 @@ final class LauncherController {
 
 		case .refreshIndex:
 			refreshApps()
+			refreshSystemSettings()
 			refreshWindows()
 
 		case .fetchExchangeRates:
@@ -309,7 +312,8 @@ final class LauncherController {
 				NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
 			}
 
-		case .launchApp, .openFile, .revealFile, .copyText, .selectInputSource, .restoreInputSource:
+		case .launchApp, .openFile, .openUrl, .revealFile, .copyText, .selectInputSource,
+			.restoreInputSource:
 			do {
 				try platformExecuteEffect(effect: effect)
 			} catch {
@@ -326,6 +330,17 @@ final class LauncherController {
 			}.value
 			guard !Task.isCancelled else { return }
 			self?.dispatch(.appsUpdated(items: items, nowSecs: Self.nowSecs()))
+		}
+	}
+
+	private func refreshSystemSettings() {
+		refreshSystemSettingsTask?.cancel()
+		refreshSystemSettingsTask = Task { @MainActor [weak self] in
+			let items = await Task.detached(priority: .utility) {
+				platformDiscoverSystemSettings()
+			}.value
+			guard !Task.isCancelled else { return }
+			self?.dispatch(.systemSettingsUpdated(items: items, nowSecs: Self.nowSecs()))
 		}
 	}
 

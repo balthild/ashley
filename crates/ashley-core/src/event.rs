@@ -89,6 +89,13 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter refreshed the OS system settings catalog.
+	SystemSettingsUpdated {
+		/// Discovered system settings panes and sub-sections with localized aliases.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter refreshed the live open window list.
 	WindowsUpdated {
 		/// Currently open windows.

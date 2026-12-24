@@ -31,6 +31,8 @@ const ACTION_COPY_PATH: &str = "path.copy";
 const ACTION_FOCUS_WINDOW: &str = "window.focus";
 const ACTION_COPY_TITLE: &str = "item.copy_title";
 const ACTION_OPEN_FILE: &str = "file.open";
+const ACTION_OPEN_SYSTEM_SETTING: &str = "system_setting.open";
+const ACTION_COPY_URL: &str = "url.copy";
 const ACTION_RUN_COMMAND: &str = "command.run";
 const ACTION_COPY_HEADWORD: &str = "dict.copy_headword";
 const ACTION_COPY_DEFINITION: &str = "dict.copy_definition";
@@ -383,6 +385,13 @@ impl LauncherState {
 			InputEvent::AppsUpdated { items, now_secs } => {
 				self.last_now_secs = now_secs;
 				self.index.set_apps(items);
+				if self.mode == ModeId::Default {
+					self.recompute_entries(now_secs);
+				}
+			}
+			InputEvent::SystemSettingsUpdated { items, now_secs } => {
+				self.last_now_secs = now_secs;
+				self.index.set_system_settings(items);
 				if self.mode == ModeId::Default {
 					self.recompute_entries(now_secs);
 				}
@@ -812,6 +821,26 @@ impl LauncherState {
 				ItemPayload::Command { .. } => {
 					vec![action(ACTION_RUN_COMMAND, "Run Command", Some("↩"))]
 				}
+				ItemPayload::SystemSetting { url, path } => {
+					let mut actions = vec![action(
+						ACTION_OPEN_SYSTEM_SETTING,
+						"Open System Setting",
+						Some("↩"),
+					)];
+					if path.is_some() {
+						actions.push(action(
+							ACTION_REVEAL_PATH,
+							"Reveal in File Manager",
+							Some("⌘↩"),
+						));
+					}
+					if url.is_some() {
+						actions.push(action(ACTION_COPY_URL, "Copy Settings URL", Some("⌘⇧C")));
+					} else if path.is_some() {
+						actions.push(action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")));
+					}
+					actions
+				}
 			},
 			ActiveEntry::Dictionary(_) => vec![
 				action(ACTION_COPY_DEFINITION, "Copy Definition", Some("↩")),
@@ -900,7 +929,31 @@ impl LauncherState {
 						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
-					(ACTION_REVEAL_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
+					(ACTION_OPEN_SYSTEM_SETTING, ItemPayload::SystemSetting { url, path }) => {
+						let effect = if let Some(url) = url {
+							Some(Effect::OpenUrl { url: url.clone() })
+						} else {
+							path
+								.as_ref()
+								.map(|path| Effect::OpenFile { path: path.clone() })
+						};
+						if let Some(effect) = effect {
+							self.frecency.record_use(&record.id, now_secs);
+							self.restore_input_source_if_needed(effects);
+							effects.push(effect);
+							effects.push(Effect::PersistFrecency);
+							self.record_indexed_history(&record, effects);
+							self.hide_after_confirm(effects);
+						}
+					}
+					(
+						ACTION_REVEAL_PATH,
+						ItemPayload::App { path, .. }
+						| ItemPayload::File { path, .. }
+						| ItemPayload::SystemSetting {
+							path: Some(path), ..
+						},
+					) => {
 						self.frecency.record_use(&record.id, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::RevealFile { path: path.clone() });
@@ -908,11 +961,28 @@ impl LauncherState {
 						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
-					(ACTION_COPY_PATH, ItemPayload::App { path, .. } | ItemPayload::File { path, .. }) => {
+					(
+						ACTION_COPY_PATH,
+						ItemPayload::App { path, .. }
+						| ItemPayload::File { path, .. }
+						| ItemPayload::SystemSetting {
+							path: Some(path), ..
+						},
+					) => {
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::CopyText { text: path.clone() });
 						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
+					}
+					(ACTION_COPY_URL, ItemPayload::SystemSetting { url, path }) => {
+						if let Some(target) = url.as_ref().or(path.as_ref()) {
+							self.restore_input_source_if_needed(effects);
+							effects.push(Effect::CopyText {
+								text: target.clone(),
+							});
+							self.record_indexed_history(&record, effects);
+							self.hide_after_confirm(effects);
+						}
 					}
 					(ACTION_COPY_TITLE, _) => {
 						self.restore_input_source_if_needed(effects);
@@ -1242,6 +1312,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				ItemKind::Window => (RowKind::Window, "Window"),
 				ItemKind::File => (RowKind::File, "File"),
 				ItemKind::Command => (RowKind::Command, "Command"),
+				ItemKind::SystemSetting => (RowKind::SystemSetting, "System Settings"),
 			};
 			ResultRow {
 				id: hit.record.id.clone(),
@@ -2960,5 +3031,156 @@ mod tests {
 		});
 		assert_eq!(dict_view.results.len(), 1);
 		assert_eq!(dict_view.results[0].badge, None);
+	}
+
+	#[test]
+	fn replay_system_setting_search_confirm_and_actions() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::SystemSettingsUpdated {
+			items: vec![
+				IndexRecord {
+					id: "setting:com.apple.Mouse-Settings.extension".into(),
+					kind: ItemKind::SystemSetting,
+					title: "Mouse".into(),
+					subtitle: Some("System Settings".into()),
+					aliases: vec!["鼠标".into(), "滑鼠".into()],
+					icon_key: "file:/System/Library/ExtensionKit/Extensions/MouseExtension.appex".into(),
+					payload: ItemPayload::SystemSetting {
+						url: Some("x-apple.systempreferences:com.apple.Mouse-Settings.extension".into()),
+						path: None,
+					},
+				},
+				IndexRecord {
+					id: "setting:prefpane:com.oracle.java.JavaControlPanel".into(),
+					kind: ItemKind::SystemSetting,
+					title: "Java".into(),
+					subtitle: Some("System Settings".into()),
+					aliases: Vec::new(),
+					icon_key: "file:/Library/PreferencePanes/JavaControlPanel.prefPane".into(),
+					payload: ItemPayload::SystemSetting {
+						url: None,
+						path: Some("/Library/PreferencePanes/JavaControlPanel.prefPane".into()),
+					},
+				},
+			],
+			now_secs: 100,
+		});
+
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		// Bilingual Chinese pinyin matches Mouse and displays the System Settings badge.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "shubiao".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].kind, RowKind::SystemSetting);
+		assert_eq!(view.results[0].title, "Mouse");
+		assert_eq!(view.results[0].badge.as_deref(), Some("System Settings"));
+		assert_eq!(view.results[0].matched_alias.as_deref(), Some("鼠标"));
+
+		// Action menu offers Open System Setting and Copy Settings URL (no Reveal for system URL items).
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		let action_ids: Vec<&str> = menu_view
+			.action_menu
+			.items
+			.iter()
+			.map(|a| a.id.as_str())
+			.collect();
+		assert_eq!(
+			action_ids,
+			vec![ACTION_OPEN_SYSTEM_SETTING, ACTION_COPY_URL]
+		);
+
+		// Trigger Copy Settings URL.
+		let (_, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_COPY_URL.into(),
+			now_secs: 102,
+		});
+		assert_eq!(
+			effects,
+			vec![
+				Effect::CopyText {
+					text: "x-apple.systempreferences:com.apple.Mouse-Settings.extension".into(),
+				},
+				Effect::PersistHistory,
+				Effect::HidePanel,
+			]
+		);
+
+		// Confirming opens the URL and records frecency.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 103,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "mouse".into(),
+			now_secs: 104,
+		});
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 105 });
+		assert_eq!(
+			effects,
+			vec![
+				Effect::OpenUrl {
+					url: "x-apple.systempreferences:com.apple.Mouse-Settings.extension".into(),
+				},
+				Effect::PersistFrecency,
+				Effect::PersistHistory,
+				Effect::HidePanel,
+			]
+		);
+		assert_eq!(
+			state
+				.frecency()
+				.get("setting:com.apple.Mouse-Settings.extension")
+				.unwrap()
+				.count,
+			1
+		);
+
+		// Recently opened system settings appear on empty default query when show_recent is enabled.
+		let (recent_view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 106,
+			current_input_source: None,
+		});
+		assert_eq!(recent_view.results.len(), 1);
+		assert_eq!(recent_view.results[0].title, "Mouse");
+
+		// Third-party .prefPane opens via OpenFile and supports Reveal in File Manager + Copy Path.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "java".into(),
+			now_secs: 107,
+		});
+		let (pref_menu, _) = state.step(InputEvent::ToggleActionMenu);
+		let pref_action_ids: Vec<&str> = pref_menu
+			.action_menu
+			.items
+			.iter()
+			.map(|a| a.id.as_str())
+			.collect();
+		assert_eq!(
+			pref_action_ids,
+			vec![
+				ACTION_OPEN_SYSTEM_SETTING,
+				ACTION_REVEAL_PATH,
+				ACTION_COPY_PATH,
+			]
+		);
+		let _ = state.step(InputEvent::ToggleActionMenu);
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 108 });
+		assert_eq!(
+			effects,
+			vec![
+				Effect::OpenFile {
+					path: "/Library/PreferencePanes/JavaControlPanel.prefPane".into(),
+				},
+				Effect::PersistFrecency,
+				Effect::PersistHistory,
+				Effect::HidePanel,
+			]
+		);
 	}
 }

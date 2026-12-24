@@ -47,6 +47,7 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 			})
 		}
 		Effect::OpenFile { path } => run_open(&[path]),
+		Effect::OpenUrl { url } => run_open(&[url]),
 		Effect::RevealFile { path } => run_open(&["-R", path]),
 		Effect::CopyText { text } => copy_text(text),
 		Effect::SelectInputSource { source_id } => {

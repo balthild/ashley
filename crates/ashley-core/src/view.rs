@@ -42,6 +42,8 @@ pub enum RowKind {
 	File,
 	/// Built-in command.
 	Command,
+	/// OS system settings pane or sub-section.
+	SystemSetting,
 	/// Dictionary entry headword.
 	DictionaryEntry,
 	/// Inline calculator evaluation result.

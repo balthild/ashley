@@ -76,6 +76,19 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8
   `.strings`) across English and Chinese locales, storing all distinct names as aliases on one
   record.
+- **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles under
+  `/System/Library/ExtensionKit/Extensions` and `System Settings.app/Contents/PlugIns` (requiring
+  `allowsXAppleSystemPreferencesURLScheme`), plus third-party `.prefPane` bundles under
+  `/Library/PreferencePanes` and `~/Library/PreferencePanes`, skipping internal dynamic extensions
+  (`FollowUpSettingsExtension`, `HeadphoneSettings`). Bilingual names come from `InfoPlist.loctable`
+  and `Localizable.loctable` (including `alt_name` and polymorphic `representations` sidebar keys
+  such as Battery/Energy and Siri/Apple Intelligence), with typographic hyphens/spaces normalized to
+  ASCII. `GeneralSettings.appex`'s `hosted_bundles` labels General sub-panes, and curated deep
+  anchors (Privacy & Security permissions, Network, Keyboard, Desktop & Dock, Sharing) are emitted
+  when their parent `.appex` exists. Panes open via `Effect::OpenUrl`
+  (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or `Effect::OpenFile` for `.prefPane`
+  bundles, and `NSWorkspace.shared.icon(forFile:)` resolves native extension and pane icons via
+  `IconCache`.
 - **Window switching**: Enumeration combines `CGWindowListCopyWindowInfo` (standard desktop layer
   `0` across Spaces) with Accessibility `AXWindows` (`AXUIElement`) queried concurrently per process
   (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout) when trusted, so

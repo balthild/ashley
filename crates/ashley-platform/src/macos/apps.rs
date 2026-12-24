@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use ashley_core::{IndexRecord, ItemKind, ItemPayload};
 use plist::Value;
 
-/// Preferred locales inspected for bilingual application names.
-const LOCALES: &[&str] = &[
+/// Preferred locales inspected for bilingual application and settings names.
+pub(crate) const LOCALES: &[&str] = &[
 	"en", "en_US", "Base", "zh_CN", "zh-Hans", "zh_TW", "zh-Hant", "zh_HK",
 ];
 
@@ -251,7 +251,7 @@ fn collect_localized_names(resources_dir: &Path) -> Vec<(String, String)> {
 	out
 }
 
-fn plist_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
+pub(crate) fn plist_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
 	dict
 		.get(key)
 		.and_then(Value::as_string)
@@ -260,7 +260,7 @@ fn plist_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
 		.map(str::to_owned)
 }
 
-fn is_truthy_plist_flag(value: Option<&Value>) -> bool {
+pub(crate) fn is_truthy_plist_flag(value: Option<&Value>) -> bool {
 	match value {
 		Some(Value::Boolean(b)) => *b,
 		Some(Value::String(s)) => matches!(s.trim(), "1" | "true" | "TRUE" | "YES"),
@@ -280,7 +280,7 @@ fn shorten_home_path(path: &str) -> String {
 }
 
 /// Decodes UTF-16LE, UTF-16BE, or UTF-8 `.strings` file bytes into a Rust `String`.
-fn decode_strings_bytes(bytes: &[u8]) -> String {
+pub(crate) fn decode_strings_bytes(bytes: &[u8]) -> String {
 	if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
 		let units: Vec<u16> = bytes[2..]
 			.as_chunks::<2>()
@@ -306,7 +306,7 @@ fn decode_strings_bytes(bytes: &[u8]) -> String {
 }
 
 /// Parses classic Apple `.strings` `"key" = "value";` entries while skipping comments.
-fn parse_strings_text(text: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_strings_text(text: &str) -> Vec<(String, String)> {
 	let mut pairs = Vec::new();
 	let chars: Vec<char> = text.chars().collect();
 	let mut i = 0usize;

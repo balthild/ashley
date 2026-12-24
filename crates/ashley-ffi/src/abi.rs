@@ -593,6 +593,8 @@ pub enum ItemKind {
 	File,
 	/// Built-in command.
 	Command,
+	/// OS system settings pane or sub-section.
+	SystemSetting,
 }
 
 impl From<ItemKind> for core::ItemKind {
@@ -602,6 +604,7 @@ impl From<ItemKind> for core::ItemKind {
 			ItemKind::Window => Self::Window,
 			ItemKind::File => Self::File,
 			ItemKind::Command => Self::Command,
+			ItemKind::SystemSetting => Self::SystemSetting,
 		}
 	}
 }
@@ -613,6 +616,7 @@ impl From<core::ItemKind> for ItemKind {
 			core::ItemKind::Window => Self::Window,
 			core::ItemKind::File => Self::File,
 			core::ItemKind::Command => Self::Command,
+			core::ItemKind::SystemSetting => Self::SystemSetting,
 		}
 	}
 }
@@ -652,6 +656,13 @@ pub enum ItemPayload {
 		/// Stable command identifier.
 		command_id: String,
 	},
+	/// OS system settings pane or sub-section metadata.
+	SystemSetting {
+		/// Deep-link URL (`x-apple.systempreferences:...` or `ms-settings:...`), when available.
+		url: Option<String>,
+		/// Filesystem bundle path (for example, a third-party `.prefPane`), when applicable.
+		path: Option<String>,
+	},
 }
 
 impl From<ItemPayload> for core::ItemPayload {
@@ -679,6 +690,7 @@ impl From<ItemPayload> for core::ItemPayload {
 				modified_unix_secs,
 			},
 			ItemPayload::Command { command_id } => Self::Command { command_id },
+			ItemPayload::SystemSetting { url, path } => Self::SystemSetting { url, path },
 		}
 	}
 }
@@ -708,6 +720,7 @@ impl From<core::ItemPayload> for ItemPayload {
 				modified_unix_secs,
 			},
 			core::ItemPayload::Command { command_id } => Self::Command { command_id },
+			core::ItemPayload::SystemSetting { url, path } => Self::SystemSetting { url, path },
 		}
 	}
 }
@@ -871,6 +884,13 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter refreshed OS system settings panes and sub-sections.
+	SystemSettingsUpdated {
+		/// Discovered system settings entries.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter refreshed open windows.
 	WindowsUpdated {
 		/// Open windows.
@@ -960,6 +980,10 @@ impl From<InputEvent> for core::InputEvent {
 				items: items.into_iter().map(Into::into).collect(),
 				now_secs,
 			},
+			InputEvent::SystemSettingsUpdated { items, now_secs } => Self::SystemSettingsUpdated {
+				items: items.into_iter().map(Into::into).collect(),
+				now_secs,
+			},
 			InputEvent::WindowsUpdated { items, now_secs } => Self::WindowsUpdated {
 				items: items.into_iter().map(Into::into).collect(),
 				now_secs,
@@ -1028,6 +1052,11 @@ pub enum Effect {
 	OpenFile {
 		/// Path to open.
 		path: String,
+	},
+	/// Open a URL with the OS default handler (for example, `x-apple.systempreferences:...`).
+	OpenUrl {
+		/// URL to open.
+		url: String,
 	},
 	/// Reveal a file or bundle in Finder / Explorer.
 	RevealFile {
@@ -1100,6 +1129,7 @@ impl From<core::Effect> for Effect {
 			core::Effect::LaunchApp { path, bundle_id } => Self::LaunchApp { path, bundle_id },
 			core::Effect::FocusWindow { window_id, pid } => Self::FocusWindow { window_id, pid },
 			core::Effect::OpenFile { path } => Self::OpenFile { path },
+			core::Effect::OpenUrl { url } => Self::OpenUrl { url },
 			core::Effect::RevealFile { path } => Self::RevealFile { path },
 			core::Effect::CopyText { text } => Self::CopyText { text },
 			core::Effect::QueryDictionary {
@@ -1152,6 +1182,7 @@ impl From<Effect> for core::Effect {
 			Effect::LaunchApp { path, bundle_id } => Self::LaunchApp { path, bundle_id },
 			Effect::FocusWindow { window_id, pid } => Self::FocusWindow { window_id, pid },
 			Effect::OpenFile { path } => Self::OpenFile { path },
+			Effect::OpenUrl { url } => Self::OpenUrl { url },
 			Effect::RevealFile { path } => Self::RevealFile { path },
 			Effect::CopyText { text } => Self::CopyText { text },
 			Effect::QueryDictionary {
@@ -1245,6 +1276,8 @@ pub enum RowKind {
 	File,
 	/// Built-in command.
 	Command,
+	/// OS system settings pane or sub-section.
+	SystemSetting,
 	/// Dictionary entry.
 	DictionaryEntry,
 	/// Inline calculator evaluation result.
@@ -1258,6 +1291,7 @@ impl From<core::RowKind> for RowKind {
 			core::RowKind::Window => Self::Window,
 			core::RowKind::File => Self::File,
 			core::RowKind::Command => Self::Command,
+			core::RowKind::SystemSetting => Self::SystemSetting,
 			core::RowKind::DictionaryEntry => Self::DictionaryEntry,
 			core::RowKind::Calculator => Self::Calculator,
 		}

@@ -134,6 +134,22 @@ pub fn platform_discover_apps() -> Vec<IndexRecord> {
 	}
 }
 
+/// Discovers OS system settings panes and deep sub-sections with localised bilingual aliases.
+#[uniffi::export]
+pub fn platform_discover_system_settings() -> Vec<IndexRecord> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::system_settings::discover_system_settings()
+			.into_iter()
+			.map(Into::into)
+			.collect()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		Vec::new()
+	}
+}
+
 /// Enumerates currently open user windows on the current OS.
 #[uniffi::export]
 pub fn platform_enumerate_windows() -> Vec<IndexRecord> {
@@ -307,7 +323,7 @@ pub fn platform_save_config(config: Config) -> Result<(), PlatformError> {
 	})
 }
 
-/// Executes OS-level side effects (`LaunchApp`, `FocusWindow`, `OpenFile`,
+/// Executes OS-level side effects (`LaunchApp`, `FocusWindow`, `OpenFile`, `OpenUrl`,
 /// `RevealFile`, `CopyText`, `SelectInputSource`, `RestoreInputSource`) via `ashley-platform`.
 #[uniffi::export]
 pub fn platform_execute_effect(effect: Effect) -> Result<(), PlatformError> {

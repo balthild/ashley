@@ -54,17 +54,18 @@ ashley-dict  ──┴─────────────────┴─�
 
 - **Prefix modes and history**: Configured mode prefixes are whitespace-free keywords (defaults `w`
   for window switching, `f` for file search, `d` for dictionary lookup) triggered by a trailing
-  Space in default mode. Typed queries in default mode search applications, commands, and inline
-  calculator expressions while excluding open windows, whereas empty default input still surfaces
-  open windows and recent items when enabled. Window switching mode lists and searches open windows
-  directly without a split detail pane. `ViewState` emits the active mode pill, placeholder text,
-  scoped providers, and footer hints. `Escape` closes the context action menu when open and
-  otherwise dismisses the panel directly in any mode without clearing input first. `Backspace` on
-  empty input exits prefix modes. Default mode keeps a persisted MRU query history (recorded on
-  confirm and on panel dismissal via `Escape` or `PanelHidden`) for shell-style `Up`/`Down` recall
-  on empty input. Special prefix modes never write bare mode prefixes into default query history,
-  though a default-mode query whose text matches a prefix keyword is still recorded normally. File
-  and dictionary modes surface their own persisted recent items when their query is empty.
+  Space in default mode. Typed queries in default mode search applications, system settings,
+  commands, and inline calculator expressions while excluding open windows, whereas empty default
+  input still surfaces open windows and recent items when enabled. Window switching mode lists and
+  searches open windows directly without a split detail pane. `ViewState` emits the active mode
+  pill, placeholder text, scoped providers, and footer hints. `Escape` closes the context action
+  menu when open and otherwise dismisses the panel directly in any mode without clearing input
+  first. `Backspace` on empty input exits prefix modes. Default mode keeps a persisted MRU query
+  history (recorded on confirm and on panel dismissal via `Escape` or `PanelHidden`) for shell-style
+  `Up`/`Down` recall on empty input. Special prefix modes never write bare mode prefixes into
+  default query history, though a default-mode query whose text matches a prefix keyword is still
+  recorded normally. File and dictionary modes surface their own persisted recent items when their
+  query is empty.
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
   split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and

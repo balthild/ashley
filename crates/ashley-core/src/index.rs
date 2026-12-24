@@ -21,6 +21,8 @@ pub enum ItemKind {
 	File,
 	/// Built-in launcher command (for example, opening settings).
 	Command,
+	/// OS system settings pane or sub-section.
+	SystemSetting,
 }
 
 /// Kind-specific metadata carried by an [`IndexRecord`].
@@ -57,6 +59,14 @@ pub enum ItemPayload {
 	Command {
 		/// Stable command identifier handled by `ashley-core`.
 		command_id: String,
+	},
+	/// OS system settings pane or sub-section metadata.
+	SystemSetting {
+		/// Deep-link URL (`x-apple.systempreferences:...` on macOS, `ms-settings:...` on Windows),
+		/// when available.
+		url: Option<String>,
+		/// Filesystem bundle path (for example, a third-party `.prefPane`), when applicable.
+		path: Option<String>,
 	},
 }
 
@@ -233,10 +243,11 @@ pub struct SearchHit {
 	pub matched_alias: Option<String>,
 }
 
-/// In-memory searchable index of applications, open windows, and built-in commands.
+/// In-memory searchable index of applications, system settings, open windows, and built-in commands.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
 	apps: Vec<CompiledRecord>,
+	system_settings: Vec<CompiledRecord>,
 	windows: Vec<CompiledRecord>,
 	commands: Vec<CompiledRecord>,
 }
@@ -252,6 +263,11 @@ impl SearchIndex {
 	/// Replaces the indexed application list.
 	pub fn set_apps(&mut self, items: Vec<IndexRecord>) {
 		self.apps = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Replaces the indexed OS system settings list.
+	pub fn set_system_settings(&mut self, items: Vec<IndexRecord>) {
+		self.system_settings = items.into_iter().map(CompiledRecord::compile).collect();
 	}
 
 	/// Replaces the live open-window list.
@@ -303,7 +319,12 @@ impl SearchIndex {
 		let mut matcher = Matcher::new(match_config);
 		let mut hits = Vec::new();
 
-		for entry in self.apps.iter().chain(&self.commands) {
+		for entry in self
+			.apps
+			.iter()
+			.chain(&self.system_settings)
+			.chain(&self.commands)
+		{
 			if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
 				hits.push(hit);
 			}
@@ -436,7 +457,12 @@ impl SearchIndex {
 		}
 
 		if options.show_recent {
-			for entry in self.apps.iter().chain(&self.commands) {
+			for entry in self
+				.apps
+				.iter()
+				.chain(&self.system_settings)
+				.chain(&self.commands)
+			{
 				let frec = frecency.score(&entry.record.id, now_secs);
 				if frec > 0 {
 					hits.push(SearchHit {
@@ -503,8 +529,9 @@ fn kind_tie_priority(kind: ItemKind) -> u8 {
 	match kind {
 		ItemKind::Window => 0,
 		ItemKind::App => 1,
-		ItemKind::Command => 2,
-		ItemKind::File => 3,
+		ItemKind::SystemSetting => 2,
+		ItemKind::Command => 3,
+		ItemKind::File => 4,
 	}
 }
 
@@ -526,7 +553,7 @@ pub fn default_commands() -> Vec<IndexRecord> {
 			id: "cmd:refresh-index".into(),
 			kind: ItemKind::Command,
 			title: "Refresh Index".into(),
-			subtitle: Some("Rescan installed applications and open windows".into()),
+			subtitle: Some("Rescan installed applications, system settings, and open windows".into()),
 			aliases: vec!["刷新索引".into(), "重新扫描".into()],
 			icon_key: "symbol:arrow.clockwise".into(),
 			payload: ItemPayload::Command {

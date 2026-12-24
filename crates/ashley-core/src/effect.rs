@@ -28,6 +28,11 @@ pub enum Effect {
 		/// Path to open.
 		path: String,
 	},
+	/// Open a URL with the OS default handler (for example, `x-apple.systempreferences:...`).
+	OpenUrl {
+		/// URL to open.
+		url: String,
+	},
 	/// Reveal a file or bundle in the OS file manager (Finder / Explorer).
 	RevealFile {
 		/// Path to reveal.

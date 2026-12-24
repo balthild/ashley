@@ -9,4 +9,5 @@ pub mod apps;
 pub mod dictionary;
 pub mod effects;
 pub mod input_source;
+pub mod system_settings;
 pub mod windows;

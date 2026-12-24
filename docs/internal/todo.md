@@ -8,6 +8,8 @@ details live in [architecture.md](architecture.md) and [macos.md](macos.md).
 - **`ashley-platform::windows`**:
   - Bilingual application discovery combining `.lnk` localised names, executable version info, and
     UWP `AppxManifest.xml` resources.
+  - Windows Settings discovery (`ms-settings:` URIs) feeding `InputEvent::SystemSettingsUpdated` and
+    `Effect::OpenUrl`.
   - Window enumeration via `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`
     and `SetForegroundWindow`.
   - Application and file icon extraction.
