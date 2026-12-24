@@ -1,3 +1,4 @@
+import AppKit
 import AshleyBridge
 import SwiftUI
 
@@ -7,6 +8,230 @@ struct ActionMenuLayoutKey: Equatable, Sendable {
 
 	init(menu: ActionMenuView) {
 		self.itemIDs = menu.items.map(\.id)
+	}
+}
+
+/// Child `NSPanel` hosting the `Cmd+K` context action menu outside `LauncherPanel`
+/// so short result lists are never stretched vertically to make room for the menu.
+@MainActor
+final class ActionMenuPanel: NSPanel {
+	static let menuWidth: CGFloat = 260
+	static let maxListHeight: CGFloat = 200
+	static let filterBarHeight: CGFloat = 32
+	private static let dividerHeight: CGFloat = 1
+	private static let emptyListHeight: CGFloat = 52
+	private static let trailingInset: CGFloat = 10
+	private static let bottomInset: CGFloat = 38
+
+	private weak var anchorParent: LauncherPanel?
+	private var currentLayoutKey: ActionMenuLayoutKey?
+	private var currentEstimatedListHeight: CGFloat = 0
+	private var measuredListHeight: CGFloat?
+	private var pendingAsyncResizeHeight: CGFloat?
+
+	init(controller: LauncherController) {
+		let initialSize = NSSize(
+			width: Self.menuWidth,
+			height: Self.emptyListHeight + Self.dividerHeight + Self.filterBarHeight
+		)
+		let contentRect = NSRect(origin: .zero, size: initialSize)
+
+		super.init(
+			contentRect: contentRect,
+			styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+			backing: .buffered,
+			defer: false
+		)
+
+		isFloatingPanel = true
+		level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+		collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+		titlebarAppearsTransparent = true
+		titleVisibility = .hidden
+		for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+			standardWindowButton(button)?.isHidden = true
+		}
+		hasShadow = true
+		isMovableByWindowBackground = false
+		canHide = false
+		hidesOnDeactivate = false
+		isReleasedWhenClosed = false
+
+		let hostingView = NSHostingView(
+			rootView: ActionMenuPanelContent(
+				controller: controller,
+				onListHeightChange: { [weak self] height, key in
+					self?.updateMeasuredListHeight(height, for: key)
+				}
+			)
+		)
+		hostingView.safeAreaRegions = []
+		hostingView.sizingOptions = []
+
+		if #available(macOS 26.0, *) {
+			isOpaque = false
+			backgroundColor = .clear
+			let glassView = NSGlassEffectView(frame: NSRect(origin: .zero, size: contentRect.size))
+			glassView.contentView = hostingView
+			contentView = glassView
+		} else {
+			isOpaque = true
+			backgroundColor = .windowBackgroundColor
+
+			let visualEffect = NSVisualEffectView(frame: NSRect(origin: .zero, size: contentRect.size))
+			visualEffect.material = .popover
+			visualEffect.blendingMode = .behindWindow
+			visualEffect.state = .active
+
+			hostingView.frame = visualEffect.bounds
+			hostingView.autoresizingMask = [.width, .height]
+			visualEffect.addSubview(hostingView)
+
+			contentView = visualEffect
+		}
+	}
+
+	override var canBecomeKey: Bool { true }
+
+	/// Presents or updates the floating menu anchored to the bottom-right corner
+	/// of `parent`'s scrollable result area, extending upward as needed.
+	func present(menu: ActionMenuView, attachedTo parent: LauncherPanel) {
+		anchorParent = parent
+		let nextKey = ActionMenuLayoutKey(menu: menu)
+		if nextKey != currentLayoutKey {
+			currentLayoutKey = nextKey
+			measuredListHeight = nil
+			currentEstimatedListHeight = Self.estimatedListHeight(for: menu)
+		}
+
+		pendingAsyncResizeHeight = nil
+		applyAnchoredFrame(relativeTo: parent, height: resolvedHeight())
+
+		let wasVisible = isVisible
+		if self.parent !== parent {
+			parent.addChildWindow(self, ordered: .above)
+		}
+		if !wasVisible || !isKeyWindow {
+			makeKeyAndOrderFront(nil)
+		}
+	}
+
+	/// Re-anchors the menu when the parent panel resizes while the menu is open.
+	func reposition(relativeTo parent: LauncherPanel) {
+		guard isVisible else { return }
+		anchorParent = parent
+		applyAnchoredFrame(relativeTo: parent, height: resolvedHeight())
+	}
+
+	/// Detaches and hides the floating action menu panel.
+	func dismiss(from parent: LauncherPanel) {
+		pendingAsyncResizeHeight = nil
+		if self.parent === parent {
+			parent.removeChildWindow(self)
+		}
+		if isVisible {
+			orderOut(nil)
+		}
+	}
+
+	private func updateMeasuredListHeight(_ height: CGFloat, for key: ActionMenuLayoutKey) {
+		guard key == currentLayoutKey else { return }
+		guard measuredListHeight != height else { return }
+		measuredListHeight = height
+
+		let targetHeight = resolvedHeight()
+		guard abs(frame.height - targetHeight) > 0.5 else {
+			pendingAsyncResizeHeight = nil
+			return
+		}
+		let shouldSchedule = pendingAsyncResizeHeight == nil
+		pendingAsyncResizeHeight = targetHeight
+		guard shouldSchedule else { return }
+		DispatchQueue.main.async { [weak self] in
+			guard let self, let height = self.pendingAsyncResizeHeight else { return }
+			self.pendingAsyncResizeHeight = nil
+			guard self.isVisible, let parent = self.anchorParent else { return }
+			self.applyAnchoredFrame(relativeTo: parent, height: height)
+		}
+	}
+
+	private func resolvedHeight() -> CGFloat {
+		let listHeight = min(
+			Self.maxListHeight,
+			measuredListHeight ?? currentEstimatedListHeight
+		)
+		return ceil(listHeight + Self.dividerHeight + Self.filterBarHeight)
+	}
+
+	private func applyAnchoredFrame(relativeTo parent: LauncherPanel, height: CGFloat) {
+		let parentFrame = parent.frame
+		let size = NSSize(width: Self.menuWidth, height: height)
+		var x = round(parentFrame.maxX - Self.trailingInset - size.width)
+		var y = round(parentFrame.minY + Self.bottomInset)
+
+		if let visibleFrame = parent.screen?.visibleFrame {
+			x = min(max(x, visibleFrame.minX), visibleFrame.maxX - size.width)
+			if y + size.height > visibleFrame.maxY {
+				y = max(visibleFrame.minY, visibleFrame.maxY - size.height)
+			}
+		}
+
+		let nextFrame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+		if frame != nextFrame {
+			setFrame(nextFrame, display: true)
+		}
+	}
+
+	private static func estimatedListHeight(for menu: ActionMenuView) -> CGFloat {
+		if menu.items.isEmpty {
+			return emptyListHeight
+		}
+		return min(maxListHeight, CGFloat(menu.items.count) * 30 + 12)
+	}
+}
+
+private struct ActionMenuPanelContent: View {
+	let controller: LauncherController
+	let onListHeightChange: (CGFloat, ActionMenuLayoutKey) -> Void
+	@State private var focusToken = 0
+
+	var body: some View {
+		let menu = controller.viewState.actionMenu
+		ActionMenuOverlay(
+			menu: menu,
+			focusToken: focusToken,
+			onFilterChange: { text in
+				controller.dispatch(.actionMenuQueryChanged(text: text))
+			},
+			onMoveSelection: { delta in
+				controller.dispatch(.moveSelection(delta: delta))
+			},
+			onSelect: { index in
+				controller.dispatch(.selectIndex(index: index))
+			},
+			onConfirm: {
+				controller.dispatch(.confirm(nowSecs: LauncherController.nowSecs()))
+			},
+			onTriggerAction: { actionId in
+				controller.dispatch(
+					.triggerAction(actionId: actionId, nowSecs: LauncherController.nowSecs())
+				)
+			},
+			onCancel: {
+				controller.dispatch(.cancel)
+			},
+			onListHeightChange: onListHeightChange
+		)
+		.onAppear {
+			if menu.open {
+				focusToken += 1
+			}
+		}
+		.onChange(of: menu.open) { _, isOpen in
+			if isOpen {
+				focusToken += 1
+			}
+		}
 	}
 }
 
@@ -21,7 +246,7 @@ struct ActionMenuOverlay: View {
 	let onConfirm: () -> Void
 	let onTriggerAction: (String) -> Void
 	let onCancel: () -> Void
-	let onHeightChange: (CGFloat, ActionMenuLayoutKey) -> Void
+	let onListHeightChange: (CGFloat, ActionMenuLayoutKey) -> Void
 
 	@State private var hoveredItemID: String?
 
@@ -43,6 +268,11 @@ struct ActionMenuOverlay: View {
 					.foregroundStyle(PanelPalette.secondaryText)
 					.padding(.vertical, 18)
 					.frame(maxWidth: .infinity)
+					.onGeometryChange(for: MeasuredHeight.self) { proxy in
+						MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
+					} action: { measured in
+						onListHeightChange(measured.height, measured.key)
+					}
 			} else {
 				ScrollView(.vertical) {
 					VStack(spacing: 2) {
@@ -89,8 +319,14 @@ struct ActionMenuOverlay: View {
 						}
 					}
 					.padding(6)
+					.onGeometryChange(for: MeasuredHeight.self) { proxy in
+						MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
+					} action: { measured in
+						onListHeightChange(measured.height, measured.key)
+					}
 				}
-				.frame(maxHeight: 200)
+				.scrollBounceBehavior(.basedOnSize)
+				.frame(maxHeight: .infinity)
 			}
 
 			Rectangle()
@@ -114,19 +350,14 @@ struct ActionMenuOverlay: View {
 				)
 			}
 			.padding(.horizontal, 10)
-			.frame(height: 32)
+			.frame(height: ActionMenuPanel.filterBarHeight)
 		}
-		.frame(width: 260)
-		.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-		.overlay(
-			RoundedRectangle(cornerRadius: 10, style: .continuous)
-				.strokeBorder(PanelPalette.overlayBorder, lineWidth: 1)
-		)
-		.shadow(color: .black.opacity(0.28), radius: 14, y: 6)
-		.onGeometryChange(for: MeasuredHeight.self) { proxy in
-			MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
-		} action: { measured in
-			onHeightChange(measured.height, measured.key)
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+		.background(Color.white.opacity(0.25))
+		.onChange(of: currentLayoutKey) { _, _ in
+			if let hoveredItemID, !menu.items.contains(where: { $0.id == hoveredItemID }) {
+				self.hoveredItemID = nil
+			}
 		}
 	}
 }

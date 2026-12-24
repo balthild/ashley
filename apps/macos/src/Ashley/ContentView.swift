@@ -18,7 +18,6 @@ enum PanelPalette {
 	static let hoverFill = Color.black.opacity(0.06)
 	static let selectionFill = Color.black.opacity(0.11)
 	static let divider = Color.black.opacity(0.10)
-	static let overlayBorder = Color.black.opacity(0.14)
 }
 
 /// Root launcher view rendered inside `LauncherPanel`.
@@ -28,70 +27,29 @@ enum PanelPalette {
 struct ContentView: View {
 	let controller: LauncherController
 	@State private var searchFocusToken = 0
-	@State private var actionMenuFocusToken = 0
 
 	var body: some View {
 		let view = controller.viewState
 
-		ZStack(alignment: .bottomTrailing) {
-			VStack(spacing: 0) {
-				searchBar(view: view)
+		VStack(spacing: 0) {
+			searchBar(view: view)
 
-				if view.windowTier == .expanded {
-					Rectangle()
-						.fill(PanelPalette.divider)
-						.frame(height: 1)
+			if view.windowTier == .expanded {
+				Rectangle()
+					.fill(PanelPalette.divider)
+					.frame(height: 1)
 
-					mainContent(view: view)
-						.frame(maxWidth: .infinity, maxHeight: .infinity)
+				mainContent(view: view)
+					.frame(maxWidth: .infinity, maxHeight: .infinity)
 
-					Rectangle()
-						.fill(PanelPalette.divider)
-						.frame(height: 1)
+				Rectangle()
+					.fill(PanelPalette.divider)
+					.frame(height: 1)
 
-					footerBar(view: view)
-				}
-			}
-			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-			if view.actionMenu.open {
-				Color.black.opacity(0.001)
-					.contentShape(Rectangle())
-					.onTapGesture {
-						controller.dispatch(.cancel)
-					}
-
-				ActionMenuOverlay(
-					menu: view.actionMenu,
-					focusToken: actionMenuFocusToken,
-					onFilterChange: { text in
-						controller.dispatch(.actionMenuQueryChanged(text: text))
-					},
-					onMoveSelection: { delta in
-						controller.dispatch(.moveSelection(delta: delta))
-					},
-					onSelect: { index in
-						controller.dispatch(.selectIndex(index: index))
-					},
-					onConfirm: {
-						controller.dispatch(.confirm(nowSecs: LauncherController.nowSecs()))
-					},
-					onTriggerAction: { actionId in
-						controller.dispatch(
-							.triggerAction(actionId: actionId, nowSecs: LauncherController.nowSecs())
-						)
-					},
-					onCancel: {
-						controller.dispatch(.cancel)
-					},
-					onHeightChange: { height, key in
-						controller.reportActionMenuHeight(height, key: key)
-					}
-				)
-				.padding(.trailing, 10)
-				.padding(.bottom, LauncherPanel.actionMenuBottomPadding)
+				footerBar(view: view)
 			}
 		}
+		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 		.background(Color.white.opacity(0.25))
 		.onChange(of: view.visible) { _, isVisible in
 			if isVisible {
@@ -99,9 +57,7 @@ struct ContentView: View {
 			}
 		}
 		.onChange(of: view.actionMenu.open) { _, isOpen in
-			if isOpen {
-				actionMenuFocusToken += 1
-			} else {
+			if !isOpen {
 				searchFocusToken += 1
 			}
 		}

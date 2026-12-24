@@ -10,16 +10,15 @@ final class LauncherPanel: NSPanel {
 
 	static let searchBarHeight: CGFloat = 60
 	static let footerBarHeight: CGFloat = 32
-	static let actionMenuBottomPadding: CGFloat = 38
 	private static let chromeDividerHeight: CGFloat = 2
 	private static let emptyListHeight: CGFloat = 100
-	private static let actionMenuTopGap: CGFloat = 8
 
 	static let compactSize = NSSize(width: 680, height: searchBarHeight)
 	static let maxExpandedListSize = NSSize(width: 680, height: 440)
 	static let expandedSplitSize = NSSize(width: 780, height: 460)
 
 	private let controller: LauncherController
+	let actionMenuPanel: ActionMenuPanel
 	private var keyMonitor: Any?
 
 	private var currentTier: WindowTier = .compact
@@ -29,15 +28,11 @@ final class LauncherPanel: NSPanel {
 	private var currentEstimatedListHeight: CGFloat = 0
 	private var measuredListHeight: CGFloat?
 
-	private var currentActionMenuOpen = false
-	private var currentActionMenuLayoutKey: ActionMenuLayoutKey?
-	private var currentEstimatedActionMenuHeight: CGFloat = 0
-	private var measuredActionMenuHeight: CGFloat?
-
 	private var pendingAsyncResizeTarget: NSSize?
 
 	init(controller: LauncherController) {
 		self.controller = controller
+		self.actionMenuPanel = ActionMenuPanel(controller: controller)
 		let contentRect = NSRect(origin: .zero, size: Self.compactSize)
 
 		// `.titled` and `.fullSizeContentView` are required to keep the native window rim highlight
@@ -103,12 +98,19 @@ final class LauncherPanel: NSPanel {
 
 	override var canBecomeKey: Bool { true }
 
-	/// Removes the local keyboard monitor before teardown.
+	/// Removes the local keyboard monitor and hides any child panels before teardown.
 	func teardown() {
+		actionMenuPanel.dismiss(from: self)
 		if let monitor = keyMonitor {
 			NSEvent.removeMonitor(monitor)
 			keyMonitor = nil
 		}
+	}
+
+	/// Hides both the child action menu panel and the launcher panel itself.
+	func hidePanel() {
+		actionMenuPanel.dismiss(from: self)
+		orderOut(nil)
 	}
 
 	/// Positions the panel horizontally centered on the screen containing the
@@ -134,11 +136,8 @@ final class LauncherPanel: NSPanel {
 	}
 
 	/// Updates the panel size for `viewState` and `config` while preserving the
-	/// top anchor and horizontal center.
-	///
-	/// Compact mode uses `compactSize`, split detail mode uses `expandedSplitSize`,
-	/// and expanded list mode adapts its height to fit the current results (and open
-	/// action menu) up to `maxExpandedListSize.height`.
+	/// top anchor and horizontal center, and synchronizes the floating child
+	/// `ActionMenuPanel` without stretching the launcher panel itself.
 	func applyLayout(for viewState: ViewState, config: Config) {
 		currentTier = viewState.windowTier
 		currentHasDetailPane = viewState.detailPane != nil
@@ -160,19 +159,18 @@ final class LauncherPanel: NSPanel {
 				? 0 : ResultListMetrics.estimatedHeight(for: viewState.results, config: config)
 		}
 
-		currentActionMenuOpen = viewState.actionMenu.open
-		let nextMenuKey: ActionMenuLayoutKey? =
-			viewState.actionMenu.open ? ActionMenuLayoutKey(menu: viewState.actionMenu) : nil
-		if nextMenuKey != currentActionMenuLayoutKey {
-			currentActionMenuLayoutKey = nextMenuKey
-			measuredActionMenuHeight = nil
-			currentEstimatedActionMenuHeight =
-				viewState.actionMenu.open
-				? Self.estimatedActionMenuHeight(for: viewState.actionMenu) : 0
-		}
-
 		pendingAsyncResizeTarget = nil
 		resizeKeepingTopCenterAnchor(to: resolvedPanelSize())
+
+		if viewState.visible && viewState.actionMenu.open {
+			actionMenuPanel.present(menu: viewState.actionMenu, attachedTo: self)
+		} else {
+			let wasMenuVisible = actionMenuPanel.isVisible
+			actionMenuPanel.dismiss(from: self)
+			if wasMenuVisible && viewState.visible && !viewState.settingsOpen {
+				makeKeyAndOrderFront(nil)
+			}
+		}
 	}
 
 	/// Refines panel height using the actual SwiftUI-measured list content height.
@@ -180,14 +178,6 @@ final class LauncherPanel: NSPanel {
 		guard key == currentListLayoutKey else { return }
 		guard measuredListHeight != height else { return }
 		measuredListHeight = height
-		scheduleResizeKeepingTopCenterAnchor(to: resolvedPanelSize())
-	}
-
-	/// Refines panel height using the actual SwiftUI-measured action menu height.
-	func updateMeasuredActionMenuHeight(_ height: CGFloat, for key: ActionMenuLayoutKey) {
-		guard key == currentActionMenuLayoutKey else { return }
-		guard measuredActionMenuHeight != height else { return }
-		measuredActionMenuHeight = height
 		scheduleResizeKeepingTopCenterAnchor(to: resolvedPanelSize())
 	}
 
@@ -201,6 +191,7 @@ final class LauncherPanel: NSPanel {
 		next.origin.x = round(midX - (newSize.width / 2))
 		next.origin.y = round(topY - newSize.height)
 		setFrame(next, display: true)
+		actionMenuPanel.reposition(relativeTo: self)
 	}
 
 	private func resolvedPanelSize() -> NSSize {
@@ -219,15 +210,7 @@ final class LauncherPanel: NSPanel {
 				} else {
 					measuredListHeight ?? currentEstimatedListHeight
 				}
-			var desiredHeight = chromeHeight + listHeight
-
-			if currentActionMenuOpen {
-				let menuHeight = measuredActionMenuHeight ?? currentEstimatedActionMenuHeight
-				let menuRequiredHeight =
-					Self.searchBarHeight + 1 + Self.actionMenuTopGap + menuHeight
-					+ Self.actionMenuBottomPadding
-				desiredHeight = max(desiredHeight, menuRequiredHeight)
-			}
+			let desiredHeight = chromeHeight + listHeight
 
 			let clampedHeight = min(
 				Self.maxExpandedListSize.height,
@@ -235,16 +218,6 @@ final class LauncherPanel: NSPanel {
 			)
 			return NSSize(width: Self.maxExpandedListSize.width, height: clampedHeight)
 		}
-	}
-
-	private static func estimatedActionMenuHeight(for menu: ActionMenuView) -> CGFloat {
-		let listHeight: CGFloat =
-			if menu.items.isEmpty {
-				52
-			} else {
-				min(200, CGFloat(menu.items.count) * 30 + 12)
-			}
-		return listHeight + 1 + 32
 	}
 
 	/// Defers `setFrame` out of SwiftUI's `onGeometryChange` layout pass to avoid
@@ -272,8 +245,17 @@ final class LauncherPanel: NSPanel {
 
 	private func installKeyMonitor() {
 		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-			guard let self, self.isKeyWindow else { return event }
-			if let editor = self.firstResponder as? NSTextView, editor.hasMarkedText() {
+			guard let self else { return event }
+			let activeWindow: NSWindow? =
+				if self.isKeyWindow {
+					self
+				} else if self.actionMenuPanel.isKeyWindow {
+					self.actionMenuPanel
+				} else {
+					nil
+				}
+			guard let activeWindow else { return event }
+			if let editor = activeWindow.firstResponder as? NSTextView, editor.hasMarkedText() {
 				return event
 			}
 			let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)

@@ -115,7 +115,11 @@ source) and a `DictionaryProvider` trait.
     panel horizontally centred near the upper third of the `NSScreen` containing
     `NSEvent.mouseLocation`, and resizing (`compact` 680x60, `expanded` list width 680 with
     content-adaptive height capped at 440, `expanded` split detail 780x460) keeps `frame.maxY` and
-    `frame.midX` fixed so the search bar stays put.
+    `frame.midX` fixed so the search bar stays put. The `Cmd+K` context action menu runs in a child
+    `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
+    scrollable result area so it floats outside short panels without stretching `LauncherPanel`,
+    with `windowDidResignKey` deferred one runloop turn to handle key-window handoffs between the
+    parent and child panels cleanly.
   - **CJK IME safety and settings lifecycle**: Search inputs wrap AppKit `NSTextField` via
     `NSViewRepresentable` rather than SwiftUI `TextField` so `control(_:textView:doCommandBy:)` and
     local key monitors inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`,

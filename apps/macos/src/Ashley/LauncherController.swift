@@ -25,7 +25,6 @@ final class LauncherController {
 	var onPanelVisibilityChange: ((Bool) -> Void)?
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
 	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
-	var onMeasuredActionMenuHeightChange: ((CGFloat, ActionMenuLayoutKey) -> Void)?
 	var onHotkeyChange: ((String) -> Void)?
 	var onSettingsVisibilityChange: ((Bool) -> Void)?
 
@@ -83,12 +82,6 @@ final class LauncherController {
 	/// can size to fit short result sets up to its maximum height cap.
 	func reportListContentHeight(_ height: CGFloat, key: ListLayoutKey) {
 		onMeasuredListHeightChange?(height, key)
-	}
-
-	/// Reports measured vertical height of `ActionMenuOverlay` so the panel stays
-	/// tall enough to display the menu without clipping when few results match.
-	func reportActionMenuHeight(_ height: CGFloat, key: ActionMenuLayoutKey) {
-		onMeasuredActionMenuHeightChange?(height, key)
 	}
 
 	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.

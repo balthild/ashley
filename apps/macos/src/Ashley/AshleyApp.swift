@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 		let panel = LauncherPanel(controller: controller)
 		panel.delegate = self
+		panel.actionMenuPanel.delegate = self
 		self.panel = panel
 
 		controller.onPanelVisibilityChange = { [weak self] visible in
@@ -26,7 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 				)
 				panel.showOnCursorScreen()
 			} else {
-				panel.orderOut(nil)
+				panel.hidePanel()
 			}
 		}
 
@@ -36,10 +37,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 		controller.onMeasuredListHeightChange = { [weak self] height, key in
 			self?.panel?.updateMeasuredListHeight(height, for: key)
-		}
-
-		controller.onMeasuredActionMenuHeightChange = { [weak self] height, key in
-			self?.panel?.updateMeasuredActionMenuHeight(height, for: key)
 		}
 
 		controller.onHotkeyChange = { [weak self] newHotkey in
@@ -82,9 +79,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	func windowDidResignKey(_ notification: Notification) {
-		if let resigned = notification.object as? LauncherPanel, resigned === panel {
-			if controller.viewState.visible && !controller.viewState.settingsOpen {
-				controller.hidePanel()
+		guard let panel else { return }
+		let resigned = notification.object as? NSWindow
+		guard resigned === panel || resigned === panel.actionMenuPanel else { return }
+
+		// Defer one runloop turn so key-window handoffs between `LauncherPanel` and
+		// its child `ActionMenuPanel` settle before checking `NSApp.keyWindow`.
+		DispatchQueue.main.async { [weak self] in
+			guard let self, let panel = self.panel else { return }
+			let keyWindow = NSApp.keyWindow
+			if keyWindow === panel.actionMenuPanel {
+				return
+			}
+			if keyWindow === panel {
+				if self.controller.viewState.actionMenu.open {
+					self.controller.dispatch(.cancel)
+				}
+				return
+			}
+			if self.controller.viewState.visible && !self.controller.viewState.settingsOpen {
+				self.controller.hidePanel()
 			}
 		}
 	}
@@ -93,8 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		switch menuItem.action {
 		case #selector(handleQuitMenuItem), #selector(handleHideMenuItem):
 			// Keep Cmd+Q / Cmd+H active for the Settings window while preventing accidental
-			// dismissal or termination when only the floating launcher panel is focused.
-			return settingsWindowController != nil && NSApp.keyWindow !== panel
+			// dismissal or termination when only the floating launcher panels are focused.
+			let keyWindow = NSApp.keyWindow
+			return settingsWindowController != nil && keyWindow !== panel
+				&& keyWindow !== panel?.actionMenuPanel
 		default:
 			return true
 		}
