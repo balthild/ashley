@@ -49,13 +49,20 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   visible-only global/local mouse-down monitors and
   `NSWorkspace.didActivateApplicationNotification`. Do not replace these monitors with a full-screen
   transparent click-catcher window: WindowServer still delivers and decodes the full mouse-move
-  stream on `NSEventThread` even when `ignoresMouseEvents = true`. The mouse monitor skips external
-  floating overlays (`kCGWindowLayer > 0`, inspected directly via CoreFoundation collections rather
-  than bridged dictionaries or `CGRect(dictionaryRepresentation:)`, which throws an Objective-C
-  exception on unexpected bounds field types) while a search field has active IME marked text so
-  clicking a candidate window never dismisses the panel. As a known caveat (tracked in
-  [todo.md](todo.md)), any third-party transparent click-through overlay with `alpha > 0` and
-  `kCGWindowLayer > 0` under the pointer can also match this check during active IME composition.
+  stream on `NSEventThread` even when `ignoresMouseEvents = true`. Because `LauncherPanel` keeps
+  `.titled` + `.fullSizeContentView`, AppKit retains a 28 pt hidden titlebar
+  (`NSTitlebarContainerView` / `_titlebarActivationRegion`) along the top edge. WindowServer
+  intercepts mouse-downs in that titlebar drag band and surfaces them through the global monitor
+  rather than the local monitor, so `handleGlobalMouseDown()` resolves the frontmost window under
+  `NSEvent.mouseLocation` via `NSWindow.windowNumber(at:belowWindowWithWindowNumber:)` and
+  `NSApp.window(withWindowNumber:)` and ignores clicks hitting `LauncherPanel`, `ActionMenuPanel`,
+  the status item, or child/popup windows. The mouse monitor also skips external floating overlays
+  (`kCGWindowLayer > 0`, inspected directly via CoreFoundation collections rather than bridged
+  dictionaries or `CGRect(dictionaryRepresentation:)`, which throws an Objective-C exception on
+  unexpected bounds field types) while a search field has active IME marked text so clicking a
+  candidate window never dismisses the panel. As a known caveat (tracked in [todo.md](todo.md)), any
+  third-party transparent click-through overlay with `alpha > 0` and `kCGWindowLayer > 0` under the
+  pointer can also match this check during active IME composition.
 
 ## CJK IME, Input Sources, and Settings Window
 

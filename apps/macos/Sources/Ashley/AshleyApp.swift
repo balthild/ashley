@@ -181,10 +181,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	private func handleGlobalMouseDown() {
 		guard controller.viewState.visible, let panel else { return }
 
+		let mouseLocation = NSEvent.mouseLocation
+		let hitWindowNumber = NSWindow.windowNumber(
+			at: mouseLocation,
+			belowWindowWithWindowNumber: 0
+		)
+		// WindowServer intercepts mouse-downs in the hidden `.titled` titlebar region
+		// (for example, server-side window drags) and can surface them through the global
+		// monitor even when the click hits Ashley's own panel or status bar item.
+		if hitWindowNumber > 0,
+			let hitWindow = NSApp.window(withWindowNumber: hitWindowNumber),
+			shouldKeepPanelOpen(for: hitWindow, panel: panel)
+		{
+			return
+		}
+
 		// Clicking a CJK IME candidate bar (owned by an external input-method process)
 		// arrives as a global mouse-down while the active field editor still has marked text.
 		if hasActiveIMEComposition(in: panel),
-			isExternalFloatingOverlay(at: NSEvent.mouseLocation)
+			isExternalFloatingOverlay(at: mouseLocation)
 		{
 			return
 		}
@@ -214,22 +229,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			}
 			return
 		}
-		if targetWindow === panel.actionMenuPanel {
+		if shouldKeepPanelOpen(for: targetWindow, panel: panel) {
 			return
+		}
+
+		controller.hidePanel()
+	}
+
+	private func shouldKeepPanelOpen(for targetWindow: NSWindow, panel: LauncherPanel) -> Bool {
+		if targetWindow === panel || targetWindow === panel.actionMenuPanel {
+			return true
 		}
 		// Keep the panel open when clicking Ashley's menu bar icon so its Toggle item works.
 		if targetWindow === statusBarController?.statusWindow {
-			return
+			return true
 		}
 		// Preserve native right-click context menus and popups opened from the launcher.
 		if targetWindow.parent === panel
 			|| targetWindow.parent === panel.actionMenuPanel
 			|| targetWindow.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
 		{
-			return
+			return true
 		}
-
-		controller.hidePanel()
+		return false
 	}
 
 	private func handleWorkspaceApplicationActivated(pid: pid_t?) {
