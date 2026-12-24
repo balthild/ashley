@@ -25,10 +25,12 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   of the `NSScreen` containing `NSEvent.mouseLocation`. Resizing keeps the configured `panel_width`
   fixed across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
   `frame.maxY` and `frame.midX` fixed so the search bar stays put.
-- **Non-blocking shell effects**: Confirmation side effects avoid blocking `@MainActor` ahead of
-  `Effect::HidePanel`: `Effect::CopyText` writes directly to `NSPasteboard.general`,
-  app/file/URL/reveal actions use non-blocking `NSWorkspace.shared` APIs, and `Effect::FocusWindow`
-  runs off `@MainActor`.
+- **Non-blocking shell effects and icon cache**: Confirmation side effects avoid blocking
+  `@MainActor` ahead of `Effect::HidePanel`: `Effect::CopyText` writes directly to
+  `NSPasteboard.general`, app/file/URL/reveal actions use non-blocking `NSWorkspace.shared` APIs,
+  and `Effect::FocusWindow` runs off `@MainActor`. `IconCache` resolves memory hits, `symbol:`, and
+  `pid:` keys synchronously and moves filesystem `stat`, disk PNG cache I/O, CoreGraphics thumbnail
+  rendering, and ImageIO PNG encoding off `@MainActor`.
 - **Floating context action menu**: The `Cmd+K` context action menu runs in a child
   `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
   scrollable result area so it floats outside short panels without stretching `LauncherPanel`.

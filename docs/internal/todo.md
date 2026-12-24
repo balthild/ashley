@@ -12,15 +12,6 @@ microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` 
 timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
 IPC and subprocess waits).
 
-### 2. Off-main-thread `IconCache` I/O and Thumbnail Encoding
-
-- Move PNG encoding and atomic disk-cache writes off `@MainActor` in
-  `apps/macos/Sources/Ashley/IconCache.swift`, replacing deprecated `NSImage.lockFocus()` and
-  `tiffRepresentation` conversion with direct `NSBitmapImageRep` / `CGContext` rendering.
-- Move uncached `stat`, disk reads, and `NSWorkspace.shared.icon(forFile:)` calls off the SwiftUI
-  `body` render path so `f ` file search and initial list scrolling render immediately with cached
-  or placeholder icons and hydrate asynchronously.
-
 ### 3. Reduce Redundant `setFrame` Calls and Per-event `Config` FFI Copies
 
 - Stop calling `session.config()` on every `LauncherController.dispatch(_:)` event. Refresh `config`

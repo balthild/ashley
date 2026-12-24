@@ -450,11 +450,7 @@ private struct RowIconView: View {
 			let fallback = kind == .calculator ? "equal" : "command"
 			SymbolBadgeIconView(symbolName: symbolName, fallbackSymbol: fallback, size: size)
 		} else {
-			Image(nsImage: IconCache.shared.icon(forKey: iconKey))
-				.resizable()
-				.interpolation(.high)
-				.aspectRatio(contentMode: .fit)
-				.frame(width: size, height: size)
+			CachedIconImage(iconKey: iconKey, size: size)
 		}
 	}
 }

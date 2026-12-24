@@ -152,11 +152,7 @@ private struct FilePreviewDetailView: View {
 			VStack(alignment: .leading, spacing: 14) {
 				HStack {
 					Spacer()
-					Image(nsImage: IconCache.shared.icon(forKey: "file:\(path)"))
-						.resizable()
-						.interpolation(.high)
-						.aspectRatio(contentMode: .fit)
-						.frame(width: 72, height: 72)
+					CachedIconImage(iconKey: "file:\(path)", size: 72)
 					Spacer()
 				}
 				.padding(.top, 8)
