@@ -6,7 +6,7 @@ import SwiftUI
 /// Explicit alpha-blended black avoids macOS vibrant gray compositing, which
 /// otherwise washes out over the panel's translucent backdrop.
 enum PanelPalette {
-	static let backdropFill = Color(white: 0.96).opacity(0.56)
+	static let backdropFill = Color(white: 0.98).opacity(0.56)
 	static let footerFill = Color.white.opacity(0.72)
 	static let placeholderNSColor = NSColor.black.withAlphaComponent(0.38)
 	static let primaryText = Color.black.opacity(0.88)
