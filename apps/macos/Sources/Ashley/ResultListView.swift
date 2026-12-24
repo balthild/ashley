@@ -389,7 +389,9 @@ private struct ResultRowCell: View {
 								baseColor: isSelected ? PanelPalette.secondaryText : PanelPalette.tertiaryText,
 								highlightColor: isSelected
 									? PanelPalette.secondaryAccent
-									: PanelPalette.tertiaryAccent
+									: PanelPalette.tertiaryAccent,
+								prefix: "（",
+								suffix: "）"
 							)
 						)
 						.lineLimit(1)
@@ -535,10 +537,13 @@ private func highlightedText(
 	spans: [HighlightSpan],
 	fontSize: CGFloat,
 	baseColor: Color,
-	highlightColor: Color
+	highlightColor: Color,
+	prefix: String = "",
+	suffix: String = ""
 ) -> AttributedString {
+	let baseFont = Font.system(size: fontSize, weight: .regular)
 	var attributed = AttributedString(text)
-	attributed.font = .system(size: fontSize, weight: .regular)
+	attributed.font = baseFont
 	attributed.foregroundColor = baseColor
 
 	let utf8 = text.utf8
@@ -561,5 +566,23 @@ private func highlightedText(
 		attributed[attrStart..<attrEnd].foregroundColor = highlightColor
 	}
 
-	return attributed
+	guard !prefix.isEmpty || !suffix.isEmpty else {
+		return attributed
+	}
+
+	var wrapped = AttributedString()
+	if !prefix.isEmpty {
+		var leading = AttributedString(prefix)
+		leading.font = baseFont
+		leading.foregroundColor = baseColor
+		wrapped.append(leading)
+	}
+	wrapped.append(attributed)
+	if !suffix.isEmpty {
+		var trailing = AttributedString(suffix)
+		trailing.font = baseFont
+		trailing.foregroundColor = baseColor
+		wrapped.append(trailing)
+	}
+	return wrapped
 }
