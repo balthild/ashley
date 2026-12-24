@@ -125,15 +125,18 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `IconCache`.
 - **Window switching**: Enumeration combines `CGWindowListCopyWindowInfo` (standard desktop layer
   `0` across Spaces for process discovery, plus all-layer `kCGWindowName` titles keyed by
-  `CGWindowID`) with Accessibility `AXWindows` (`AXUIElement`) queried concurrently per process
-  (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout) when trusted, so
-  minimised and off-Space windows are discovered and helper windows are filtered out. When Screen
-  Recording permission is granted (optional, exposed via `CGPreflightScreenCaptureAccess` /
-  `CGRequestScreenCaptureAccess` in Settings under `Permissions`), native WindowServer
-  `kCGWindowName` titles take precedence over `AXTitle` so Chromium browsers report clean
-  Mission-Control page titles instead of screen-reader `AXTitle` strings carrying memory alerts or
-  app-name suffixes; missing or ungranted `kCGWindowName` entries fall back to `AXTitle`. On summon,
-  `LauncherController` awaits the full refresh for up to a 45ms budget before ordering
+  `CGWindowID`) with Accessibility `AXWindows` (`AXUIElement`) queried concurrently per process via
+  GCD `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging
+  timeout) when trusted, so minimised and off-Space windows are discovered and helper windows are
+  filtered out. When Screen Recording permission is granted (optional, exposed via
+  `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under `Permissions`),
+  native WindowServer `kCGWindowName` titles take precedence over `AXTitle` so Chromium browsers
+  report clean Mission-Control page titles instead of screen-reader `AXTitle` strings carrying
+  memory alerts or app-name suffixes, and missing or ungranted `kCGWindowName` entries fall back to
+  `AXTitle`. Because `kCGWindowOwnerName` is localized to the active display language, `windows.rs`
+  resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches bilingual names from
+  `apps::inspect_app_bundle` so English and Chinese app names both match open windows on any locale.
+  On summon, `LauncherController` awaits the full refresh for up to a 45ms budget before ordering
   `LauncherPanel` front so the first frame shows the current list without background polling. If a
   busy app exceeds the budget, closed windows are synchronously pruned via WindowServer
   (`CGWindowListCopyWindowInfo` across all layers) before display and the full AX snapshot updates

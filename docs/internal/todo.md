@@ -12,15 +12,6 @@ microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` 
 timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
 IPC and subprocess waits).
 
-### 4. Trim `windows.rs` Enumeration Overhead
-
-- In `crates/ashley-platform/src/macos/windows.rs::collect_cg_windows`, avoid duplicating
-  `kCGWindowName` between the `titles` map and `CgWindowInfo` and avoid repeatedly copying
-  `kCGWindowOwnerName` for multiple windows belonging to the same PID when Accessibility is trusted.
-- Measure thread-creation overhead in `collect_ax_windows_parallel` (up to 12 fresh OS threads per
-  summon) and replace `thread::scope` with a reusable worker pool if it is a measurable share of the
-  45 ms summon budget.
-
 ### 5. Tighten Default File-search Traversal and Reuse Metadata
 
 - Exclude `Library` by default in `Config::excluded_paths` (`crates/ashley-core/src/config.rs`,
@@ -37,14 +28,6 @@ IPC and subprocess waits).
   directly instead of bridging `CGWindowListCopyWindowInfo` via `as? [[String: Any]]` and calling
   `CGRect(dictionaryRepresentation:)`, removing bridging overhead and preventing ObjC exception
   crashes when a bounds dictionary value has an unexpected type.
-
-### 7. Bilingual Aliases for Open Windows
-
-- Stop relying solely on localized `kCGWindowOwnerName` for `ItemKind::Window` aliases in
-  `crates/ashley-platform/src/macos/windows.rs`.
-- Resolve the owning app's bundle identity from PID and merge bilingual aliases from the discovered
-  `.app` index (or bundle localization fallback) so English and Chinese app names both match open
-  windows regardless of system locale.
 
 ### 8. Single-Space Panel Behavior Matching Raycast
 

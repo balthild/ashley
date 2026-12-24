@@ -8,9 +8,13 @@
 //! frontmost (`AXFrontmost`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, c_int, c_void};
+use std::fmt;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{fmt, thread};
+use std::sync::{Mutex, OnceLock};
 
 use ashley_core::{IndexRecord, ItemKind, ItemPayload};
 use objc2_application_services::{
@@ -26,12 +30,20 @@ use objc2_core_graphics::{
 	kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 
-/// Upper bound on concurrent Accessibility worker threads during window enumeration.
+use crate::macos::apps::inspect_app_bundle;
+
+/// Upper bound on concurrent Accessibility worker iterations during window enumeration.
 const MAX_AX_ENUMERATION_WORKERS: usize = 12;
 
 /// Per-element Accessibility IPC timeout in seconds so a hung application cannot
 /// stall enumeration for Apple's 6-second default.
 const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
+
+/// Darwin `QOS_CLASS_USER_INITIATED` identifier for `dispatch_get_global_queue`.
+const QOS_CLASS_USER_INITIATED: isize = 0x19;
+
+/// Darwin `PROC_PIDPATHINFO_MAXSIZE` (`4 * MAXPATHLEN`).
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -39,6 +51,17 @@ unsafe extern "C" {
 	// `AXUIElement` window back to its `CGWindowID`. Not exposed in Apple's
 	// public headers, so `objc2-application-services` does not generate it.
 	fn _AXUIElementGetWindow(element: &AXUIElement, window_id: *mut CGWindowID) -> AXError;
+}
+
+unsafe extern "C" {
+	fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
+	fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *const c_void;
+	fn dispatch_apply_f(
+		iterations: usize,
+		queue: *const c_void,
+		context: *mut c_void,
+		work: extern "C" fn(*mut c_void, usize),
+	);
 }
 
 /// Errors returned when raising or switching to a macOS window.
@@ -141,14 +164,11 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 	let cg_snapshot = collect_cg_windows(current_pid);
 
 	if is_accessibility_trusted() {
-		let mut pid_to_owner: BTreeMap<u32, String> = BTreeMap::new();
-		for entry in &cg_snapshot.entries {
-			pid_to_owner
-				.entry(entry.pid)
-				.or_insert_with(|| entry.owner_name.clone());
-		}
-
-		let pids: Vec<(u32, String)> = pid_to_owner.into_iter().collect();
+		let pids: Vec<(u32, String)> = cg_snapshot
+			.pid_to_owner
+			.iter()
+			.map(|(&pid, owner)| (pid, owner.clone()))
+			.collect();
 		let (out, any_ax_ok) = collect_ax_windows_parallel(&pids, &cg_snapshot.titles);
 		if any_ax_ok || pids.is_empty() {
 			return out;
@@ -157,11 +177,17 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 
 	// Fallback when Accessibility is not yet granted: surface CGWindow entries.
 	let mut seen = HashSet::new();
+	let mut pid_aliases: HashMap<u32, Vec<String>> = HashMap::new();
 	let mut out = Vec::new();
 	for entry in cg_snapshot.entries {
-		let title = entry
-			.window_name
-			.unwrap_or_else(|| entry.owner_name.clone());
+		let Some(owner_name) = cg_snapshot.pid_to_owner.get(&entry.pid) else {
+			continue;
+		};
+		let title = cg_snapshot
+			.titles
+			.get(&u64::from(entry.window_id))
+			.cloned()
+			.unwrap_or_else(|| owner_name.clone());
 		if title.trim().is_empty() {
 			continue;
 		}
@@ -169,16 +195,20 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 		if !seen.insert(id.clone()) {
 			continue;
 		}
+		let extra_aliases = pid_aliases
+			.entry(entry.pid)
+			.or_insert_with(|| bilingual_aliases_for_pid(entry.pid));
+		let aliases = build_window_aliases(&title, owner_name, extra_aliases);
 		out.push(IndexRecord {
 			id,
 			kind: ItemKind::Window,
 			title,
-			subtitle: Some(entry.owner_name.clone()),
-			aliases: vec![entry.owner_name.clone()],
+			subtitle: Some(owner_name.clone()),
+			aliases,
 			icon_key: format!("pid:{}", entry.pid),
 			payload: ItemPayload::Window {
 				window_id: u64::from(entry.window_id),
-				app_name: entry.owner_name,
+				app_name: owner_name.clone(),
 				pid: entry.pid,
 			},
 		});
@@ -239,17 +269,17 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 	Ok(())
 }
 
-struct CgWindowInfo {
+struct CgWindowEntry {
 	window_id: CGWindowID,
 	pid: u32,
-	owner_name: String,
-	window_name: Option<String>,
 }
 
 struct CgWindowSnapshot {
-	/// Standard desktop windows (`layer == 0`) used to seed process discovery and
-	/// the non-AX fallback list.
-	entries: Vec<CgWindowInfo>,
+	/// Standard desktop windows (`layer == 0`) used for the non-AX fallback list.
+	entries: Vec<CgWindowEntry>,
+	/// Unique PID -> localized `kCGWindowOwnerName` map for layer-0 processes,
+	/// extracted once per PID instead of once per window.
+	pid_to_owner: BTreeMap<u32, String>,
 	/// Native WindowServer titles across all layers keyed by `CGWindowID`, so
 	/// `AXDialog` windows on non-zero layers can still resolve `kCGWindowName`.
 	titles: HashMap<u64, String>,
@@ -261,6 +291,7 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 	else {
 		return CgWindowSnapshot {
 			entries: Vec::new(),
+			pid_to_owner: BTreeMap::new(),
 			titles: HashMap::new(),
 		};
 	};
@@ -272,6 +303,7 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 	let key_number: &CFString = unsafe { kCGWindowNumber };
 
 	let mut entries = Vec::new();
+	let mut pid_to_owner: BTreeMap<u32, String> = BTreeMap::new();
 	let mut titles = HashMap::new();
 	for idx in 0..list.count() {
 		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
@@ -287,35 +319,76 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
-		let window_name = cf_dict_string(&dict, key_name)
-			.map(|s| s.trim().to_owned())
-			.filter(|s| !s.is_empty());
-
-		if let Some(ref name) = window_name {
-			titles
-				.entry(u64::from(window_id))
-				.or_insert_with(|| name.clone());
+		let wid_u64 = u64::from(window_id);
+		if !titles.contains_key(&wid_u64)
+			&& let Some(name) = cf_dict_string(&dict, key_name)
+		{
+			let trimmed = name.trim();
+			if !trimmed.is_empty() {
+				titles.insert(wid_u64, trimmed.to_owned());
+			}
 		}
 
 		// Keep only standard desktop windows (`layer == 0`) for process seeding and fallback.
 		if cf_dict_i64(&dict, key_layer) != Some(0) {
 			continue;
 		}
-		let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
-			continue;
-		};
-		if owner_name.trim().is_empty() {
-			continue;
+		if let std::collections::btree_map::Entry::Vacant(slot) = pid_to_owner.entry(pid) {
+			let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
+				continue;
+			};
+			if owner_name.trim().is_empty() {
+				continue;
+			}
+			slot.insert(owner_name);
 		}
 
-		entries.push(CgWindowInfo {
-			window_id,
-			pid,
-			owner_name,
-			window_name,
-		});
+		entries.push(CgWindowEntry { window_id, pid });
 	}
-	CgWindowSnapshot { entries, titles }
+	CgWindowSnapshot {
+		entries,
+		pid_to_owner,
+		titles,
+	}
+}
+
+struct AxWorkerResults {
+	chunks: Vec<(usize, Vec<IndexRecord>)>,
+	any_ok: bool,
+}
+
+struct AxParallelContext<'a> {
+	pids: &'a [(u32, String)],
+	cg_titles: &'a HashMap<u64, String>,
+	next_index: AtomicUsize,
+	results: Mutex<AxWorkerResults>,
+}
+
+extern "C" fn ax_enumeration_worker(ctx_ptr: *mut c_void, _iter: usize) {
+	// SAFETY: `ctx_ptr` points to a live `AxParallelContext` for the duration of `dispatch_apply_f`.
+	let ctx = unsafe { &*(ctx_ptr as *const AxParallelContext<'_>) };
+	let attrs = AxWindowAttrs::new();
+	let mut local = Vec::new();
+	let mut worker_ok = false;
+
+	loop {
+		let idx = ctx.next_index.fetch_add(1, Ordering::Relaxed);
+		let Some((pid, owner_name)) = ctx.pids.get(idx) else {
+			break;
+		};
+		let mut records = Vec::new();
+		if collect_ax_windows_for_pid(*pid, owner_name, &attrs, ctx.cg_titles, &mut records) {
+			worker_ok = true;
+		}
+		if !records.is_empty() {
+			local.push((idx, records));
+		}
+	}
+
+	if let Ok(mut guard) = ctx.results.lock() {
+		guard.any_ok |= worker_ok;
+		guard.chunks.extend(local);
+	}
 }
 
 fn collect_ax_windows_parallel(
@@ -337,42 +410,32 @@ fn collect_ax_windows_parallel(
 		return (out, any_ok);
 	}
 
-	let next_index = AtomicUsize::new(0);
-	let mut chunks: Vec<(usize, Vec<IndexRecord>)> = Vec::with_capacity(pids.len());
-	let mut any_ok = false;
+	let ctx = AxParallelContext {
+		pids,
+		cg_titles,
+		next_index: AtomicUsize::new(0),
+		results: Mutex::new(AxWorkerResults {
+			chunks: Vec::with_capacity(pids.len()),
+			any_ok: false,
+		}),
+	};
+	// Reuse GCD's managed thread pool instead of spawning and joining fresh OS threads per summon.
+	// SAFETY: `dispatch_apply_f` runs synchronously and returns only after all iterations complete,
+	// so `&ctx` stays valid for every worker callback.
+	unsafe {
+		let queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+		dispatch_apply_f(
+			worker_count,
+			queue,
+			ptr::from_ref(&ctx).cast_mut().cast::<c_void>(),
+			ax_enumeration_worker,
+		);
+	}
 
-	thread::scope(|scope| {
-		let mut handles = Vec::with_capacity(worker_count);
-		for _ in 0..worker_count {
-			let next_index = &next_index;
-			handles.push(scope.spawn(move || {
-				let attrs = AxWindowAttrs::new();
-				let mut local = Vec::new();
-				let mut worker_ok = false;
-				loop {
-					let idx = next_index.fetch_add(1, Ordering::Relaxed);
-					let Some((pid, owner_name)) = pids.get(idx) else {
-						break;
-					};
-					let mut records = Vec::new();
-					if collect_ax_windows_for_pid(*pid, owner_name, &attrs, cg_titles, &mut records) {
-						worker_ok = true;
-					}
-					if !records.is_empty() {
-						local.push((idx, records));
-					}
-				}
-				(local, worker_ok)
-			}));
-		}
-
-		for handle in handles {
-			if let Ok((local, worker_ok)) = handle.join() {
-				any_ok |= worker_ok;
-				chunks.extend(local);
-			}
-		}
-	});
+	let AxWorkerResults { mut chunks, any_ok } = ctx
+		.results
+		.into_inner()
+		.unwrap_or_else(|poisoned| poisoned.into_inner());
 
 	// Restore deterministic PID ordering regardless of worker completion order.
 	chunks.sort_by_key(|(idx, _)| *idx);
@@ -420,6 +483,8 @@ fn collect_ax_windows_for_pid(
 		return true;
 	};
 
+	let mut app_aliases: Option<Vec<String>> = None;
+
 	for idx in 0..windows_array.count() {
 		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
 			continue;
@@ -441,10 +506,8 @@ fn collect_ax_windows_for_pid(
 			continue;
 		};
 
-		let mut aliases = Vec::new();
-		if !owner_name.eq_ignore_ascii_case(&title) {
-			aliases.push(owner_name.to_owned());
-		}
+		let extra_aliases = app_aliases.get_or_insert_with(|| bilingual_aliases_for_pid(pid));
+		let aliases = build_window_aliases(&title, owner_name, extra_aliases);
 
 		out.push(IndexRecord {
 			id: format!("win:{window_id}"),
@@ -462,6 +525,104 @@ fn collect_ax_windows_for_pid(
 	}
 
 	true
+}
+
+/// Resolves cached bilingual app names (title, English subtitle, localized and
+/// curated aliases) for the `.app` bundle owning `pid`.
+///
+/// `kCGWindowOwnerName` is localized to the active macOS display language, so
+/// inspecting the owning bundle once and caching its names lets window search
+/// match both English and Chinese app names on any system locale.
+fn bilingual_aliases_for_pid(pid: u32) -> Vec<String> {
+	let Some(exec_path) = process_executable_path(pid) else {
+		return Vec::new();
+	};
+	let Some(bundle_path) = enclosing_app_bundle_path(&exec_path) else {
+		return Vec::new();
+	};
+	bilingual_aliases_for_bundle(&bundle_path)
+}
+
+fn process_executable_path(pid: u32) -> Option<PathBuf> {
+	let Ok(pid_i32) = c_int::try_from(pid) else {
+		return None;
+	};
+	let mut buf = vec![0u8; PROC_PIDPATHINFO_MAXSIZE];
+	// SAFETY: `buf` provides `PROC_PIDPATHINFO_MAXSIZE` writable bytes for `proc_pidpath`.
+	let len = unsafe { proc_pidpath(pid_i32, buf.as_mut_ptr().cast::<c_void>(), buf.len() as u32) };
+	if len <= 0 {
+		return None;
+	}
+	let path_bytes = &buf[..(len as usize).min(buf.len())];
+	Some(PathBuf::from(OsStr::from_bytes(path_bytes)))
+}
+
+fn enclosing_app_bundle_path(executable_path: &Path) -> Option<PathBuf> {
+	for ancestor in executable_path.ancestors().skip(1) {
+		if ancestor
+			.extension()
+			.and_then(|ext| ext.to_str())
+			.is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+		{
+			return Some(ancestor.to_path_buf());
+		}
+	}
+	None
+}
+
+fn bilingual_aliases_for_bundle(bundle_path: &Path) -> Vec<String> {
+	static BUNDLE_ALIAS_CACHE: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
+	let cache = BUNDLE_ALIAS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+	if let Ok(guard) = cache.lock()
+		&& let Some(cached) = guard.get(bundle_path)
+	{
+		return cached.clone();
+	}
+
+	let names = inspect_app_bundle(bundle_path)
+		.map(|record| {
+			let mut out = Vec::with_capacity(record.aliases.len() + 2);
+			push_unique_alias(&mut out, &record.title, "");
+			if let Some(sub) = &record.subtitle {
+				push_unique_alias(&mut out, sub, "");
+			}
+			for alias in &record.aliases {
+				push_unique_alias(&mut out, alias, "");
+			}
+			out
+		})
+		.unwrap_or_default();
+
+	if let Ok(mut guard) = cache.lock() {
+		guard.insert(bundle_path.to_path_buf(), names.clone());
+	}
+	names
+}
+
+fn build_window_aliases(title: &str, owner_name: &str, extra_aliases: &[String]) -> Vec<String> {
+	let mut aliases = Vec::with_capacity(extra_aliases.len() + 1);
+	push_unique_alias(&mut aliases, owner_name, title);
+	for alias in extra_aliases {
+		push_unique_alias(&mut aliases, alias, title);
+	}
+	aliases
+}
+
+fn push_unique_alias(aliases: &mut Vec<String>, candidate: &str, exclude_title: &str) {
+	let trimmed = candidate.trim();
+	if trimmed.is_empty() {
+		return;
+	}
+	if !exclude_title.is_empty() && trimmed.eq_ignore_ascii_case(exclude_title) {
+		return;
+	}
+	if !aliases
+		.iter()
+		.any(|existing| existing.eq_ignore_ascii_case(trimmed))
+	{
+		aliases.push(trimmed.to_owned());
+	}
 }
 
 /// Prefers WindowServer's `kCGWindowName` over `AXTitle` when non-empty.
@@ -613,5 +774,48 @@ mod tests {
 			Some("Finder".to_owned())
 		);
 		assert_eq!(resolve_window_title(None, Some("  ".to_owned())), None);
+	}
+
+	#[test]
+	fn locates_enclosing_app_bundle_and_builds_bilingual_window_aliases() {
+		assert_eq!(
+			enclosing_app_bundle_path(Path::new(
+				"/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"
+			)),
+			Some(PathBuf::from("/System/Library/CoreServices/Finder.app"))
+		);
+		assert_eq!(
+			enclosing_app_bundle_path(Path::new(
+				"/Applications/Xcode.app/Contents/Applications/Simulator.app/Contents/MacOS/Simulator"
+			)),
+			Some(PathBuf::from(
+				"/Applications/Xcode.app/Contents/Applications/Simulator.app"
+			))
+		);
+		assert_eq!(
+			enclosing_app_bundle_path(Path::new("/usr/bin/python3")),
+			None
+		);
+
+		let extra = vec![
+			"Finder".to_owned(),
+			"访达".to_owned(),
+			"文件管理器".to_owned(),
+		];
+		assert_eq!(
+			build_window_aliases("Downloads", "访达", &extra),
+			vec!["访达", "Finder", "文件管理器"]
+		);
+		assert_eq!(
+			build_window_aliases("Finder", "访达", &extra),
+			vec!["访达", "文件管理器"]
+		);
+
+		let finder = Path::new("/System/Library/CoreServices/Finder.app");
+		if finder.is_dir() {
+			let aliases = bilingual_aliases_for_bundle(finder);
+			assert!(aliases.iter().any(|a| a.eq_ignore_ascii_case("Finder")));
+			assert!(aliases.iter().any(|a| a == "访达"));
+		}
 	}
 }
