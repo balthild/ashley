@@ -11,6 +11,7 @@ enum PanelPalette {
 	static let placeholderNSColor = NSColor.black.withAlphaComponent(0.38)
 	static let primaryText = Color.black.opacity(0.88)
 	static let secondaryText = Color.black.opacity(0.58)
+	static let secondaryAccent = Color.accentColor.opacity(0.74)
 	static let tertiaryText = Color.black.opacity(0.42)
 	static let tertiaryAccent = Color.accentColor.opacity(0.55)
 	static let icon = Color.black.opacity(0.52)

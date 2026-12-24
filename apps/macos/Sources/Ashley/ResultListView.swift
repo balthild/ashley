@@ -375,8 +375,10 @@ private struct ResultRowCell: View {
 								alias,
 								spans: row.aliasHighlights,
 								fontSize: fontSize,
-								baseColor: PanelPalette.tertiaryText,
-								highlightColor: PanelPalette.tertiaryAccent
+								baseColor: isSelected ? PanelPalette.secondaryText : PanelPalette.tertiaryText,
+								highlightColor: isSelected
+									? PanelPalette.secondaryAccent
+									: PanelPalette.tertiaryAccent
 							)
 						)
 						.lineLimit(1)
