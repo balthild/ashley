@@ -750,6 +750,7 @@ impl LauncherState {
 								score: 0,
 								title_spans: Vec::new(),
 								matched_alias: None,
+								alias_spans: Vec::new(),
 							})
 						})
 						.collect()
@@ -1384,6 +1385,18 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 						.is_none_or(|sub| !sub.eq_ignore_ascii_case(alias))
 				})
 				.cloned();
+			let alias_highlights = if matched_alias.is_some() {
+				hit
+					.alias_spans
+					.iter()
+					.map(|r| HighlightSpan {
+						start: r.start as u32,
+						end: r.end as u32,
+					})
+					.collect()
+			} else {
+				Vec::new()
+			};
 			ResultRow {
 				id: hit.record.id.clone(),
 				kind,
@@ -1400,6 +1413,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 					})
 					.collect(),
 				matched_alias,
+				alias_highlights,
 			}
 		}
 		ActiveEntry::Dictionary(dict) => ResultRow {
@@ -1411,6 +1425,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 			icon_key: "symbol:book.closed".into(),
 			highlights: Vec::new(),
 			matched_alias: None,
+			alias_highlights: Vec::new(),
 		},
 		ActiveEntry::Calculator(calc) => ResultRow {
 			id: CALC_ROW_ID.into(),
@@ -1421,6 +1436,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 			icon_key: "symbol:equal".into(),
 			highlights: Vec::new(),
 			matched_alias: None,
+			alias_highlights: Vec::new(),
 		},
 		ActiveEntry::CalculatorStatus(status) => match status {
 			CalcStatusEntry::LoadingExchangeRates { expression } => ResultRow {
@@ -1432,6 +1448,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				icon_key: "symbol:arrow.triangle.2.circlepath".into(),
 				highlights: Vec::new(),
 				matched_alias: None,
+				alias_highlights: Vec::new(),
 			},
 			CalcStatusEntry::ExchangeRatesUnavailable { expression, error } => ResultRow {
 				id: CALC_ROW_ID.into(),
@@ -1442,6 +1459,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				icon_key: "symbol:exclamationmark.triangle".into(),
 				highlights: Vec::new(),
 				matched_alias: None,
+				alias_highlights: Vec::new(),
 			},
 			CalcStatusEntry::IncompatibleUnits { expression } => ResultRow {
 				id: CALC_ROW_ID.into(),
@@ -1452,6 +1470,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				icon_key: "symbol:exclamationmark.triangle".into(),
 				highlights: Vec::new(),
 				matched_alias: None,
+				alias_highlights: Vec::new(),
 			},
 		},
 	}
@@ -3475,8 +3494,9 @@ mod tests {
 		assert_eq!(en_view.results[0].title, "计算器");
 		assert_eq!(en_view.results[0].subtitle.as_deref(), Some("Calculator"));
 		assert_eq!(en_view.results[0].matched_alias, None);
+		assert!(en_view.results[0].alias_highlights.is_empty());
 
-		// Matching another alias (such as Traditional Chinese) still surfaces the alias chip.
+		// Matching another alias (such as Traditional Chinese) still surfaces the alias and its highlight spans.
 		let (tw_view, _) = state.step(InputEvent::QueryChanged {
 			text: "計算".into(),
 			now_secs: 202,
@@ -3484,5 +3504,12 @@ mod tests {
 		assert_eq!(tw_view.results[0].title, "计算器");
 		assert_eq!(tw_view.results[0].subtitle.as_deref(), Some("Calculator"));
 		assert_eq!(tw_view.results[0].matched_alias.as_deref(), Some("計算機"));
+		assert_eq!(
+			tw_view.results[0].alias_highlights,
+			vec![HighlightSpan {
+				start: 0,
+				end: "計算".len() as u32,
+			}]
+		);
 	}
 }

@@ -256,6 +256,8 @@ pub struct SearchHit {
 	pub title_spans: Vec<Range<usize>>,
 	/// Secondary alias text that matched, when an alias outscored the primary title.
 	pub matched_alias: Option<String>,
+	/// Highlight spans on `matched_alias` when a secondary alias won; empty when the primary title won.
+	pub alias_spans: Vec<Range<usize>>,
 }
 
 /// In-memory searchable index of applications, system settings, open windows,
@@ -428,6 +430,7 @@ impl SearchIndex {
 					record: record.clone(),
 					title_spans: Vec::new(),
 					matched_alias: None,
+					alias_spans: Vec::new(),
 				});
 			} else if let Some(hit) =
 				score_compiled_record(&mut matcher, trimmed, &compiled, frecency, now_secs)
@@ -468,6 +471,7 @@ impl SearchIndex {
 					score: 10_000u32.saturating_add(frec),
 					title_spans: Vec::new(),
 					matched_alias: None,
+					alias_spans: Vec::new(),
 				});
 			}
 		}
@@ -486,6 +490,7 @@ impl SearchIndex {
 						score: frec,
 						title_spans: Vec::new(),
 						matched_alias: None,
+						alias_spans: Vec::new(),
 					});
 				}
 			}
@@ -524,6 +529,7 @@ fn search_compiled_slice(
 				score: frecency.score(&entry.record.id, now_secs),
 				title_spans: Vec::new(),
 				matched_alias: None,
+				alias_spans: Vec::new(),
 			});
 		}
 	} else {
@@ -570,10 +576,14 @@ fn score_compiled_record(
 	let alias_idx = best_alias_idx?;
 	let bonus = frecency.query_bonus(&compiled.record.id, now_secs);
 
-	let (title_spans, matched_alias) = if alias_idx == 0 {
-		(best_spans, None)
+	let (title_spans, matched_alias, alias_spans) = if alias_idx == 0 {
+		(best_spans, None, Vec::new())
 	} else {
-		(Vec::new(), Some(compiled.alias_text(alias_idx).to_owned()))
+		(
+			Vec::new(),
+			Some(compiled.alias_text(alias_idx).to_owned()),
+			best_spans,
+		)
 	};
 
 	Some(SearchHit {
@@ -581,6 +591,7 @@ fn score_compiled_record(
 		score: best_score.saturating_add(bonus),
 		title_spans,
 		matched_alias,
+		alias_spans,
 	})
 }
 
@@ -689,6 +700,7 @@ mod tests {
 		);
 		assert_eq!(by_pinyin[0].record.title, "Finder");
 		assert_eq!(by_pinyin[0].matched_alias.as_deref(), Some("访达"));
+		assert_eq!(by_pinyin[0].alias_spans, vec![0.."访达".len()]);
 
 		let by_en = index.search(
 			"wechat",
@@ -700,6 +712,7 @@ mod tests {
 		);
 		assert_eq!(by_en[0].record.title, "微信");
 		assert_eq!(by_en[0].matched_alias.as_deref(), Some("WeChat"));
+		assert_eq!(by_en[0].alias_spans, vec![0.."WeChat".len()]);
 	}
 
 	#[test]

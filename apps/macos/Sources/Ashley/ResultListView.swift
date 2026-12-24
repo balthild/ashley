@@ -356,17 +356,31 @@ private struct ResultRowCell: View {
 
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(alignment: .firstTextBaseline, spacing: 6) {
-					Text(highlightedTitle(row.title, spans: row.highlights, fontSize: fontSize))
-						.lineLimit(1)
-						.truncationMode(.tail)
-						.layoutPriority(1)
+					Text(
+						highlightedText(
+							row.title,
+							spans: row.highlights,
+							fontSize: fontSize,
+							baseColor: PanelPalette.primaryText,
+							highlightColor: .accentColor
+						)
+					)
+					.lineLimit(1)
+					.truncationMode(.tail)
+					.layoutPriority(1)
 
 					if let alias = row.matchedAlias, !alias.isEmpty {
-						Text(alias)
-							.font(.system(size: fontSize, weight: .regular))
-							.foregroundStyle(PanelPalette.tertiaryText)
-							.lineLimit(1)
-							.truncationMode(.tail)
+						Text(
+							highlightedText(
+								alias,
+								spans: row.aliasHighlights,
+								fontSize: fontSize,
+								baseColor: PanelPalette.tertiaryText,
+								highlightColor: PanelPalette.tertiaryAccent
+							)
+						)
+						.lineLimit(1)
+						.truncationMode(.tail)
 					}
 				}
 
@@ -503,16 +517,18 @@ private struct SymbolBadgeIconView: View {
 }
 
 /// Converts UTF-8 byte `HighlightSpan`s from Rust into a styled `AttributedString`.
-private func highlightedTitle(
-	_ title: String,
+private func highlightedText(
+	_ text: String,
 	spans: [HighlightSpan],
-	fontSize: CGFloat
+	fontSize: CGFloat,
+	baseColor: Color,
+	highlightColor: Color
 ) -> AttributedString {
-	var attributed = AttributedString(title)
+	var attributed = AttributedString(text)
 	attributed.font = .system(size: fontSize, weight: .regular)
-	attributed.foregroundColor = PanelPalette.primaryText
+	attributed.foregroundColor = baseColor
 
-	let utf8 = title.utf8
+	let utf8 = text.utf8
 	for span in spans {
 		let startOffset = Int(span.start)
 		let endOffset = Int(span.end)
@@ -521,15 +537,15 @@ private func highlightedTitle(
 		}
 		let utf8Start = utf8.index(utf8.startIndex, offsetBy: startOffset)
 		let utf8End = utf8.index(utf8.startIndex, offsetBy: endOffset)
-		guard let strStart = String.Index(utf8Start, within: title),
-			let strEnd = String.Index(utf8End, within: title),
+		guard let strStart = String.Index(utf8Start, within: text),
+			let strEnd = String.Index(utf8End, within: text),
 			let attrStart = AttributedString.Index(strStart, within: attributed),
 			let attrEnd = AttributedString.Index(strEnd, within: attributed)
 		else {
 			continue
 		}
 		attributed[attrStart..<attrEnd].font = .system(size: fontSize, weight: .semibold)
-		attributed[attrStart..<attrEnd].foregroundColor = .accentColor
+		attributed[attrStart..<attrEnd].foregroundColor = highlightColor
 	}
 
 	return attributed

@@ -1411,6 +1411,8 @@ pub struct ResultRow {
 	pub highlights: Vec<HighlightSpan>,
 	/// Matched secondary alias when an alias outscored [`Self::title`].
 	pub matched_alias: Option<String>,
+	/// Highlighted UTF-8 byte ranges in [`Self::matched_alias`].
+	pub alias_highlights: Vec<HighlightSpan>,
 }
 
 impl From<core::ResultRow> for ResultRow {
@@ -1424,6 +1426,7 @@ impl From<core::ResultRow> for ResultRow {
 			icon_key: value.icon_key,
 			highlights: value.highlights.into_iter().map(Into::into).collect(),
 			matched_alias: value.matched_alias,
+			alias_highlights: value.alias_highlights.into_iter().map(Into::into).collect(),
 		}
 	}
 }

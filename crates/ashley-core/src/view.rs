@@ -71,6 +71,8 @@ pub struct ResultRow {
 	pub highlights: Vec<HighlightSpan>,
 	/// Secondary alias that matched when an alias outscored [`Self::title`] and differs from [`Self::subtitle`].
 	pub matched_alias: Option<String>,
+	/// Highlighted UTF-8 byte ranges within [`Self::matched_alias`].
+	pub alias_highlights: Vec<HighlightSpan>,
 }
 
 /// Content rendered in the horizontal split detail pane beside the result list.

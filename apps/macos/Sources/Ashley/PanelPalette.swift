@@ -12,6 +12,7 @@ enum PanelPalette {
 	static let primaryText = Color.black.opacity(0.88)
 	static let secondaryText = Color.black.opacity(0.58)
 	static let tertiaryText = Color.black.opacity(0.42)
+	static let tertiaryAccent = Color.accentColor.opacity(0.55)
 	static let icon = Color.black.opacity(0.52)
 	static let chipFill = Color.black.opacity(0.08)
 	static let badgeFill = Color.black.opacity(0.05)
