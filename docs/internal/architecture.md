@@ -123,7 +123,12 @@ source) and a `DictionaryProvider` trait.
     `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
     scrollable result area so it floats outside short panels without stretching `LauncherPanel`,
     with `windowDidResignKey` deferred one runloop turn to handle key-window handoffs between the
-    parent and child panels cleanly.
+    parent and child panels cleanly. Because `.nonactivatingPanel` in an inactive `.accessory` app
+    does not reliably receive `windowDidResignKey` when clicking another app (especially the
+    already-frontmost app or Desktop), `AppDelegate` pairs `windowDidResignKey` with visible-only
+    global/local mouse-down monitors and `NSWorkspace.didActivateApplicationNotification`, skipping
+    external floating overlays (`kCGWindowLayer > 0`) while a search field has active IME marked
+    text so mouse candidate selection never dismisses the panel.
   - **CJK IME safety, input source switching, and settings lifecycle**: Search inputs wrap AppKit
     `NSTextField` via `NSViewRepresentable` rather than SwiftUI `TextField` so
     `control(_:textView:doCommandBy:)` and local key monitors inspect `NSTextView.hasMarkedText()`

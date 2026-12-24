@@ -64,6 +64,10 @@ final class StatusBarController: NSObject {
 		updateHotkeyDisplay(controller.config.hotkey)
 	}
 
+	var statusWindow: NSWindow? {
+		statusItem.button?.window
+	}
+
 	func updateHotkeyDisplay(_ hotkey: String) {
 		toggleMenuItem.title = "Toggle Ashley (\(HotKeyChord.displayString(for: hotkey)))"
 	}

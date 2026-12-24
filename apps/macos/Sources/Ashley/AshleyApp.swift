@@ -8,6 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	private var hotKeyManager: HotKeyManager?
 	private var statusBarController: StatusBarController?
 	private var settingsWindowController: SettingsWindowController?
+	private var globalClickMonitor: Any?
+	private var localClickMonitor: Any?
+	private var workspaceActivationObserver: NSObjectProtocol?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.accessory)
@@ -26,7 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 					config: self.controller.config
 				)
 				panel.showOnCursorScreen()
+				self.startOutsideDismissMonitoring()
 			} else {
+				self.stopOutsideDismissMonitoring()
 				panel.hidePanel()
 			}
 		}
@@ -65,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
+		stopOutsideDismissMonitoring()
 		if controller.viewState.visible {
 			controller.hidePanel()
 		}
@@ -87,23 +93,163 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		guard resigned === panel || resigned === panel.actionMenuPanel else { return }
 
 		// Defer one runloop turn so key-window handoffs between `LauncherPanel` and
-		// its child `ActionMenuPanel` settle before checking `NSApp.keyWindow`.
+		// its child `ActionMenuPanel` settle before checking key state.
 		DispatchQueue.main.async { [weak self] in
 			guard let self, let panel = self.panel else { return }
-			let keyWindow = NSApp.keyWindow
-			if keyWindow === panel.actionMenuPanel {
+			if panel.actionMenuPanel.isKeyWindow {
 				return
 			}
-			if keyWindow === panel {
+			if panel.isKeyWindow {
 				if self.controller.viewState.actionMenu.open {
 					self.controller.dispatch(.cancel)
 				}
 				return
 			}
-			if self.controller.viewState.visible && !self.controller.viewState.settingsOpen {
+			if self.controller.viewState.visible {
 				self.controller.hidePanel()
 			}
 		}
+	}
+
+	private func startOutsideDismissMonitoring() {
+		stopOutsideDismissMonitoring()
+
+		// `.nonactivatingPanel` in an inactive `.accessory` app does not reliably receive
+		// `windowDidResignKey` when clicking into another app (especially the already-frontmost
+		// app or Desktop), so monitor outside clicks and app activations while visible.
+		let clickMask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+		globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: clickMask) {
+			[weak self] _ in
+			MainActor.assumeIsolated {
+				self?.handleGlobalMouseDown()
+			}
+		}
+		localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: clickMask) {
+			[weak self] event in
+			self?.handleLocalMouseDown(event)
+			return event
+		}
+		workspaceActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+			forName: NSWorkspace.didActivateApplicationNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] notification in
+			let activatedPID =
+				(notification.userInfo?[NSWorkspace.applicationUserInfoKey]
+				as? NSRunningApplication)?
+				.processIdentifier
+			MainActor.assumeIsolated {
+				self?.handleWorkspaceApplicationActivated(pid: activatedPID)
+			}
+		}
+	}
+
+	private func stopOutsideDismissMonitoring() {
+		if let monitor = globalClickMonitor {
+			NSEvent.removeMonitor(monitor)
+			globalClickMonitor = nil
+		}
+		if let monitor = localClickMonitor {
+			NSEvent.removeMonitor(monitor)
+			localClickMonitor = nil
+		}
+		if let observer = workspaceActivationObserver {
+			NSWorkspace.shared.notificationCenter.removeObserver(observer)
+			workspaceActivationObserver = nil
+		}
+	}
+
+	private func handleGlobalMouseDown() {
+		guard controller.viewState.visible, let panel else { return }
+
+		// Clicking a CJK IME candidate bar (owned by an external input-method process)
+		// arrives as a global mouse-down while the active field editor still has marked text.
+		if hasActiveIMEComposition(in: panel),
+			isExternalFloatingOverlay(at: NSEvent.mouseLocation)
+		{
+			return
+		}
+
+		controller.hidePanel()
+	}
+
+	private func handleLocalMouseDown(_ event: NSEvent) {
+		guard controller.viewState.visible, let panel else { return }
+		guard let targetWindow = event.window else { return }
+
+		if targetWindow === panel || targetWindow === panel.actionMenuPanel {
+			return
+		}
+		// Keep the panel open when clicking Ashley's menu bar icon so its Toggle item works.
+		if targetWindow === statusBarController?.statusWindow {
+			return
+		}
+		// Preserve native right-click context menus and popups opened from the launcher.
+		if targetWindow.parent === panel
+			|| targetWindow.parent === panel.actionMenuPanel
+			|| targetWindow.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
+		{
+			return
+		}
+
+		controller.hidePanel()
+	}
+
+	private func handleWorkspaceApplicationActivated(pid: pid_t?) {
+		guard controller.viewState.visible else { return }
+		if pid == ProcessInfo.processInfo.processIdentifier {
+			return
+		}
+		controller.hidePanel()
+	}
+
+	private func hasActiveIMEComposition(in panel: LauncherPanel) -> Bool {
+		if let editor = panel.firstResponder as? NSTextView, editor.hasMarkedText() {
+			return true
+		}
+		if let editor = panel.actionMenuPanel.firstResponder as? NSTextView,
+			editor.hasMarkedText()
+		{
+			return true
+		}
+		return false
+	}
+
+	/// Returns whether the topmost external on-screen window under `cocoaPoint`
+	/// sits above normal desktop layer `0` (for example, an IME candidate popup).
+	private func isExternalFloatingOverlay(at cocoaPoint: NSPoint) -> Bool {
+		let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
+		let cgPoint = CGPoint(x: cocoaPoint.x, y: primaryHeight - cocoaPoint.y)
+
+		guard
+			let list = CGWindowListCopyWindowInfo(
+				[.optionOnScreenOnly, .excludeDesktopElements],
+				kCGNullWindowID
+			) as? [[String: Any]]
+		else {
+			return false
+		}
+
+		let selfPID = ProcessInfo.processInfo.processIdentifier
+		for info in list {
+			if let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == selfPID {
+				continue
+			}
+			if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0 {
+				continue
+			}
+			guard
+				let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+				let bounds = CGRect(dictionaryRepresentation: boundsDict),
+				!bounds.isEmpty,
+				bounds.contains(cgPoint)
+			else {
+				continue
+			}
+			let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+			return layer > 0
+		}
+		return false
 	}
 
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

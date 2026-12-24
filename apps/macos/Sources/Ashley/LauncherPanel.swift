@@ -165,9 +165,9 @@ final class LauncherPanel: NSPanel {
 		if viewState.visible && viewState.actionMenu.open {
 			actionMenuPanel.present(menu: viewState.actionMenu, attachedTo: self)
 		} else {
-			let wasMenuVisible = actionMenuPanel.isVisible
+			let wasMenuKey = actionMenuPanel.isKeyWindow
 			actionMenuPanel.dismiss(from: self)
-			if wasMenuVisible && viewState.visible && !viewState.settingsOpen {
+			if wasMenuKey && viewState.visible {
 				makeKeyAndOrderFront(nil)
 			}
 		}
