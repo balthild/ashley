@@ -108,12 +108,16 @@ enum ResultListMetrics {
 
 	private static func estimatedRowHeight(for row: ResultRow, metrics: RowFontMetrics) -> CGFloat {
 		let hasSubtitle = row.subtitle.map { !$0.isEmpty } ?? false
+		let hasIcon = row.iconKey.map { !$0.isEmpty } ?? false
 		let textHeight =
 			hasSubtitle
 			? (metrics.titleLineHeight + 2 + metrics.subtitleLineHeight)
 			: metrics.titleLineHeight
-		let iconColumnHeight = metrics.iconSize + (metrics.iconVerticalPadding * 2)
 		let textColumnHeight = textHeight + (metrics.verticalPadding * 2)
+		guard hasIcon else {
+			return textColumnHeight
+		}
+		let iconColumnHeight = metrics.iconSize + (metrics.iconVerticalPadding * 2)
 		return max(iconColumnHeight, textColumnHeight)
 	}
 
@@ -349,10 +353,17 @@ private struct ResultRowCell: View {
 	let iconVerticalPadding: CGFloat
 	let iconSize: CGFloat
 
+	private var resolvedIconKey: String? {
+		guard let key = row.iconKey, !key.isEmpty else { return nil }
+		return key
+	}
+
 	var body: some View {
 		HStack(spacing: 8) {
-			RowIconView(kind: row.kind, iconKey: row.iconKey, size: iconSize)
-				.padding(.vertical, iconVerticalPadding)
+			if let iconKey = resolvedIconKey {
+				RowIconView(kind: row.kind, iconKey: iconKey, size: iconSize)
+					.padding(.vertical, iconVerticalPadding)
+			}
 
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -413,7 +424,7 @@ private struct ResultRowCell: View {
 			}
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
-		.padding(.leading, 7)
+		.padding(.leading, resolvedIconKey == nil ? 10 : 7)
 		.padding(.trailing, 10)
 		.background(
 			RoundedRectangle(cornerRadius: 8, style: .continuous)

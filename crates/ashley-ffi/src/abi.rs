@@ -1404,8 +1404,8 @@ pub struct ResultRow {
 	pub subtitle: Option<String>,
 	/// Optional compact trailing badge label.
 	pub badge: Option<String>,
-	/// Opaque icon key.
-	pub icon_key: String,
+	/// Optional opaque icon key.
+	pub icon_key: Option<String>,
 	/// Highlighted UTF-8 byte ranges in [`Self::title`].
 	pub highlights: Vec<HighlightSpan>,
 	/// Matched secondary alias when it outscored [`Self::title`] with different highlighted characters.

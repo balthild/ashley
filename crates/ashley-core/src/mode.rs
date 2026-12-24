@@ -34,6 +34,8 @@ pub struct ModeSpec {
 	pub enables_split_detail: bool,
 	/// Whether result rows display trailing category badges (omitted in single-kind modes).
 	pub show_row_badges: bool,
+	/// Whether result rows display leading icons (omitted when every item shares the same icon).
+	pub show_row_icons: bool,
 }
 
 impl ModeId {
@@ -46,6 +48,7 @@ impl ModeId {
 				placeholder: "Search apps and commands…".into(),
 				enables_split_detail: false,
 				show_row_badges: true,
+				show_row_icons: true,
 			},
 			Self::Windows => ModeSpec {
 				id: Self::Windows,
@@ -53,6 +56,7 @@ impl ModeId {
 				placeholder: "Search open windows…".into(),
 				enables_split_detail: false,
 				show_row_badges: false,
+				show_row_icons: true,
 			},
 			Self::FileSearch => ModeSpec {
 				id: Self::FileSearch,
@@ -60,6 +64,7 @@ impl ModeId {
 				placeholder: "Search files and folders…".into(),
 				enables_split_detail: true,
 				show_row_badges: false,
+				show_row_icons: true,
 			},
 			Self::Dictionary => ModeSpec {
 				id: Self::Dictionary,
@@ -67,6 +72,7 @@ impl ModeId {
 				placeholder: "Look up a word or phrase…".into(),
 				enables_split_detail: true,
 				show_row_badges: false,
+				show_row_icons: false,
 			},
 			Self::Eject => ModeSpec {
 				id: Self::Eject,
@@ -74,6 +80,7 @@ impl ModeId {
 				placeholder: "Search ejectable disks…".into(),
 				enables_split_detail: false,
 				show_row_badges: false,
+				show_row_icons: true,
 			},
 		}
 	}

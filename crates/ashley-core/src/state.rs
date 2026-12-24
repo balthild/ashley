@@ -205,7 +205,7 @@ impl LauncherState {
 		let results: Vec<ResultRow> = self
 			.entries
 			.iter()
-			.map(|entry| entry_to_row(entry, spec.show_row_badges))
+			.map(|entry| entry_to_row(entry, spec.show_row_badges, spec.show_row_icons))
 			.collect();
 		let selected_index = self.selected_index.map(|idx| idx as u32);
 		let detail_pane = self.build_detail_pane();
@@ -1370,7 +1370,7 @@ fn entry_id(entry: &ActiveEntry) -> &str {
 	}
 }
 
-fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
+fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> ResultRow {
 	match entry {
 		ActiveEntry::Indexed(hit) => {
 			let (kind, badge) = match hit.record.kind {
@@ -1410,7 +1410,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				title: hit.record.title.clone(),
 				subtitle: hit.record.subtitle.clone(),
 				badge: show_badge.then(|| badge.into()),
-				icon_key: hit.record.icon_key.clone(),
+				icon_key: show_icon.then(|| hit.record.icon_key.clone()),
 				highlights: hit
 					.title_spans
 					.iter()
@@ -1429,7 +1429,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 			title: dict.headword.clone(),
 			subtitle: dict.summary().map(str::to_owned),
 			badge: show_badge.then(|| dict.source.clone().unwrap_or_else(|| "Dict".into())),
-			icon_key: "symbol:book.closed".into(),
+			icon_key: show_icon.then(|| "symbol:book.closed".into()),
 			highlights: Vec::new(),
 			matched_alias: None,
 			alias_highlights: Vec::new(),
@@ -1440,7 +1440,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 			title: calc.formatted.clone(),
 			subtitle: Some(calc.expression.clone()),
 			badge: show_badge.then(|| calc.category.into()),
-			icon_key: "symbol:equal".into(),
+			icon_key: show_icon.then(|| "symbol:equal".into()),
 			highlights: Vec::new(),
 			matched_alias: None,
 			alias_highlights: Vec::new(),
@@ -1452,7 +1452,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				title: "Loading exchange rates…".into(),
 				subtitle: Some(expression.clone()),
 				badge: show_badge.then(|| "Currency".into()),
-				icon_key: "symbol:arrow.triangle.2.circlepath".into(),
+				icon_key: show_icon.then(|| "symbol:arrow.triangle.2.circlepath".into()),
 				highlights: Vec::new(),
 				matched_alias: None,
 				alias_highlights: Vec::new(),
@@ -1463,7 +1463,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				title: "Exchange rates unavailable".into(),
 				subtitle: error.clone().or_else(|| Some(expression.clone())),
 				badge: show_badge.then(|| "Currency".into()),
-				icon_key: "symbol:exclamationmark.triangle".into(),
+				icon_key: show_icon.then(|| "symbol:exclamationmark.triangle".into()),
 				highlights: Vec::new(),
 				matched_alias: None,
 				alias_highlights: Vec::new(),
@@ -1474,7 +1474,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				title: "Error: incompatible units".into(),
 				subtitle: Some(expression.clone()),
 				badge: show_badge.then(|| "Calculator".into()),
-				icon_key: "symbol:exclamationmark.triangle".into(),
+				icon_key: show_icon.then(|| "symbol:exclamationmark.triangle".into()),
 				highlights: Vec::new(),
 				matched_alias: None,
 				alias_highlights: Vec::new(),
@@ -3135,6 +3135,108 @@ mod tests {
 		});
 		assert_eq!(dict_view.results.len(), 1);
 		assert_eq!(dict_view.results[0].badge, None);
+	}
+
+	#[test]
+	fn hides_row_icons_in_dictionary_mode_and_keeps_them_elsewhere() {
+		let mut history = HistoryStore::new();
+		history.record_dict_entry(DictEntry::plain(
+			"apple",
+			"A round fruit.",
+			Some("macOS Dictionary"),
+		));
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![window_record("win:1", "GitHub", 1, 100)],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::DisksUpdated {
+			items: vec![disk_record(
+				"Backup",
+				"/Volumes/Backup",
+				"External Disk",
+				&[],
+			)],
+			now_secs: 100,
+		});
+
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		let (default_app, _) = state.step(InputEvent::QueryChanged {
+			text: "Safari".into(),
+			now_secs: 102,
+		});
+		assert!(default_app.results[0].icon_key.is_some());
+
+		let (windows_view, _) = state.step(InputEvent::QueryChanged {
+			text: "w ".into(),
+			now_secs: 103,
+		});
+		assert!(windows_view.results[0].icon_key.is_some());
+
+		let _ = state.step(InputEvent::BackspaceOnEmpty);
+		let (eject_view, _) = state.step(InputEvent::QueryChanged {
+			text: "e ".into(),
+			now_secs: 104,
+		});
+		assert!(eject_view.results[0].icon_key.is_some());
+
+		let _ = state.step(InputEvent::BackspaceOnEmpty);
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "f readme".into(),
+			now_secs: 105,
+		});
+		let file_request_id = match effects.first() {
+			Some(Effect::SearchFiles { request_id, .. }) => *request_id,
+			other => panic!("expected SearchFiles effect, got {other:?}"),
+		};
+		let (files_view, _) = state.step(InputEvent::FileSearchResults {
+			request_id: file_request_id,
+			items: vec![file_record("README.md", "/tmp/README.md")],
+			now_secs: 105,
+		});
+		assert!(files_view.results[0].icon_key.is_some());
+
+		// Dictionary (`d `) mode omits redundant row icons for both recent history and lookup hits.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: String::new(),
+			now_secs: 106,
+		});
+		let _ = state.step(InputEvent::BackspaceOnEmpty);
+		let (dict_history_view, _) = state.step(InputEvent::QueryChanged {
+			text: "d ".into(),
+			now_secs: 107,
+		});
+		assert_eq!(dict_history_view.mode, ModeId::Dictionary);
+		assert_eq!(dict_history_view.results.len(), 1);
+		assert_eq!(dict_history_view.results[0].icon_key, None);
+
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "serendipity".into(),
+			now_secs: 108,
+		});
+		let dict_request_id = match effects.first() {
+			Some(Effect::QueryDictionary { request_id, .. }) => *request_id,
+			other => panic!("expected QueryDictionary effect, got {other:?}"),
+		};
+		let (dict_view, _) = state.step(InputEvent::DictionaryResults {
+			request_id: dict_request_id,
+			entries: vec![DictEntry::plain(
+				"serendipity",
+				"Happy chance.",
+				Some("macOS Dictionary"),
+			)],
+			error: None,
+		});
+		assert_eq!(dict_view.results.len(), 1);
+		assert_eq!(dict_view.results[0].icon_key, None);
 	}
 
 	#[test]
