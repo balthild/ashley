@@ -76,6 +76,7 @@ final class LauncherController {
 	private var pendingShowGeneration: UInt64?
 	private var actionMenuWasOpenOnPanelMouseDown = false
 
+	var isPanelOnActiveSpace: (() -> Bool)?
 	var onPanelVisibilityChange: ((Bool) -> Void)?
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
 	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
@@ -194,9 +195,22 @@ final class LauncherController {
 	}
 
 	/// Toggles panel visibility (bound to the global hotkey).
+	///
+	/// If the panel is still marked visible on another Space (before macOS delivers
+	/// `activeSpaceDidChangeNotification`), re-summon it on the active Space rather
+	/// than hiding it off-Space.
 	func togglePanel() {
-		if viewState.visible || pendingShowGeneration != nil {
+		if pendingShowGeneration != nil {
 			hidePanel()
+			return
+		}
+		if viewState.visible {
+			if isPanelOnActiveSpace?() == false {
+				hidePanel()
+				showPanel()
+			} else {
+				hidePanel()
+			}
 		} else {
 			showPanel()
 		}

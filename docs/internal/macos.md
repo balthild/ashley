@@ -6,10 +6,16 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 ## Panel Windowing, Materials, and Liquid Glass
 
 - **Panel configuration**: `LauncherPanel` is an `NSPanel` with `[.titled, .fullSizeContentView,
-  .nonactivatingPanel]`, `canJoinAllSpaces | fullScreenAuxiliary | stationary` collection behavior,
+  .nonactivatingPanel]`, `moveToActiveSpace | fullScreenAuxiliary | stationary` collection behavior,
   `LSUIElement = true`, and a window level above `mainMenuWindow`, so summoning over fullscreen
-  Spaces never triggers a desktop switch. The title bar and standard window buttons are hidden so it
-  presents as a floating launcher card.
+  Spaces moves the panel onto the active Space without triggering a desktop switch, while Space
+  transitions leave the panel behind on its original Space until summoned again. `AppDelegate`
+  observes `NSWorkspace.activeSpaceDidChangeNotification` to dismiss a visible panel when
+  `!panel.isOnActiveSpace` (avoiding false dismissal if a delayed ~1 s notification arrives after
+  the panel was already re-summoned onto the destination Space), and
+  `LauncherController.togglePanel` re-summons immediately when the hotkey fires while
+  `!panel.isOnActiveSpace`. The title bar and standard window buttons are hidden so it presents as a
+  floating launcher card.
 - **Rim highlight, rounded clipping, and Liquid Glass**: `.titled`, `.fullSizeContentView`, and
   `isOpaque = true` are required on macOS 15 to preserve the native rim highlight and let the window
   clip a `.behindWindow` `NSVisualEffectView` (`popover` material, matching high-contrast floating
@@ -131,20 +137,20 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   GCD `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging
   timeout) when trusted, so minimised and off-Space windows are discovered and helper windows are
   filtered out. When Screen Recording permission is granted (optional, exposed via
-  `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under `Permissions`),
-  native WindowServer `kCGWindowName` titles take precedence over `AXTitle` so Chromium browsers
-  report clean Mission-Control page titles instead of screen-reader `AXTitle` strings carrying
-  memory alerts or app-name suffixes, and missing or ungranted `kCGWindowName` entries fall back to
-  `AXTitle`. Because `kCGWindowOwnerName` is localized to the active display language, `windows.rs`
-  resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches bilingual names from
-  `apps::inspect_app_bundle` so English and Chinese app names both match open windows on any locale.
-  On summon, `LauncherController` awaits the full refresh for up to a 45ms budget before ordering
-  `LauncherPanel` front so the first frame shows the current list without background polling. If a
-  busy app exceeds the budget, closed windows are synchronously pruned via WindowServer
-  (`CGWindowListCopyWindowInfo` across all layers) before display and the full AX snapshot updates
-  asynchronously once ready. Raising a window sets the 200ms per-element messaging timeout,
-  unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning
-  process via `_AXUIElementGetWindow` mapping.
+  `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under
+  `Permissions`), native WindowServer `kCGWindowName` titles take precedence over `AXTitle` so
+  Chromium browsers report clean Mission-Control page titles instead of screen-reader `AXTitle`
+  strings carrying memory alerts or app-name suffixes, and missing or ungranted `kCGWindowName`
+  entries fall back to `AXTitle`. Because `kCGWindowOwnerName` is localized to the active display
+  language, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches
+  bilingual names from `apps::inspect_app_bundle` so English and Chinese app names both match open
+  windows on any locale. On summon, `LauncherController` awaits the full refresh for up to a 45ms
+  budget before ordering `LauncherPanel` front so the first frame shows the current list without
+  background polling. If a busy app exceeds the budget, closed windows are synchronously pruned via
+  WindowServer (`CGWindowListCopyWindowInfo` across all layers) before display and the full AX
+  snapshot updates asynchronously once ready. Raising a window sets the 200ms per-element messaging
+  timeout, unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on
+  the owning process via `_AXUIElementGetWindow` mapping.
 - **Removable disk discovery and ejection**: `ashley-platform::macos::disks` enumerates mounted
   local browsable block volumes via `getfsstat` (`MNT_LOCAL` without `MNT_DONTBROWSE`, skipping
   system paths, CoreSimulator runtimes, and hidden `/Volumes/.*` entries) and inspects both the

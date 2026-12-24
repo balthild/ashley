@@ -51,7 +51,7 @@ final class LauncherPanel: NSPanel {
 
 		isFloatingPanel = true
 		level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
-		collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+		collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .stationary]
 		titlebarAppearsTransparent = true
 		titleVisibility = .hidden
 		for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {

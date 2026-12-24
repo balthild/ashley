@@ -3,28 +3,6 @@
 Unimplemented roadmap items and deferred features. Implemented architecture and macOS platform
 details live in [architecture.md](architecture.md) and [macos.md](macos.md).
 
-## macOS Performance and Platform Fixes
-
-Planned improvements from auditing Ashley's macOS shell and platform layer against real
-WindowServer, AppKit, and Accessibility measurements. When benchmarking any of these items, launch
-via `make macos-run` (LaunchServices) rather than executing the binary directly, avoid tight-loop
-microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` plus wall-clock
-timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
-IPC and subprocess waits).
-
-### 8. Single-Space Panel Behavior Matching Raycast
-
-- Remove `.canJoinAllSpaces` from `LauncherPanel` and `ActionMenuPanel`, keeping single-Space
-  placement (`.moveToActiveSpace`, `.fullScreenAuxiliary`, and `.stationary`) so the panel stays on
-  the Space where it was summoned and never slides into the destination Space during transitions.
-- Observe `NSWorkspace.activeSpaceDidChangeNotification` to dismiss a visible panel after a Space
-  change (noting that macOS delivers this notification roughly 1 s after a transition).
-- Handle hotkey presses arriving before the delayed notification: when `viewState.visible` is true
-  and `!panel.isOnActiveSpace`, re-summon on the active Space rather than hiding off-Space.
-- Verify manually on macOS across normal Spaces, fullscreen Spaces, and trackpad Space swipes that
-  summoning never triggers an unwanted desktop switch, then update [macos.md](macos.md) in the same
-  commit.
-
 ## Windows Support (P4)
 
 - **`ashley-platform::windows`**:

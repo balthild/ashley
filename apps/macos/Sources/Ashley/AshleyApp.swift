@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	private var globalClickMonitor: Any?
 	private var localClickMonitor: Any?
 	private var workspaceActivationObserver: NSObjectProtocol?
+	private var workspaceSpaceObserver: NSObjectProtocol?
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.accessory)
@@ -20,6 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		panel.delegate = self
 		panel.actionMenuPanel.delegate = self
 		self.panel = panel
+
+		controller.isPanelOnActiveSpace = { [weak self] in
+			self?.panel?.isOnActiveSpace ?? false
+		}
 
 		controller.onPanelVisibilityChange = { [weak self] visible in
 			guard let self, let panel = self.panel else { return }
@@ -143,6 +148,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 				self?.handleWorkspaceApplicationActivated(pid: activatedPID)
 			}
 		}
+		workspaceSpaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+			forName: NSWorkspace.activeSpaceDidChangeNotification,
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.handleWorkspaceSpaceChanged()
+			}
+		}
 	}
 
 	private func stopOutsideDismissMonitoring() {
@@ -157,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		if let observer = workspaceActivationObserver {
 			NSWorkspace.shared.notificationCenter.removeObserver(observer)
 			workspaceActivationObserver = nil
+		}
+		if let observer = workspaceSpaceObserver {
+			NSWorkspace.shared.notificationCenter.removeObserver(observer)
+			workspaceSpaceObserver = nil
 		}
 	}
 
@@ -220,6 +238,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			return
 		}
 		controller.hidePanel()
+	}
+
+	private func handleWorkspaceSpaceChanged() {
+		guard controller.viewState.visible, let panel else { return }
+		// Only dismiss when the panel is actually off the active Space so a delayed
+		// notification (~1 s after transition) never hides a panel freshly re-summoned
+		// onto the destination Space.
+		if !panel.isOnActiveSpace {
+			controller.hidePanel()
+		}
 	}
 
 	private func hasActiveIMEComposition(in panel: LauncherPanel) -> Bool {
