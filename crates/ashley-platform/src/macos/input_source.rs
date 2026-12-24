@@ -8,13 +8,10 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::ptr::NonNull;
 
 use ashley_core::InputSource;
-
-use crate::macos::cf::{
-	CFRef, CFTypeRef, cf_array_get, cf_array_len, cf_bool_to_rust, cf_dict_from_pairs,
-	cf_string_from_str, cf_string_to_rust, kCFBooleanTrue,
-};
+use objc2_core_foundation::{CFArray, CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 
 type OSStatus = i32;
 
@@ -22,17 +19,23 @@ const NO_ERR: OSStatus = 0;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
-	static kTISPropertyInputSourceCategory: CFTypeRef;
-	static kTISCategoryKeyboardInputSource: CFTypeRef;
-	static kTISPropertyInputSourceIsSelectCapable: CFTypeRef;
-	static kTISPropertyInputSourceIsEnabled: CFTypeRef;
-	static kTISPropertyInputSourceID: CFTypeRef;
-	static kTISPropertyLocalizedName: CFTypeRef;
+	static kTISPropertyInputSourceCategory: &'static CFString;
+	static kTISCategoryKeyboardInputSource: &'static CFString;
+	static kTISPropertyInputSourceIsSelectCapable: &'static CFString;
+	static kTISPropertyInputSourceIsEnabled: &'static CFString;
+	static kTISPropertyInputSourceID: &'static CFString;
+	static kTISPropertyLocalizedName: &'static CFString;
 
-	fn TISCreateInputSourceList(properties: CFTypeRef, include_all_installed: u8) -> CFTypeRef;
-	fn TISCopyCurrentKeyboardInputSource() -> CFTypeRef;
-	fn TISGetInputSourceProperty(input_source: CFTypeRef, property_key: CFTypeRef) -> CFTypeRef;
-	fn TISSelectInputSource(input_source: CFTypeRef) -> OSStatus;
+	fn TISCreateInputSourceList(
+		properties: Option<&CFDictionary>,
+		include_all_installed: u8,
+	) -> Option<NonNull<CFArray>>;
+	fn TISCopyCurrentKeyboardInputSource() -> Option<NonNull<CFType>>;
+	fn TISGetInputSourceProperty(
+		input_source: &CFType,
+		property_key: &CFString,
+	) -> Option<NonNull<CFType>>;
+	fn TISSelectInputSource(input_source: &CFType) -> OSStatus;
 }
 
 /// Errors returned when querying or switching macOS keyboard input sources.
@@ -70,42 +73,44 @@ impl std::error::Error for InputSourceError {}
 ///
 /// Must be called on the main thread when running under AppKit.
 pub fn list_input_sources() -> Vec<InputSource> {
-	// SAFETY: TIS property keys and `kCFBooleanTrue` are immutable Carbon/CF globals.
-	let filter = unsafe {
-		cf_dict_from_pairs(&[
-			(
-				kTISPropertyInputSourceCategory,
-				kTISCategoryKeyboardInputSource,
-			),
-			(kTISPropertyInputSourceIsSelectCapable, kCFBooleanTrue),
-			(kTISPropertyInputSourceIsEnabled, kCFBooleanTrue),
-		])
+	// SAFETY: TIS property keys and `CFBoolean::new(true)` are valid CFType globals.
+	let (cat_key, cat_val, select_key, enabled_key, id_key, name_key) = unsafe {
+		(
+			kTISPropertyInputSourceCategory,
+			kTISCategoryKeyboardInputSource,
+			kTISPropertyInputSourceIsSelectCapable,
+			kTISPropertyInputSourceIsEnabled,
+			kTISPropertyInputSourceID,
+			kTISPropertyLocalizedName,
+		)
 	};
-	let Some(filter) = filter else {
+	let cf_true: &CFType = CFBoolean::new(true);
+	let filter = CFDictionary::from_slices(
+		&[cat_key, select_key, enabled_key],
+		&[cat_val as &CFType, cf_true, cf_true],
+	);
+
+	// SAFETY: `TISCreateInputSourceList` follows the CoreFoundation Create rule.
+	let Some(list) = (unsafe {
+		TISCreateInputSourceList(Some(filter.as_opaque()), 0).map(|raw| CFRetained::from_raw(raw))
+	}) else {
 		return Vec::new();
 	};
 
-	// SAFETY: `filter` is a valid `CFDictionaryRef`; result follows the Create rule.
-	let list = unsafe { CFRef::from_owned(TISCreateInputSourceList(filter.as_ptr(), 0)) };
-	let Some(list) = list else {
-		return Vec::new();
-	};
-	let Some(count) = (unsafe { cf_array_len(list.as_ptr()) }) else {
-		return Vec::new();
-	};
-
+	let count = list.count();
 	let mut seen = HashSet::new();
 	let mut sources = Vec::with_capacity(count.max(0) as usize);
 	for idx in 0..count {
-		// SAFETY: `0 <= idx < count` and `list` is a `CFArray` of `TISInputSourceRef`.
-		let item = unsafe { cf_array_get(list.as_ptr(), idx) };
-		let Some(id) = input_source_string_property(item, unsafe { kTISPropertyInputSourceID }) else {
+		let Some(item) = cf_array_cf_type(&list, idx) else {
+			continue;
+		};
+		let Some(id) = input_source_string_property(&item, id_key) else {
 			continue;
 		};
 		if id.is_empty() || !seen.insert(id.clone()) {
 			continue;
 		}
-		let name = input_source_string_property(item, unsafe { kTISPropertyLocalizedName })
+		let name = input_source_string_property(&item, name_key)
 			.filter(|s| !s.is_empty())
 			.unwrap_or_else(|| id.clone());
 		sources.push(InputSource { id, name });
@@ -118,10 +123,11 @@ pub fn list_input_sources() -> Vec<InputSource> {
 ///
 /// Must be called on the main thread when running under AppKit.
 pub fn current_input_source() -> Option<String> {
-	// SAFETY: `TISCopyCurrentKeyboardInputSource` follows the Copy rule.
-	let current = unsafe { CFRef::from_owned(TISCopyCurrentKeyboardInputSource()) }?;
-	input_source_string_property(current.as_ptr(), unsafe { kTISPropertyInputSourceID })
-		.filter(|s| !s.is_empty())
+	// SAFETY: `TISCopyCurrentKeyboardInputSource` follows the CoreFoundation Copy rule.
+	let current =
+		unsafe { TISCopyCurrentKeyboardInputSource().map(|raw| CFRetained::from_raw(raw)) }?;
+	let id_key: &CFString = unsafe { kTISPropertyInputSourceID };
+	input_source_string_property(&current, id_key).filter(|s| !s.is_empty())
 }
 
 /// Switches the active keyboard input source to the enabled source matching `source_id`.
@@ -136,36 +142,35 @@ pub fn select_input_source(source_id: &str) -> Result<(), InputSourceError> {
 		return Ok(());
 	}
 
-	let cf_id = cf_string_from_str(source_id)
-		.ok_or_else(|| InputSourceError::NotFound(source_id.to_owned()))?;
-	// SAFETY: `kTISPropertyInputSourceID` and `cf_id` are valid `CFTypeRef` pointers.
-	let filter = unsafe {
-		cf_dict_from_pairs(&[
-			(kTISPropertyInputSourceID, cf_id.as_ptr()),
-			(kTISPropertyInputSourceIsSelectCapable, kCFBooleanTrue),
-			(kTISPropertyInputSourceIsEnabled, kCFBooleanTrue),
-		])
+	let cf_id = CFString::from_str(source_id);
+	let (id_key, select_key, enabled_key) = unsafe {
+		(
+			kTISPropertyInputSourceID,
+			kTISPropertyInputSourceIsSelectCapable,
+			kTISPropertyInputSourceIsEnabled,
+		)
+	};
+	let cf_true: &CFType = CFBoolean::new(true);
+	let filter = CFDictionary::from_slices(
+		&[id_key, select_key, enabled_key],
+		&[&*cf_id as &CFType, cf_true, cf_true],
+	);
+
+	// SAFETY: `TISCreateInputSourceList` follows the CoreFoundation Create rule.
+	let list = unsafe {
+		TISCreateInputSourceList(Some(filter.as_opaque()), 0).map(|raw| CFRetained::from_raw(raw))
 	}
 	.ok_or_else(|| InputSourceError::NotFound(source_id.to_owned()))?;
 
-	// SAFETY: `filter` is a valid `CFDictionaryRef`; result follows the Create rule.
-	let list = unsafe { CFRef::from_owned(TISCreateInputSourceList(filter.as_ptr(), 0)) }
-		.ok_or_else(|| InputSourceError::NotFound(source_id.to_owned()))?;
-	let count = unsafe { cf_array_len(list.as_ptr()) }.unwrap_or(0);
-
-	for idx in 0..count {
-		let item = unsafe { cf_array_get(list.as_ptr(), idx) };
-		let select_capable = unsafe {
-			cf_bool_to_rust(TISGetInputSourceProperty(
-				item,
-				kTISPropertyInputSourceIsSelectCapable,
-			))
-		}
-		.unwrap_or(false);
+	for idx in 0..list.count() {
+		let Some(item) = cf_array_cf_type(&list, idx) else {
+			continue;
+		};
+		let select_capable = input_source_bool_property(&item, select_key).unwrap_or(false);
 		if !select_capable {
 			continue;
 		}
-		let status = unsafe { TISSelectInputSource(item) };
+		let status = unsafe { TISSelectInputSource(&item) };
 		if status == NO_ERR {
 			return Ok(());
 		}
@@ -194,8 +199,27 @@ pub fn restore_input_source(
 	select_input_source(previous_source_id)
 }
 
-fn input_source_string_property(input_source: CFTypeRef, key: CFTypeRef) -> Option<String> {
+fn cf_array_cf_type(array: &CFArray, idx: isize) -> Option<CFRetained<CFType>> {
+	// SAFETY: `idx` is bounded by `0..array.count()` and TIS arrays hold CFType objects.
+	let raw = unsafe { array.value_at_index(idx) };
+	let ptr = NonNull::new(raw.cast::<CFType>().cast_mut())?;
+	Some(unsafe { CFRetained::retain(ptr) })
+}
+
+fn input_source_property(input_source: &CFType, key: &CFString) -> Option<CFRetained<CFType>> {
 	// SAFETY: `TISGetInputSourceProperty` returns a borrowed pointer (Get rule).
-	let value = unsafe { TISGetInputSourceProperty(input_source, key) };
-	unsafe { cf_string_to_rust(value) }
+	let raw = unsafe { TISGetInputSourceProperty(input_source, key) }?;
+	Some(unsafe { CFRetained::retain(raw) })
+}
+
+fn input_source_string_property(input_source: &CFType, key: &CFString) -> Option<String> {
+	let val = input_source_property(input_source, key)?;
+	let cf_str = val.downcast::<CFString>().ok()?;
+	Some(cf_str.to_string())
+}
+
+fn input_source_bool_property(input_source: &CFType, key: &CFString) -> Option<bool> {
+	let val = input_source_property(input_source, key)?;
+	let flag = val.downcast::<CFBoolean>().ok()?;
+	Some(flag.as_bool())
 }

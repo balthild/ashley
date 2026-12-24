@@ -4,26 +4,12 @@
 //! runtime/storage cost and structures the returned prose into [`DictEntry`]
 //! while preserving `raw_text` as a lossless fallback.
 
-use core::ffi::c_void;
-use core::ptr;
-
 use ashley_dict::{
 	DictEntry, DictionaryProvider, Example, LookupError, LookupRequest, PartOfSpeechGroup, Phonetic,
 	Sense,
 };
-
-use crate::macos::cf::{
-	CFRange, CFRef, CFTypeRef, cf_string_from_str, cf_string_len, cf_string_to_rust,
-};
-
-#[link(name = "CoreServices", kind = "framework")]
-unsafe extern "C" {
-	fn DCSCopyTextDefinition(
-		dictionary: *const c_void,
-		text_string: CFTypeRef,
-		range: CFRange,
-	) -> CFTypeRef;
-}
+use objc2_core_foundation::{CFRange, CFString};
+use objc2_core_services::DCSCopyTextDefinition;
 
 /// Offline dictionary provider backed by macOS Dictionary Services (`CoreServices`).
 #[derive(Debug, Default, Clone, Copy)]
@@ -36,9 +22,8 @@ impl MacSystemDictionary {
 		if trimmed.is_empty() {
 			return None;
 		}
-		let cf_query = cf_string_from_str(trimmed)?;
-		// SAFETY: `cf_query` is a valid owned `CFStringRef`.
-		let utf16_len = unsafe { cf_string_len(cf_query.as_ptr()) };
+		let cf_query = CFString::from_str(trimmed);
+		let utf16_len = cf_query.length();
 		if utf16_len <= 0 {
 			return None;
 		}
@@ -46,11 +31,10 @@ impl MacSystemDictionary {
 			location: 0,
 			length: utf16_len,
 		};
-		// SAFETY: passing null for `dictionary` searches all active system dictionaries;
-		// the returned `CFStringRef` follows the Copy rule and is owned by `CFRef`.
-		let raw = unsafe { DCSCopyTextDefinition(ptr::null(), cf_query.as_ptr(), range) };
-		let owned = unsafe { CFRef::from_owned(raw) }?;
-		unsafe { cf_string_to_rust(owned.as_ptr()) }
+		// SAFETY: passing `None` searches all active system dictionaries and `range`
+		// is bounded by `cf_query.length()` UTF-16 code units.
+		let definition = unsafe { DCSCopyTextDefinition(None, &cf_query, range) }?;
+		Some(definition.to_string())
 	}
 }
 

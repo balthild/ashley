@@ -7,53 +7,28 @@
 //! application frontmost (`AXFrontmost`).
 
 use std::collections::{BTreeMap, HashSet};
-use std::{fmt, ptr};
+use std::fmt;
+use std::ptr::{self, NonNull};
 
 use ashley_core::{IndexRecord, ItemKind, ItemPayload};
-
-use crate::macos::cf::{
-	CFRef, CFTypeRef, cf_array_get, cf_array_len, cf_bool_to_rust, cf_dict_get, cf_dict_single,
-	cf_number_to_i64, cf_string_from_str, cf_string_to_rust, kCFBooleanFalse, kCFBooleanTrue,
+use objc2_application_services::{
+	AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement,
+	kAXTrustedCheckOptionPrompt,
 };
-
-type CGWindowID = u32;
-type CGWindowListOption = u32;
-type AXError = i32;
-
-const K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS: CGWindowListOption = 1 << 4;
-const K_CG_NULL_WINDOW_ID: CGWindowID = 0;
-const K_AX_ERROR_SUCCESS: AXError = 0;
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-	fn CGWindowListCopyWindowInfo(
-		option: CGWindowListOption,
-		relative_to_window: CGWindowID,
-	) -> CFTypeRef;
-}
+use objc2_core_foundation::{
+	CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+};
+use objc2_core_graphics::{
+	CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
+	kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+};
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
-	static kAXTrustedCheckOptionPrompt: CFTypeRef;
-
-	fn AXIsProcessTrusted() -> u8;
-	fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
-	fn AXUIElementCreateApplication(pid: i32) -> CFTypeRef;
-	fn AXUIElementCopyAttributeValue(
-		element: CFTypeRef,
-		attribute: CFTypeRef,
-		value: *mut CFTypeRef,
-	) -> AXError;
-	fn AXUIElementSetAttributeValue(
-		element: CFTypeRef,
-		attribute: CFTypeRef,
-		value: CFTypeRef,
-	) -> AXError;
-	fn AXUIElementPerformAction(element: CFTypeRef, action: CFTypeRef) -> AXError;
-
 	// Standard macOS Accessibility SPI used by window managers to map an
-	// `AXUIElement` window back to its `CGWindowID`.
-	fn _AXUIElementGetWindow(element: CFTypeRef, window_id: *mut CGWindowID) -> AXError;
+	// `AXUIElement` window back to its `CGWindowID`. Not exposed in Apple's
+	// public headers, so `objc2-application-services` does not generate it.
+	fn _AXUIElementGetWindow(element: &AXUIElement, window_id: *mut CGWindowID) -> AXError;
 }
 
 /// Errors returned when raising or switching to a macOS window.
@@ -91,17 +66,16 @@ impl std::error::Error for WindowSwitchError {}
 /// Returns `true` if the current process holds macOS Accessibility permission.
 pub fn is_accessibility_trusted() -> bool {
 	// SAFETY: `AXIsProcessTrusted` takes no arguments and has no preconditions.
-	unsafe { AXIsProcessTrusted() != 0 }
+	unsafe { AXIsProcessTrusted() }
 }
 
 /// Checks Accessibility trust and asks macOS to display the system prompt if untrusted.
 pub fn request_accessibility_permission() -> bool {
-	// SAFETY: `kAXTrustedCheckOptionPrompt` and `kCFBooleanTrue` are immutable Apple globals.
-	let options = unsafe { cf_dict_single(kAXTrustedCheckOptionPrompt, kCFBooleanTrue) };
-	let Some(options) = options else {
-		return is_accessibility_trusted();
-	};
-	unsafe { AXIsProcessTrustedWithOptions(options.as_ptr()) != 0 }
+	// SAFETY: `kAXTrustedCheckOptionPrompt` is an immutable Apple global constant.
+	let prompt_key: &CFString = unsafe { kAXTrustedCheckOptionPrompt };
+	let options = CFDictionary::from_slices(&[prompt_key], &[CFBoolean::new(true)]);
+	// SAFETY: `options` maps `kAXTrustedCheckOptionPrompt` to a `CFBoolean`.
+	unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
 /// Enumerates open user windows across Spaces as [`IndexRecord`] items.
@@ -167,71 +141,47 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 		return Err(WindowSwitchError::AccessibilityNotGranted);
 	}
 
-	// SAFETY: `AXUIElementCreateApplication` returns an owned `AXUIElementRef` (CFType).
-	let app_ax = unsafe { CFRef::from_owned(AXUIElementCreateApplication(pid as i32)) }
-		.ok_or(WindowSwitchError::WindowNotFound { window_id, pid })?;
+	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
+	let windows_attr = CFString::from_str("AXWindows");
+	let windows_val = ax_copy_attribute(&app_ax, &windows_attr)
+		.map_err(|err| WindowSwitchError::AccessibilityError(err.0))?;
+	let windows_array = windows_val
+		.downcast::<CFArray>()
+		.map_err(|_| WindowSwitchError::WindowNotFound { window_id, pid })?;
 
-	let windows_attr =
-		cf_string_from_str("AXWindows").ok_or(WindowSwitchError::WindowNotFound { window_id, pid })?;
-	let mut raw_windows: CFTypeRef = ptr::null();
-	let status = unsafe {
-		AXUIElementCopyAttributeValue(app_ax.as_ptr(), windows_attr.as_ptr(), &mut raw_windows)
-	};
-	if status != K_AX_ERROR_SUCCESS {
-		return Err(WindowSwitchError::AccessibilityError(status));
-	}
-	let windows_ref = unsafe { CFRef::from_owned(raw_windows) }
-		.ok_or(WindowSwitchError::WindowNotFound { window_id, pid })?;
-
-	let count = unsafe { cf_array_len(windows_ref.as_ptr()) }.unwrap_or(0);
-	let mut target_win: Option<CFTypeRef> = None;
-
-	for idx in 0..count {
-		let win_ref = unsafe { cf_array_get(windows_ref.as_ptr(), idx) };
-		if win_ref.is_null() {
+	let mut target_win: Option<CFRetained<AXUIElement>> = None;
+	for idx in 0..windows_array.count() {
+		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
 			continue;
-		}
-		let resolved_id = ax_window_id(win_ref, pid, idx as u32);
-		if resolved_id == window_id {
-			target_win = Some(win_ref);
+		};
+		if ax_window_id(&win_el, pid, idx as u32) == window_id {
+			target_win = Some(win_el);
 			break;
 		}
 	}
 
-	let win_ref = target_win.ok_or(WindowSwitchError::WindowNotFound { window_id, pid })?;
+	let win_el = target_win.ok_or(WindowSwitchError::WindowNotFound { window_id, pid })?;
 
 	// Unminimise if currently in the Dock.
-	if let Some(min_attr) = cf_string_from_str("AXMinimized") {
-		let mut min_val: CFTypeRef = ptr::null();
-		if unsafe { AXUIElementCopyAttributeValue(win_ref, min_attr.as_ptr(), &mut min_val) }
-			== K_AX_ERROR_SUCCESS
-			&& let Some(owned) = unsafe { CFRef::from_owned(min_val) }
-			&& unsafe { cf_bool_to_rust(owned.as_ptr()) } == Some(true)
-		{
-			unsafe {
-				AXUIElementSetAttributeValue(win_ref, min_attr.as_ptr(), kCFBooleanFalse);
-			}
-		}
+	let min_attr = CFString::from_str("AXMinimized");
+	if let Ok(val) = ax_copy_attribute(&win_el, &min_attr)
+		&& let Ok(flag) = val.downcast::<CFBoolean>()
+		&& flag.as_bool()
+	{
+		let _ = unsafe { win_el.set_attribute_value(&min_attr, CFBoolean::new(false)) };
 	}
 
-	if let Some(main_attr) = cf_string_from_str("AXMain") {
-		unsafe {
-			AXUIElementSetAttributeValue(win_ref, main_attr.as_ptr(), kCFBooleanTrue);
-		}
+	let main_attr = CFString::from_str("AXMain");
+	let _ = unsafe { win_el.set_attribute_value(&main_attr, CFBoolean::new(true)) };
+
+	let raise_action = CFString::from_str("AXRaise");
+	let err = unsafe { win_el.perform_action(&raise_action) };
+	if err != AXError::Success {
+		return Err(WindowSwitchError::AccessibilityError(err.0));
 	}
 
-	if let Some(raise_action) = cf_string_from_str("AXRaise") {
-		let err = unsafe { AXUIElementPerformAction(win_ref, raise_action.as_ptr()) };
-		if err != K_AX_ERROR_SUCCESS {
-			return Err(WindowSwitchError::AccessibilityError(err));
-		}
-	}
-
-	if let Some(frontmost_attr) = cf_string_from_str("AXFrontmost") {
-		unsafe {
-			AXUIElementSetAttributeValue(app_ax.as_ptr(), frontmost_attr.as_ptr(), kCFBooleanTrue);
-		}
-	}
+	let frontmost_attr = CFString::from_str("AXFrontmost");
+	let _ = unsafe { app_ax.set_attribute_value(&frontmost_attr, CFBoolean::new(true)) };
 
 	Ok(())
 }
@@ -244,63 +194,44 @@ struct CgWindowInfo {
 }
 
 fn collect_cg_windows(exclude_pid: u32) -> Vec<CgWindowInfo> {
-	let raw = unsafe {
-		CGWindowListCopyWindowInfo(
-			K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
-			K_CG_NULL_WINDOW_ID,
-		)
-	};
-	let Some(list) = (unsafe { CFRef::from_owned(raw) }) else {
-		return Vec::new();
-	};
-	let Some(count) = (unsafe { cf_array_len(list.as_ptr()) }) else {
-		return Vec::new();
-	};
-
-	let key_layer = cf_string_from_str("kCGWindowLayer");
-	let key_pid = cf_string_from_str("kCGWindowOwnerPID");
-	let key_owner = cf_string_from_str("kCGWindowOwnerName");
-	let key_name = cf_string_from_str("kCGWindowName");
-	let key_number = cf_string_from_str("kCGWindowNumber");
-
-	let (Some(key_layer), Some(key_pid), Some(key_owner), Some(key_name), Some(key_number)) =
-		(key_layer, key_pid, key_owner, key_name, key_number)
+	let Some(list) =
+		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
 	else {
 		return Vec::new();
 	};
 
+	let key_layer: &CFString = unsafe { kCGWindowLayer };
+	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+	let key_owner: &CFString = unsafe { kCGWindowOwnerName };
+	let key_name: &CFString = unsafe { kCGWindowName };
+	let key_number: &CFString = unsafe { kCGWindowNumber };
+
 	let mut out = Vec::new();
-	for idx in 0..count {
-		let dict = unsafe { cf_array_get(list.as_ptr(), idx) };
-		if dict.is_null() {
+	for idx in 0..list.count() {
+		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
 			continue;
-		}
+		};
+
 		// Keep only standard desktop windows (`layer == 0`).
-		let layer = unsafe { cf_number_to_i64(cf_dict_get(dict, key_layer.as_ptr())) };
-		if layer != Some(0) {
+		if cf_dict_i64(&dict, key_layer) != Some(0) {
 			continue;
 		}
-		let Some(pid) = (unsafe { cf_number_to_i64(cf_dict_get(dict, key_pid.as_ptr())) })
-			.and_then(|v| u32::try_from(v).ok())
-		else {
+		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
 		if pid == exclude_pid {
 			continue;
 		}
-		let Some(window_id) = (unsafe { cf_number_to_i64(cf_dict_get(dict, key_number.as_ptr())) })
-			.and_then(|v| u32::try_from(v).ok())
-		else {
+		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
-		let Some(owner_name) = (unsafe { cf_string_to_rust(cf_dict_get(dict, key_owner.as_ptr())) })
-		else {
+		let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
 			continue;
 		};
 		if owner_name.trim().is_empty() {
 			continue;
 		}
-		let window_name = unsafe { cf_string_to_rust(cf_dict_get(dict, key_name.as_ptr())) }
+		let window_name = cf_dict_string(&dict, key_name)
 			.map(|s| s.trim().to_owned())
 			.filter(|s| !s.is_empty());
 
@@ -315,70 +246,44 @@ fn collect_cg_windows(exclude_pid: u32) -> Vec<CgWindowInfo> {
 }
 
 fn collect_ax_windows_for_pid(pid: u32, owner_name: &str, out: &mut Vec<IndexRecord>) {
-	let Some(app_ax) = (unsafe { CFRef::from_owned(AXUIElementCreateApplication(pid as i32)) })
-	else {
+	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
+	let windows_attr = CFString::from_str("AXWindows");
+	let Ok(windows_val) = ax_copy_attribute(&app_ax, &windows_attr) else {
 		return;
 	};
-	let Some(windows_attr) = cf_string_from_str("AXWindows") else {
-		return;
-	};
-	let mut raw_windows: CFTypeRef = ptr::null();
-	let err = unsafe {
-		AXUIElementCopyAttributeValue(app_ax.as_ptr(), windows_attr.as_ptr(), &mut raw_windows)
-	};
-	if err != K_AX_ERROR_SUCCESS {
-		return;
-	}
-	let Some(windows_ref) = (unsafe { CFRef::from_owned(raw_windows) }) else {
-		return;
-	};
-	let Some(count) = (unsafe { cf_array_len(windows_ref.as_ptr()) }) else {
+	let Ok(windows_array) = windows_val.downcast::<CFArray>() else {
 		return;
 	};
 
-	let title_attr = cf_string_from_str("AXTitle");
-	let subrole_attr = cf_string_from_str("AXSubrole");
+	let title_attr = CFString::from_str("AXTitle");
+	let subrole_attr = CFString::from_str("AXSubrole");
 
-	for idx in 0..count {
-		let win_ref = unsafe { cf_array_get(windows_ref.as_ptr(), idx) };
-		if win_ref.is_null() {
+	for idx in 0..windows_array.count() {
+		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
 			continue;
-		}
+		};
 
 		// Filter out invisible helper windows when subrole metadata is available.
-		if let Some(ref attr) = subrole_attr {
-			let mut raw_subrole: CFTypeRef = ptr::null();
-			if unsafe { AXUIElementCopyAttributeValue(win_ref, attr.as_ptr(), &mut raw_subrole) }
-				== K_AX_ERROR_SUCCESS
-				&& let Some(owned) = unsafe { CFRef::from_owned(raw_subrole) }
-				&& let Some(subrole) = (unsafe { cf_string_to_rust(owned.as_ptr()) })
-				&& !matches!(subrole.as_str(), "AXStandardWindow" | "AXDialog" | "")
-			{
+		if let Ok(subrole_val) = ax_copy_attribute(&win_el, &subrole_attr)
+			&& let Ok(subrole_cf) = subrole_val.downcast::<CFString>()
+		{
+			let subrole = subrole_cf.to_string();
+			if !matches!(subrole.as_str(), "AXStandardWindow" | "AXDialog" | "") {
 				continue;
 			}
 		}
 
-		let title = title_attr
-			.as_ref()
-			.and_then(|attr| {
-				let mut raw_title: CFTypeRef = ptr::null();
-				if unsafe { AXUIElementCopyAttributeValue(win_ref, attr.as_ptr(), &mut raw_title) }
-					== K_AX_ERROR_SUCCESS
-				{
-					let owned = unsafe { CFRef::from_owned(raw_title) }?;
-					unsafe { cf_string_to_rust(owned.as_ptr()) }
-				} else {
-					None
-				}
-			})
-			.map(|s| s.trim().to_owned())
+		let title = ax_copy_attribute(&win_el, &title_attr)
+			.ok()
+			.and_then(|v| v.downcast::<CFString>().ok())
+			.map(|s| s.to_string().trim().to_owned())
 			.filter(|s| !s.is_empty());
 
 		let Some(title) = title else {
 			continue;
 		};
 
-		let window_id = ax_window_id(win_ref, pid, idx as u32);
+		let window_id = ax_window_id(&win_el, pid, idx as u32);
 		let mut aliases = Vec::new();
 		if !owner_name.eq_ignore_ascii_case(&title) {
 			aliases.push(owner_name.to_owned());
@@ -400,14 +305,59 @@ fn collect_ax_windows_for_pid(pid: u32, owner_name: &str, out: &mut Vec<IndexRec
 	}
 }
 
-fn ax_window_id(win_ref: CFTypeRef, pid: u32, fallback_index: u32) -> u64 {
+fn ax_copy_attribute(
+	element: &AXUIElement,
+	attribute: &CFString,
+) -> Result<CFRetained<CFType>, AXError> {
+	let mut raw: *const CFType = ptr::null();
+	let err = unsafe { element.copy_attribute_value(attribute, NonNull::from(&mut raw)) };
+	if err != AXError::Success {
+		return Err(err);
+	}
+	let non_null = NonNull::new(raw.cast_mut()).ok_or(AXError::NoValue)?;
+	// SAFETY: `AXUIElementCopyAttributeValue` follows the CoreFoundation Copy rule.
+	Ok(unsafe { CFRetained::from_raw(non_null) })
+}
+
+fn ax_window_id(win_el: &AXUIElement, pid: u32, fallback_index: u32) -> u64 {
 	let mut cg_id: CGWindowID = 0;
-	if unsafe { _AXUIElementGetWindow(win_ref, &mut cg_id) } == K_AX_ERROR_SUCCESS && cg_id != 0 {
+	if unsafe { _AXUIElementGetWindow(win_el, &mut cg_id) } == AXError::Success && cg_id != 0 {
 		u64::from(cg_id)
 	} else {
 		// Deterministic synthetic ID in the upper 32 bits so it never collides with real CGWindowIDs.
 		((u64::from(pid) << 32) | u64::from(fallback_index)).max(1)
 	}
+}
+
+fn cf_array_element<T: objc2_core_foundation::ConcreteType>(
+	array: &CFArray,
+	idx: isize,
+) -> Option<CFRetained<T>> {
+	// SAFETY: `idx` is bounded by `0..array.count()` at every call site; the array holds CFType objects.
+	let raw = unsafe { array.value_at_index(idx) };
+	let ptr = NonNull::new(raw.cast::<CFType>().cast_mut())?;
+	let retained = unsafe { CFRetained::retain(ptr) };
+	retained.downcast::<T>().ok()
+}
+
+fn cf_dict_get_cf_type(dict: &CFDictionary, key: &CFString) -> Option<CFRetained<CFType>> {
+	let key_ptr: *const CFString = key;
+	// SAFETY: `dict` is a CoreFoundation dictionary keyed by `CFString`.
+	let raw = unsafe { dict.value(key_ptr.cast()) };
+	let ptr = NonNull::new(raw.cast::<CFType>().cast_mut())?;
+	Some(unsafe { CFRetained::retain(ptr) })
+}
+
+fn cf_dict_i64(dict: &CFDictionary, key: &CFString) -> Option<i64> {
+	let val = cf_dict_get_cf_type(dict, key)?;
+	let num = val.downcast::<CFNumber>().ok()?;
+	num.as_i64()
+}
+
+fn cf_dict_string(dict: &CFDictionary, key: &CFString) -> Option<String> {
+	let val = cf_dict_get_cf_type(dict, key)?;
+	let cf_str = val.downcast::<CFString>().ok()?;
+	Some(cf_str.to_string())
 }
 
 #[cfg(test)]
@@ -418,7 +368,6 @@ mod tests {
 	fn enumerates_windows_without_panicking() {
 		let _trusted = is_accessibility_trusted();
 		let windows = enumerate_windows();
-		// Every returned entry must carry a valid Window payload and non-empty title.
 		for win in windows {
 			assert_eq!(win.kind, ItemKind::Window);
 			assert!(!win.title.is_empty());
