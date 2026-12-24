@@ -1407,7 +1407,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 			title: calc.formatted.clone(),
 			subtitle: Some(calc.expression.clone()),
 			badge: show_badge.then(|| calc.category.into()),
-			icon_key: "symbol:equal.square".into(),
+			icon_key: "symbol:equal".into(),
 			highlights: Vec::new(),
 			matched_alias: None,
 		},

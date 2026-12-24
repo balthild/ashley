@@ -351,11 +351,7 @@ private struct ResultRowCell: View {
 
 	var body: some View {
 		HStack(spacing: 8) {
-			Image(nsImage: IconCache.shared.icon(forKey: row.iconKey))
-				.resizable()
-				.interpolation(.high)
-				.aspectRatio(contentMode: .fit)
-				.frame(width: iconSize, height: iconSize)
+			RowIconView(kind: row.kind, iconKey: row.iconKey, size: iconSize)
 				.padding(.vertical, iconVerticalPadding)
 
 			VStack(alignment: .leading, spacing: 2) {
@@ -412,6 +408,98 @@ private struct ResultRowCell: View {
 						: (isHovered ? PanelPalette.hoverFill : Color.clear)
 				)
 		)
+	}
+}
+
+private struct RowIconView: View {
+	let kind: RowKind
+	let iconKey: String
+	let size: CGFloat
+
+	var body: some View {
+		if kind == .command || kind == .calculator, iconKey.hasPrefix("symbol:") {
+			let symbolName = String(iconKey.dropFirst("symbol:".count))
+			let fallback = kind == .calculator ? "equal" : "command"
+			SymbolBadgeIconView(symbolName: symbolName, fallbackSymbol: fallback, size: size)
+		} else {
+			Image(nsImage: IconCache.shared.icon(forKey: iconKey))
+				.resizable()
+				.interpolation(.high)
+				.aspectRatio(contentMode: .fit)
+				.frame(width: size, height: size)
+		}
+	}
+}
+
+/// macOS-style squircle icon badge for built-in commands and calculator rows.
+///
+/// Mirrors the standard 1024x1024 macOS app icon grid (824x824 continuous
+/// squircle body with 185.4px corner radius) so symbol-backed rows align
+/// optically with native `.app` icons and leave transparent margin for the
+/// drop shadow without clipping.
+private struct SymbolBadgeIconView: View {
+	private static let bodyRatio: CGFloat = 824.0 / 1024.0
+	private static let cornerRadiusRatio: CGFloat = 185.4 / 824.0
+	private static let skyGradient = LinearGradient(
+		colors: [
+			Color(hue: 0.56, saturation: 0.50, brightness: 0.90),
+			Color(hue: 0.58, saturation: 0.74, brightness: 0.85),
+		],
+		startPoint: .top,
+		endPoint: .bottom
+	)
+	private static let rimHighlight = LinearGradient(
+		colors: [
+			Color.white.opacity(0.32),
+			Color.white.opacity(0.04),
+		],
+		startPoint: .top,
+		endPoint: .bottom
+	)
+
+	let symbolName: String
+	let fallbackSymbol: String
+	let size: CGFloat
+
+	private var resolvedSymbolName: String {
+		if !symbolName.isEmpty,
+			NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil
+		{
+			return symbolName
+		}
+		return fallbackSymbol
+	}
+
+	var body: some View {
+		let bodySize = size * Self.bodyRatio
+		let cornerRadius = bodySize * Self.cornerRadiusRatio
+		let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+		ZStack {
+			// SwiftUI's shadow radius maps close to Gaussian sigma rather than the 2x
+			// blur diameter used in 1024px icon templates (blur ~28px, y 12px).
+			shape
+				.fill(Self.skyGradient)
+				.shadow(
+					color: .black.opacity(0.22),
+					radius: max(0.5, size * (15.0 / 1024.0)),
+					x: 0,
+					y: max(0.35, size * (12.0 / 1024.0))
+				)
+				.overlay(shape.strokeBorder(Self.rimHighlight, lineWidth: 0.5))
+
+			Image(systemName: resolvedSymbolName)
+				.font(.system(size: bodySize * 0.54, weight: .medium))
+				.foregroundStyle(.white)
+				.shadow(
+					color: .black.opacity(0.16),
+					radius: max(0.5, bodySize * 0.03),
+					x: 0,
+					y: max(0.25, bodySize * 0.02)
+				)
+		}
+		.frame(width: bodySize, height: bodySize)
+		.frame(width: size, height: size)
 	}
 }
 
