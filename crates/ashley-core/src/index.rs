@@ -136,13 +136,14 @@ const SECS_PER_MONTH: u64 = 30 * SECS_PER_DAY;
 
 /// Upper bound on the global frecency bonus added to non-empty query match scores.
 ///
-/// Kept low so an item frequently launched via one query does not override an
-/// item that matches the current query or has explicit affinity for it.
-const MAX_GLOBAL_QUERY_BONUS: u32 = 16;
+/// High enough that a frequently used item can overcome a moderate word-boundary
+/// gap against an unused item on a new query, while staying below typical
+/// two-character prefix-vs-mid-word gaps and exact query-affinity bonuses.
+const MAX_GLOBAL_QUERY_BONUS: u32 = 24;
 
 /// Upper bound on the affinity bonus when the current query exactly matches a
 /// recorded query for the candidate item.
-const MAX_EXACT_QUERY_AFFINITY_BONUS: u32 = 40;
+const MAX_EXACT_QUERY_AFFINITY_BONUS: u32 = 48;
 
 /// Upper bound on the affinity bonus when the current query shares a prefix
 /// relationship with a recorded query for the candidate item.
@@ -328,7 +329,7 @@ fn global_query_bonus(raw: u32) -> u32 {
 	if raw == 0 {
 		return 0;
 	}
-	(raw / 50).saturating_add(2).min(MAX_GLOBAL_QUERY_BONUS)
+	(raw / 25).saturating_add(4).min(MAX_GLOBAL_QUERY_BONUS)
 }
 
 fn exact_affinity_bonus(raw: u32) -> u32 {
@@ -336,7 +337,7 @@ fn exact_affinity_bonus(raw: u32) -> u32 {
 		return 0;
 	}
 	(raw / 20)
-		.saturating_add(8)
+		.saturating_add(12)
 		.min(MAX_EXACT_QUERY_AFFINITY_BONUS)
 }
 
@@ -1262,5 +1263,60 @@ mod tests {
 		assert_eq!(frec.query_entries["app:sys"].len(), MAX_QUERIES_PER_ITEM);
 		// `"set now"` had count 2, so it survives eviction against single-use queries.
 		assert!(frec.get_for_query("app:sys", "set now").is_some());
+	}
+
+	#[test]
+	fn global_frecency_promotes_hot_item_across_unrelated_query_without_breaking_prefix_guard() {
+		let mut index = SearchIndex::new();
+		index.set_apps(vec![
+			sample_app("com.bluepoch.r1999", "重返未来：1999", &["Reverse: 1999"]),
+			sample_app("com.hexrays.idafree", "IDA Free 9.3", &[]),
+			sample_app("com.apple.Safari", "Safari", &[]),
+			sample_app("com.apple.MobileSMS", "Messages", &[]),
+			sample_app("com.apple.systempreferences", "System Settings", &[]),
+		]);
+
+		let mut frec = FrecencyStore::new();
+		for i in 0..5 {
+			frec.record_use_for_query("com.bluepoch.r1999", "19", 1_000 + i);
+		}
+		for i in 0..10 {
+			frec.record_use_for_query("com.apple.MobileSMS", "msg", 1_000 + i);
+			frec.record_use_for_query("cmd:open-settings", "ash", 1_000 + i);
+		}
+		frec.record_use_for_query("com.apple.systempreferences", "set", 1_050);
+
+		// A frequently used item beats an unused word-boundary match on a different query ("9").
+		let nine_hits = index.search(
+			"9",
+			MatchConfig::default(),
+			&frec,
+			1_100,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(nine_hits[0].record.title, "重返未来：1999");
+
+		// A crisp two-character prefix match ("Safari") still outranks a globally hot mid-word match ("Messages").
+		let sa_hits = index.search(
+			"sa",
+			MatchConfig::default(),
+			&frec,
+			1_100,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(sa_hits[0].record.title, "Safari");
+
+		// Even one exact confirmation on "set" still beats 10 confirmations on "ash".
+		let set_hits = index.search(
+			"set",
+			MatchConfig::default(),
+			&frec,
+			1_100,
+			10,
+			EmptyQueryOptions::default(),
+		);
+		assert_eq!(set_hits[0].record.title, "System Settings");
 	}
 }
