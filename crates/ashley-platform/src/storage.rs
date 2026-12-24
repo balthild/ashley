@@ -97,7 +97,9 @@ pub fn load_config_from(path: &Path) -> Result<Config, StorageError> {
 		return Ok(Config::default());
 	}
 	let raw = fs::read_to_string(path).map_err(|e| StorageError::Io(e.to_string()))?;
-	toml::from_str(&raw).map_err(|e| StorageError::Format(e.to_string()))
+	let mut config: Config = toml::from_str(&raw).map_err(|e| StorageError::Format(e.to_string()))?;
+	config.normalize();
+	Ok(config)
 }
 
 /// Atomically saves a TOML [`Config`] to an explicit file path.
@@ -173,11 +175,18 @@ mod tests {
 		save_config_to(&config_path, &config).unwrap();
 		assert_eq!(load_config_from(&config_path).unwrap(), config);
 
-		// Existing config files omitting the empty-query visibility flags default both to true.
-		fs::write(&config_path, "hotkey = \"Cmd+Space\"\n").unwrap();
+		// Existing config files omitting the empty-query visibility flags default both to true,
+		// and legacy trailing-space mode prefixes are trimmed to bare keywords.
+		fs::write(
+			&config_path,
+			"hotkey = \"Cmd+Space\"\nfile_mode_prefix = \"f \"\ndictionary_mode_prefix = \"d \"\n",
+		)
+		.unwrap();
 		let partial = load_config_from(&config_path).unwrap();
 		assert!(partial.show_windows_on_empty_query);
 		assert!(partial.show_recent_on_empty_query);
+		assert_eq!(partial.file_mode_prefix, "f");
+		assert_eq!(partial.dictionary_mode_prefix, "d");
 
 		let mut frec = FrecencyStore::new();
 		frec.record_use("app:com.apple.finder", 123_456);

@@ -84,7 +84,8 @@ impl LauncherState {
 	}
 
 	/// Creates a launcher state machine seeded with persisted configuration and frecency data.
-	pub fn with_frecency(config: Config, frecency: FrecencyStore) -> Self {
+	pub fn with_frecency(mut config: Config, frecency: FrecencyStore) -> Self {
+		config.normalize();
 		Self {
 			config,
 			index: SearchIndex::new(),

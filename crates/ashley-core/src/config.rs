@@ -109,9 +109,9 @@ pub struct Config {
 	pub font_size: u32,
 	/// Vertical row padding in points.
 	pub row_padding: u32,
-	/// Prefix string that switches into file search mode.
+	/// Prefix keyword (without whitespace) followed by Space to enter file search mode.
 	pub file_mode_prefix: String,
-	/// Prefix string that switches into dictionary mode.
+	/// Prefix keyword (without whitespace) followed by Space to enter dictionary mode.
 	pub dictionary_mode_prefix: String,
 	/// Optional fuzzy-sound pinyin rules.
 	pub fuzzy_pinyin: FuzzyPinyinConfig,
@@ -134,8 +134,8 @@ impl Default for Config {
 			density: UiDensity::Comfortable,
 			font_size: 14,
 			row_padding: 8,
-			file_mode_prefix: "f ".into(),
-			dictionary_mode_prefix: "d ".into(),
+			file_mode_prefix: "f".into(),
+			dictionary_mode_prefix: "d".into(),
 			fuzzy_pinyin: FuzzyPinyinConfig::default(),
 			search_paths: vec!["~".into()],
 			excluded_paths: vec![".git".into(), "node_modules".into(), "target".into()],
@@ -346,14 +346,14 @@ impl Config {
 								SettingField {
 									key: "general.file_mode_prefix".into(),
 									label: "File Search Prefix".into(),
-									description: "Prefix that enters file search mode.".into(),
+									description: "Keyword followed by Space to enter file search mode.".into(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.file_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.dictionary_mode_prefix".into(),
 									label: "Dictionary Prefix".into(),
-									description: "Prefix that enters dictionary lookup mode.".into(),
+									description: "Keyword followed by Space to enter dictionary lookup mode.".into(),
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
 								},
@@ -566,21 +566,11 @@ impl Config {
 				self.max_results = v as u32;
 			}
 			("general.file_mode_prefix", SettingValue::Text(v)) => {
-				if v.is_empty() || v == self.dictionary_mode_prefix {
-					return Err(ConfigError::InvalidValue {
-						key: key.into(),
-						reason: "prefix must be non-empty and distinct from dictionary prefix".into(),
-					});
-				}
+				validate_mode_prefix(key, &v, &self.dictionary_mode_prefix, "dictionary prefix")?;
 				self.file_mode_prefix = v;
 			}
 			("general.dictionary_mode_prefix", SettingValue::Text(v)) => {
-				if v.is_empty() || v == self.file_mode_prefix {
-					return Err(ConfigError::InvalidValue {
-						key: key.into(),
-						reason: "prefix must be non-empty and distinct from file prefix".into(),
-					});
-				}
+				validate_mode_prefix(key, &v, &self.file_mode_prefix, "file prefix")?;
 				self.dictionary_mode_prefix = v;
 			}
 			("appearance.density", SettingValue::Text(v)) => {
@@ -651,6 +641,53 @@ impl Config {
 		}
 		Ok(())
 	}
+
+	/// Normalizes loaded configuration values, migrating legacy trailing-space
+	/// mode prefixes (such as `"f "` and `"d "`) to bare keywords.
+	pub fn normalize(&mut self) {
+		self.file_mode_prefix = normalize_mode_prefix(&self.file_mode_prefix, "f");
+		self.dictionary_mode_prefix = normalize_mode_prefix(&self.dictionary_mode_prefix, "d");
+		if self.file_mode_prefix == self.dictionary_mode_prefix {
+			self.file_mode_prefix = "f".into();
+			self.dictionary_mode_prefix = "d".into();
+		}
+	}
+}
+
+fn normalize_mode_prefix(raw: &str, fallback: &str) -> String {
+	let trimmed = raw.trim();
+	if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+		fallback.to_owned()
+	} else {
+		trimmed.to_owned()
+	}
+}
+
+fn validate_mode_prefix(
+	key: &str,
+	value: &str,
+	other: &str,
+	other_label: &str,
+) -> Result<(), ConfigError> {
+	if value.is_empty() {
+		return Err(ConfigError::InvalidValue {
+			key: key.into(),
+			reason: "prefix cannot be empty".into(),
+		});
+	}
+	if value.chars().any(char::is_whitespace) {
+		return Err(ConfigError::InvalidValue {
+			key: key.into(),
+			reason: "prefix cannot contain whitespace".into(),
+		});
+	}
+	if value == other {
+		return Err(ConfigError::InvalidValue {
+			key: key.into(),
+			reason: format!("prefix must be distinct from {other_label}"),
+		});
+	}
+	Ok(())
 }
 
 fn toggle_field(key: &str, label: &str, description: &str, value: bool) -> SettingField {
@@ -681,9 +718,27 @@ mod tests {
 		assert!(matches!(err, ConfigError::InvalidValue { .. }));
 
 		let err = config
-			.apply_setting("general.file_mode_prefix", SettingValue::Text("d ".into()))
+			.apply_setting("general.file_mode_prefix", SettingValue::Text("d".into()))
 			.unwrap_err();
 		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
+		for invalid in ["", " ", "f ", " f", "f s", "f\ts"] {
+			let err = config
+				.apply_setting(
+					"general.file_mode_prefix",
+					SettingValue::Text(invalid.into()),
+				)
+				.unwrap_err();
+			assert!(
+				matches!(err, ConfigError::InvalidValue { .. }),
+				"expected {invalid:?} to fail"
+			);
+		}
+
+		config
+			.apply_setting("general.file_mode_prefix", SettingValue::Text("?".into()))
+			.unwrap();
+		assert_eq!(config.file_mode_prefix, "?");
 
 		let schema = config.schema();
 		let font_field = schema

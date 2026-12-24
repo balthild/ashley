@@ -1,8 +1,8 @@
 //! Prefix-triggered launcher modes.
 //!
-//! Modes such as default search, file search (`f `), and dictionary lookup
-//! (`d `) control query parsing, active providers, placeholder copy, and
-//! whether the split detail pane is shown.
+//! Modes such as default search, file search (`f` + Space), and dictionary
+//! lookup (`d` + Space) control query parsing, active providers, placeholder
+//! copy, and whether the split detail pane is shown.
 
 /// Active interaction mode of the launcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -10,9 +10,9 @@ pub enum ModeId {
 	/// Unified search across applications, open windows, and built-in commands.
 	#[default]
 	Default,
-	/// Scoped file search triggered by the configured file prefix (default `"f "`).
+	/// Scoped file search triggered by the configured file prefix (default `"f"`) + Space.
 	FileSearch,
-	/// Offline dictionary lookup triggered by the configured prefix (default `"d "`).
+	/// Offline dictionary lookup triggered by the configured prefix (default `"d"`) + Space.
 	Dictionary,
 }
 
@@ -55,7 +55,8 @@ impl ModeId {
 	}
 }
 
-/// Checks whether `raw_query` starts with a configured prefix while in [`ModeId::Default`].
+/// Checks whether `raw_query` starts with a configured mode prefix followed by an ASCII space
+/// while in [`ModeId::Default`].
 ///
 /// Returns `(target_mode, remainder)` when a prefix matches.
 pub fn parse_prefix<'a>(
@@ -63,17 +64,20 @@ pub fn parse_prefix<'a>(
 	file_prefix: &str,
 	dictionary_prefix: &str,
 ) -> Option<(ModeId, &'a str)> {
-	if !file_prefix.is_empty()
-		&& let Some(rest) = raw_query.strip_prefix(file_prefix)
-	{
+	if let Some(rest) = strip_mode_prefix(raw_query, file_prefix) {
 		return Some((ModeId::FileSearch, rest));
 	}
-	if !dictionary_prefix.is_empty()
-		&& let Some(rest) = raw_query.strip_prefix(dictionary_prefix)
-	{
+	if let Some(rest) = strip_mode_prefix(raw_query, dictionary_prefix) {
 		return Some((ModeId::Dictionary, rest));
 	}
 	None
+}
+
+fn strip_mode_prefix<'a>(raw_query: &'a str, prefix: &str) -> Option<&'a str> {
+	if prefix.is_empty() || prefix.chars().any(char::is_whitespace) {
+		return None;
+	}
+	raw_query.strip_prefix(prefix)?.strip_prefix(' ')
 }
 
 #[cfg(test)]
@@ -82,14 +86,20 @@ mod tests {
 
 	#[test]
 	fn parses_configured_mode_prefixes() {
+		assert_eq!(parse_prefix("f ", "f", "d"), Some((ModeId::FileSearch, "")));
 		assert_eq!(
-			parse_prefix("f readme", "f ", "d "),
+			parse_prefix("f readme", "f", "d"),
 			Some((ModeId::FileSearch, "readme"))
 		);
 		assert_eq!(
-			parse_prefix("d serendipity", "f ", "d "),
+			parse_prefix("d serendipity", "f", "d"),
 			Some((ModeId::Dictionary, "serendipity"))
 		);
-		assert_eq!(parse_prefix("finder", "f ", "d "), None);
+		assert_eq!(parse_prefix("f", "f", "d"), None);
+		assert_eq!(parse_prefix("finder", "f", "d"), None);
+		assert_eq!(
+			parse_prefix("? hello", "?", "d"),
+			Some((ModeId::FileSearch, "hello"))
+		);
 	}
 }
