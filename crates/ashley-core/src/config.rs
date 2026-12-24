@@ -118,6 +118,8 @@ pub struct Config {
 	pub font_size: u32,
 	/// Vertical row padding in points.
 	pub row_padding: u32,
+	/// Prefix keyword (without whitespace) followed by Space to enter window switcher mode.
+	pub window_mode_prefix: String,
 	/// Prefix keyword (without whitespace) followed by Space to enter file search mode.
 	pub file_mode_prefix: String,
 	/// Prefix keyword (without whitespace) followed by Space to enter dictionary mode.
@@ -144,6 +146,7 @@ impl Default for Config {
 			density: UiDensity::Comfortable,
 			font_size: 15,
 			row_padding: 8,
+			window_mode_prefix: "w".into(),
 			file_mode_prefix: "f".into(),
 			dictionary_mode_prefix: "d".into(),
 			fuzzy_pinyin: FuzzyPinyinConfig::default(),
@@ -352,6 +355,13 @@ impl Config {
 										step: 1,
 									},
 									value: SettingValue::Int(self.max_results as i32),
+								},
+								SettingField {
+									key: "general.window_mode_prefix".into(),
+									label: "Window Switcher Prefix".into(),
+									description: "Keyword followed by Space to enter window switcher mode.".into(),
+									kind: SettingKind::Text,
+									value: SettingValue::Text(self.window_mode_prefix.clone()),
 								},
 								SettingField {
 									key: "general.file_mode_prefix".into(),
@@ -586,12 +596,37 @@ impl Config {
 				}
 				self.max_results = v as u32;
 			}
+			("general.window_mode_prefix", SettingValue::Text(v)) => {
+				validate_mode_prefix(
+					key,
+					&v,
+					&[
+						(&self.file_mode_prefix, "file prefix"),
+						(&self.dictionary_mode_prefix, "dictionary prefix"),
+					],
+				)?;
+				self.window_mode_prefix = v;
+			}
 			("general.file_mode_prefix", SettingValue::Text(v)) => {
-				validate_mode_prefix(key, &v, &self.dictionary_mode_prefix, "dictionary prefix")?;
+				validate_mode_prefix(
+					key,
+					&v,
+					&[
+						(&self.window_mode_prefix, "window prefix"),
+						(&self.dictionary_mode_prefix, "dictionary prefix"),
+					],
+				)?;
 				self.file_mode_prefix = v;
 			}
 			("general.dictionary_mode_prefix", SettingValue::Text(v)) => {
-				validate_mode_prefix(key, &v, &self.file_mode_prefix, "file prefix")?;
+				validate_mode_prefix(
+					key,
+					&v,
+					&[
+						(&self.window_mode_prefix, "window prefix"),
+						(&self.file_mode_prefix, "file prefix"),
+					],
+				)?;
 				self.dictionary_mode_prefix = v;
 			}
 			("appearance.panel_width", SettingValue::Int(v)) => {
@@ -647,6 +682,7 @@ impl Config {
 				| "general.show_windows_on_empty_query"
 				| "general.show_recent_on_empty_query"
 				| "general.max_results"
+				| "general.window_mode_prefix"
 				| "general.file_mode_prefix"
 				| "general.dictionary_mode_prefix"
 				| "appearance.panel_width"
@@ -674,13 +710,18 @@ impl Config {
 	}
 
 	/// Normalizes loaded configuration values, clamping out-of-range dimensions
-	/// and migrating legacy trailing-space mode prefixes (such as `"f "` and `"d "`)
-	/// to bare keywords.
+	/// and migrating legacy trailing-space mode prefixes (such as `"w "`, `"f "`,
+	/// and `"d "`) to bare keywords.
 	pub fn normalize(&mut self) {
 		self.panel_width = self.panel_width.clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH);
+		self.window_mode_prefix = normalize_mode_prefix(&self.window_mode_prefix, "w");
 		self.file_mode_prefix = normalize_mode_prefix(&self.file_mode_prefix, "f");
 		self.dictionary_mode_prefix = normalize_mode_prefix(&self.dictionary_mode_prefix, "d");
-		if self.file_mode_prefix == self.dictionary_mode_prefix {
+		if self.window_mode_prefix == self.file_mode_prefix
+			|| self.window_mode_prefix == self.dictionary_mode_prefix
+			|| self.file_mode_prefix == self.dictionary_mode_prefix
+		{
+			self.window_mode_prefix = "w".into();
 			self.file_mode_prefix = "f".into();
 			self.dictionary_mode_prefix = "d".into();
 		}
@@ -699,8 +740,7 @@ fn normalize_mode_prefix(raw: &str, fallback: &str) -> String {
 fn validate_mode_prefix(
 	key: &str,
 	value: &str,
-	other: &str,
-	other_label: &str,
+	others: &[(&str, &str)],
 ) -> Result<(), ConfigError> {
 	if value.is_empty() {
 		return Err(ConfigError::InvalidValue {
@@ -714,11 +754,13 @@ fn validate_mode_prefix(
 			reason: "prefix cannot contain whitespace".into(),
 		});
 	}
-	if value == other {
-		return Err(ConfigError::InvalidValue {
-			key: key.into(),
-			reason: format!("prefix must be distinct from {other_label}"),
-		});
+	for &(other, other_label) in others {
+		if value == other {
+			return Err(ConfigError::InvalidValue {
+				key: key.into(),
+				reason: format!("prefix must be distinct from {other_label}"),
+			});
+		}
 	}
 	Ok(())
 }
@@ -755,6 +797,16 @@ mod tests {
 			.unwrap_err();
 		assert!(matches!(err, ConfigError::InvalidValue { .. }));
 
+		let err = config
+			.apply_setting("general.file_mode_prefix", SettingValue::Text("w".into()))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
+		let err = config
+			.apply_setting("general.window_mode_prefix", SettingValue::Text("f".into()))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
 		for invalid in ["", " ", "f ", " f", "f s", "f\ts"] {
 			let err = config
 				.apply_setting(
@@ -767,6 +819,14 @@ mod tests {
 				"expected {invalid:?} to fail"
 			);
 		}
+
+		config
+			.apply_setting(
+				"general.window_mode_prefix",
+				SettingValue::Text("win".into()),
+			)
+			.unwrap();
+		assert_eq!(config.window_mode_prefix, "win");
 
 		config
 			.apply_setting("general.file_mode_prefix", SettingValue::Text("?".into()))

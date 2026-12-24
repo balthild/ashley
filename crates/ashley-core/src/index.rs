@@ -277,10 +277,11 @@ impl SearchIndex {
 		self.commands = items.into_iter().map(CompiledRecord::compile).collect();
 	}
 
-	/// Searches apps, windows, and commands for `query`, ranked by match score and frecency.
+	/// Searches apps and commands for `query`, ranked by match score and frecency.
 	///
-	/// When `query` is empty, returns open windows and/or recently used items according
-	/// to `empty_query`.
+	/// Open windows are excluded from typed default-mode queries (use
+	/// [`Self::search_windows`] for window switching mode). When `query` is empty,
+	/// returns open windows and/or recently used items according to `empty_query`.
 	pub fn search(
 		&self,
 		query: &str,
@@ -302,7 +303,7 @@ impl SearchIndex {
 		let mut matcher = Matcher::new(match_config);
 		let mut hits = Vec::new();
 
-		for entry in self.windows.iter().chain(&self.apps).chain(&self.commands) {
+		for entry in self.apps.iter().chain(&self.commands) {
 			if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
 				hits.push(hit);
 			}
@@ -312,6 +313,52 @@ impl SearchIndex {
 			b.score
 				.cmp(&a.score)
 				.then_with(|| kind_tie_priority(a.record.kind).cmp(&kind_tie_priority(b.record.kind)))
+				.then_with(|| a.record.title.cmp(&b.record.title))
+				.then_with(|| a.record.id.cmp(&b.record.id))
+		});
+		hits.truncate(limit);
+		hits
+	}
+
+	/// Searches open windows for `query`, ranked by match score and frecency.
+	///
+	/// When `query` is empty, returns all open windows ordered by frecency and title.
+	pub fn search_windows(
+		&self,
+		query: &str,
+		match_config: MatchConfig,
+		frecency: &FrecencyStore,
+		now_secs: u64,
+		limit: usize,
+	) -> Vec<SearchHit> {
+		if limit == 0 {
+			return Vec::new();
+		}
+
+		let trimmed = query.trim();
+		let mut hits = Vec::new();
+
+		if trimmed.is_empty() {
+			for entry in &self.windows {
+				hits.push(SearchHit {
+					record: entry.record.clone(),
+					score: frecency.score(&entry.record.id, now_secs),
+					title_spans: Vec::new(),
+					matched_alias: None,
+				});
+			}
+		} else {
+			let mut matcher = Matcher::new(match_config);
+			for entry in &self.windows {
+				if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
+					hits.push(hit);
+				}
+			}
+		}
+
+		hits.sort_by(|a, b| {
+			b.score
+				.cmp(&a.score)
 				.then_with(|| a.record.title.cmp(&b.record.title))
 				.then_with(|| a.record.id.cmp(&b.record.id))
 		});
@@ -642,7 +689,7 @@ mod tests {
 		);
 		assert!(neither.is_empty());
 
-		// Non-empty queries still match both open windows and apps regardless of empty-query options.
+		// Non-empty default queries exclude windows and only match apps/commands.
 		let typed = index.search(
 			"safari",
 			MatchConfig::default(),
@@ -654,6 +701,31 @@ mod tests {
 				show_recent: false,
 			},
 		);
-		assert_eq!(typed.len(), 2);
+		assert_eq!(
+			typed
+				.iter()
+				.map(|h| h.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["com.apple.Safari"]
+		);
+
+		// Window search matches only open windows for both empty and typed queries.
+		let all_windows = index.search_windows("", MatchConfig::default(), &frec, 1_000, 10);
+		assert_eq!(
+			all_windows
+				.iter()
+				.map(|h| h.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:1"]
+		);
+
+		let matched_windows = index.search_windows("safari", MatchConfig::default(), &frec, 1_000, 10);
+		assert_eq!(
+			matched_windows
+				.iter()
+				.map(|h| h.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:1"]
+		);
 	}
 }

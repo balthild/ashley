@@ -397,7 +397,7 @@ impl LauncherState {
 			InputEvent::WindowsUpdated { items, now_secs } => {
 				self.last_now_secs = now_secs;
 				self.index.set_windows(items);
-				if self.mode == ModeId::Default {
+				if matches!(self.mode, ModeId::Default | ModeId::Windows) {
 					self.recompute_entries(now_secs);
 				}
 			}
@@ -406,7 +406,9 @@ impl LauncherState {
 				now_secs,
 			} => {
 				self.last_now_secs = now_secs;
-				if self.index.prune_windows(&live_window_ids) && self.mode == ModeId::Default {
+				if self.index.prune_windows(&live_window_ids)
+					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
+				{
 					self.recompute_entries(now_secs);
 				}
 			}
@@ -548,6 +550,7 @@ impl LauncherState {
 		if self.mode == ModeId::Default
 			&& let Some((target_mode, remainder)) = parse_prefix(
 				&text,
+				&self.config.window_mode_prefix,
 				&self.config.file_mode_prefix,
 				&self.config.dictionary_mode_prefix,
 			) {
@@ -561,7 +564,7 @@ impl LauncherState {
 
 		self.query = text;
 		match self.mode {
-			ModeId::Default => {
+			ModeId::Default | ModeId::Windows => {
 				self.recompute_entries(now_secs);
 			}
 			ModeId::FileSearch | ModeId::Dictionary => {
@@ -574,7 +577,7 @@ impl LauncherState {
 	fn dispatch_mode_query(&mut self, effects: &mut Vec<Effect>) {
 		let trimmed = self.query.trim().to_owned();
 		match self.mode {
-			ModeId::Default => {}
+			ModeId::Default | ModeId::Windows => {}
 			ModeId::FileSearch => {
 				let req_id = self.alloc_request_id();
 				self.latest_file_request_id = req_id;
@@ -696,6 +699,12 @@ impl LauncherState {
 				}
 				entries
 			}
+			ModeId::Windows => self
+				.index
+				.search_windows(&self.query, match_config, &self.frecency, now_secs, limit)
+				.into_iter()
+				.map(ActiveEntry::Indexed)
+				.collect(),
 			ModeId::FileSearch => {
 				if self.query.trim().is_empty() {
 					self
@@ -986,6 +995,9 @@ impl LauncherState {
 			ModeId::Default => {
 				changed |= self.history.record_query(&self.query);
 			}
+			ModeId::Windows => {
+				changed |= self.history.record_query(&self.config.window_mode_prefix);
+			}
 			ModeId::FileSearch => {
 				changed |= self.history.record_query(&self.config.file_mode_prefix);
 			}
@@ -1071,7 +1083,7 @@ impl LauncherState {
 		}
 
 		match self.mode {
-			ModeId::Default => None,
+			ModeId::Default | ModeId::Windows => None,
 			ModeId::Dictionary => {
 				if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry() {
 					return Some(DetailPane::Dictionary {
@@ -1789,7 +1801,7 @@ mod tests {
 			vec!["win:42", "com.apple.Safari"]
 		);
 
-		// Disable empty-query windows: only recent apps remain, while typed search still finds windows.
+		// Disable empty-query windows: only recent apps remain, and typed default search excludes windows.
 		let (view, _) = state.step(InputEvent::UpdateSetting {
 			key: "general.show_windows_on_empty_query".into(),
 			value: SettingValue::Bool(false),
@@ -1808,11 +1820,25 @@ mod tests {
 			text: "rust".into(),
 			now_secs: 102,
 		});
+		assert!(view.results.is_empty());
+
+		// Window switcher mode (`w `) still finds open windows even when empty-query windows are disabled.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "w rust".into(),
+			now_secs: 102,
+		});
+		assert_eq!(view.mode, ModeId::Windows);
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.results[0].id, "win:42");
 
-		// Clearing the query returns to recent-only empty state.
+		// Clearing the query shows all open windows in window mode, and second Escape returns to recent-only default state.
 		let (view, _) = state.step(InputEvent::Cancel);
+		assert_eq!(view.mode, ModeId::Windows);
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].id, "win:42");
+
+		let (view, _) = state.step(InputEvent::Cancel);
+		assert_eq!(view.mode, ModeId::Default);
 		assert_eq!(
 			view
 				.results
@@ -2369,5 +2395,148 @@ mod tests {
 			now_secs: 1_007,
 		});
 		assert_eq!(view.results[0].title, "Error: incompatible units");
+	}
+
+	#[test]
+	fn default_mode_excludes_windows_on_typed_query_and_window_mode_handles_switching() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:10", "Rust Docs", 10, 500),
+				window_record("win:20", "Safari Home", 20, 500),
+			],
+			now_secs: 100,
+		});
+
+		// Empty default query still surfaces open windows.
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert_eq!(view.mode, ModeId::Default);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:10", "win:20"]
+		);
+
+		// Typed default query matches apps/commands only and excludes open windows.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "safari".into(),
+			now_secs: 102,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["com.apple.Safari"]
+		);
+
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "rust".into(),
+			now_secs: 103,
+		});
+		assert!(view.results.is_empty());
+
+		// Entering window mode via `w ` lists all open windows immediately with no detail pane.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "w ".into(),
+			now_secs: 104,
+		});
+		assert_eq!(view.mode, ModeId::Windows);
+		assert_eq!(view.mode_pill.as_deref(), Some("Windows"));
+		assert!(view.query.is_empty());
+		assert!(view.detail_pane.is_none());
+		assert!(effects.is_empty());
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:10", "win:20"]
+		);
+
+		// Pressing Backspace on empty returns to default mode without recording history.
+		let (view, effects) = state.step(InputEvent::BackspaceOnEmpty);
+		assert_eq!(view.mode, ModeId::Default);
+		assert!(effects.is_empty());
+		assert!(state.history().queries().is_empty());
+
+		// Typing `w safari` enters window mode with remainder query and excludes the Safari app.
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "w safari".into(),
+			now_secs: 105,
+		});
+		assert_eq!(view.mode, ModeId::Windows);
+		assert_eq!(view.query, "safari");
+		assert!(effects.is_empty());
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:20"]
+		);
+
+		// Live window updates and pruning refresh results while in window mode.
+		let (view, _) = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:10", "Rust Docs", 10, 500),
+				window_record("win:20", "Safari Home", 20, 500),
+				window_record("win:30", "Safari Tabs", 30, 500),
+			],
+			now_secs: 106,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:20", "win:30"]
+		);
+
+		let (view, _) = state.step(InputEvent::WindowsPruned {
+			live_window_ids: vec![10, 30],
+			now_secs: 107,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:30"]
+		);
+
+		// Confirming focuses the window, records frecency, records bare `"w"` prefix in history, and hides panel.
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 108 });
+		assert!(!view.visible);
+		assert_eq!(view.mode, ModeId::Default);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::FocusWindow {
+					window_id: 30,
+					pid: 500,
+				},
+				Effect::PersistFrecency,
+				Effect::PersistHistory,
+				Effect::HidePanel,
+			]
+		);
+		assert_eq!(state.frecency().get("win:30").unwrap().count, 1);
+		assert_eq!(state.history().queries(), &["w"]);
 	}
 }

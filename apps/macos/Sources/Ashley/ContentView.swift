@@ -125,6 +125,7 @@ struct ContentView: View {
 
 				if view.query.isEmpty && view.mode == .default {
 					HStack(spacing: 12) {
+						modeTip(prefix: controller.config.windowModePrefix, label: "Windows")
 						modeTip(prefix: controller.config.fileModePrefix, label: "Files")
 						modeTip(prefix: controller.config.dictionaryModePrefix, label: "Dictionary")
 						modeTip(prefix: "⌘,", label: "Settings")
@@ -207,6 +208,7 @@ struct ContentView: View {
 	private func leadingIconName(for mode: ModeId) -> String {
 		switch mode {
 		case .default: return "magnifyingglass"
+		case .windows: return "macwindow.on.rectangle"
 		case .fileSearch: return "doc.text.magnifyingglass"
 		case .dictionary: return "book.closed"
 		}

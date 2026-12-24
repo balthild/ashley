@@ -165,8 +165,10 @@ impl From<DictEntry> for dict::DictEntry {
 /// Active interaction mode of the launcher.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ModeId {
-	/// Default unified search across apps, open windows, and commands.
+	/// Default unified search across apps and commands (with open windows on empty input).
 	Default,
+	/// Open window switcher mode.
+	Windows,
 	/// Scoped file search mode.
 	FileSearch,
 	/// Offline dictionary lookup mode.
@@ -177,6 +179,7 @@ impl From<core::ModeId> for ModeId {
 	fn from(value: core::ModeId) -> Self {
 		match value {
 			core::ModeId::Default => Self::Default,
+			core::ModeId::Windows => Self::Windows,
 			core::ModeId::FileSearch => Self::FileSearch,
 			core::ModeId::Dictionary => Self::Dictionary,
 		}
@@ -187,6 +190,7 @@ impl From<ModeId> for core::ModeId {
 	fn from(value: ModeId) -> Self {
 		match value {
 			ModeId::Default => Self::Default,
+			ModeId::Windows => Self::Windows,
 			ModeId::FileSearch => Self::FileSearch,
 			ModeId::Dictionary => Self::Dictionary,
 		}
@@ -323,6 +327,8 @@ pub struct Config {
 	pub font_size: u32,
 	/// Vertical row padding in points.
 	pub row_padding: u32,
+	/// Prefix string that switches into window switcher mode.
+	pub window_mode_prefix: String,
 	/// Prefix string that switches into file search mode.
 	pub file_mode_prefix: String,
 	/// Prefix string that switches into dictionary mode.
@@ -349,6 +355,7 @@ impl From<core::Config> for Config {
 			density: value.density.into(),
 			font_size: value.font_size,
 			row_padding: value.row_padding,
+			window_mode_prefix: value.window_mode_prefix,
 			file_mode_prefix: value.file_mode_prefix,
 			dictionary_mode_prefix: value.dictionary_mode_prefix,
 			fuzzy_pinyin: value.fuzzy_pinyin.into(),
@@ -371,6 +378,7 @@ impl From<Config> for core::Config {
 			density: value.density.into(),
 			font_size: value.font_size,
 			row_padding: value.row_padding,
+			window_mode_prefix: value.window_mode_prefix,
 			file_mode_prefix: value.file_mode_prefix,
 			dictionary_mode_prefix: value.dictionary_mode_prefix,
 			fuzzy_pinyin: value.fuzzy_pinyin.into(),

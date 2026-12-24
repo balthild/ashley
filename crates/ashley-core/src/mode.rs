@@ -1,15 +1,18 @@
 //! Prefix-triggered launcher modes.
 //!
-//! Modes such as default search, file search (`f` + Space), and dictionary
-//! lookup (`d` + Space) control query parsing, active providers, placeholder
-//! copy, and whether the split detail pane is shown.
+//! Modes such as default search, window switching (`w` + Space), file search
+//! (`f` + Space), and dictionary lookup (`d` + Space) control query parsing,
+//! active providers, placeholder copy, and whether the split detail pane is
+//! shown.
 
 /// Active interaction mode of the launcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ModeId {
-	/// Unified search across applications, open windows, and built-in commands.
+	/// Unified search across applications and built-in commands (with open windows on empty input).
 	#[default]
 	Default,
+	/// Open window switcher triggered by the configured window prefix (default `"w"`) + Space.
+	Windows,
 	/// Scoped file search triggered by the configured file prefix (default `"f"`) + Space.
 	FileSearch,
 	/// Offline dictionary lookup triggered by the configured prefix (default `"d"`) + Space.
@@ -36,7 +39,13 @@ impl ModeId {
 			Self::Default => ModeSpec {
 				id: Self::Default,
 				pill: None,
-				placeholder: "Search apps, windows, and commands…".into(),
+				placeholder: "Search apps and commands…".into(),
+				enables_split_detail: false,
+			},
+			Self::Windows => ModeSpec {
+				id: Self::Windows,
+				pill: Some("Windows".into()),
+				placeholder: "Search open windows…".into(),
 				enables_split_detail: false,
 			},
 			Self::FileSearch => ModeSpec {
@@ -61,9 +70,13 @@ impl ModeId {
 /// Returns `(target_mode, remainder)` when a prefix matches.
 pub fn parse_prefix<'a>(
 	raw_query: &'a str,
+	window_prefix: &str,
 	file_prefix: &str,
 	dictionary_prefix: &str,
 ) -> Option<(ModeId, &'a str)> {
+	if let Some(rest) = strip_mode_prefix(raw_query, window_prefix) {
+		return Some((ModeId::Windows, rest));
+	}
 	if let Some(rest) = strip_mode_prefix(raw_query, file_prefix) {
 		return Some((ModeId::FileSearch, rest));
 	}
@@ -86,19 +99,32 @@ mod tests {
 
 	#[test]
 	fn parses_configured_mode_prefixes() {
-		assert_eq!(parse_prefix("f ", "f", "d"), Some((ModeId::FileSearch, "")));
 		assert_eq!(
-			parse_prefix("f readme", "f", "d"),
+			parse_prefix("w ", "w", "f", "d"),
+			Some((ModeId::Windows, ""))
+		);
+		assert_eq!(
+			parse_prefix("w safari", "w", "f", "d"),
+			Some((ModeId::Windows, "safari"))
+		);
+		assert_eq!(parse_prefix("w", "w", "f", "d"), None);
+		assert_eq!(parse_prefix("window", "w", "f", "d"), None);
+		assert_eq!(
+			parse_prefix("f ", "w", "f", "d"),
+			Some((ModeId::FileSearch, ""))
+		);
+		assert_eq!(
+			parse_prefix("f readme", "w", "f", "d"),
 			Some((ModeId::FileSearch, "readme"))
 		);
 		assert_eq!(
-			parse_prefix("d serendipity", "f", "d"),
+			parse_prefix("d serendipity", "w", "f", "d"),
 			Some((ModeId::Dictionary, "serendipity"))
 		);
-		assert_eq!(parse_prefix("f", "f", "d"), None);
-		assert_eq!(parse_prefix("finder", "f", "d"), None);
+		assert_eq!(parse_prefix("f", "w", "f", "d"), None);
+		assert_eq!(parse_prefix("finder", "w", "f", "d"), None);
 		assert_eq!(
-			parse_prefix("? hello", "?", "d"),
+			parse_prefix("? hello", "w", "?", "d"),
 			Some((ModeId::FileSearch, "hello"))
 		);
 	}

@@ -246,7 +246,7 @@ mod tests {
 		save_config_to(&config_path, &config).unwrap();
 		assert_eq!(load_config_from(&config_path).unwrap(), config);
 
-		// Existing config files omitting the empty-query visibility flags default both to true,
+		// Existing config files omitting newer fields fall back to defaults,
 		// and legacy trailing-space mode prefixes are trimmed to bare keywords.
 		fs::write(
 			&config_path,
@@ -257,6 +257,7 @@ mod tests {
 		assert!(partial.show_windows_on_empty_query);
 		assert!(partial.show_recent_on_empty_query);
 		assert_eq!(partial.panel_width, DEFAULT_PANEL_WIDTH);
+		assert_eq!(partial.window_mode_prefix, "w");
 		assert_eq!(partial.file_mode_prefix, "f");
 		assert_eq!(partial.dictionary_mode_prefix, "d");
 

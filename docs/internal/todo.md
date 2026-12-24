@@ -18,8 +18,9 @@ specific gaps existing launchers leave:
 - Free, fast offline dictionary lookup.
 - Smart pinyin matching (polyphones, initials, full pinyin, strict penalty for scattered skips).
 - Simultaneous matching of English and localised Chinese application names.
-- Prefix-triggered modes (such as `f ` for files and `d ` for dictionary), horizontal split detail
-  panes, keyboard-driven context action menus, and a full settings interface.
+- Prefix-triggered modes (such as `w ` for windows, `f ` for files, and `d ` for dictionary),
+  horizontal split detail panes, keyboard-driven context action menus, and a full settings
+  interface.
 
 Shipping targets: macOS first, Windows second.
 
@@ -111,8 +112,9 @@ Dependencies point one way. `calc`, `match`, and `dict` are leaves.
 - [x] `ashley-match`: pinyin syllable graph, polyphones, initials/full-pinyin scoring, Latin alias
       scoring, match highlight spans
 - [x] `ashley-dict`: structured `DictEntry` and `DictionaryProvider` trait
-- [x] `ashley-core`: modes (`Default`, `FileSearch` via `f `, `Dictionary` via `d `), unified index,
-      transparent frecency, action menu model, split detail model, schema-driven settings
+- [x] `ashley-core`: modes (`Default`, `Windows` via `w `, `FileSearch` via `f `, `Dictionary` via
+      `d `), unified index, transparent frecency, action menu model, split detail model,
+      schema-driven settings
 - [x] `ashley-ffi`: `InputEvent` / `ViewState` / `Effect` UniFFI (`0.32.2`) bindings and SwiftPM
       integration
 
@@ -197,13 +199,14 @@ What exists:
   `heteronym` + high-frequency polyphone overrides + optional `FuzzyPinyin`), memoized DP scoring
   with anti-false-positive skip penalties, `nucleo-matcher` for Latin fuzzy matching on a calibrated
   scale, bilingual alias competition, and UTF-8 byte highlight spans.
-- `ashley-core` implements space-triggered prefix modes (`Default`, `FileSearch`, `Dictionary`),
-  `SearchIndex` with precompiled alias graphs, deterministic `FrecencyStore`, persistent MRU
-  `HistoryStore` (default query history and prefix-mode recent files/dictionary entries),
-  declarative `SettingsSchema` with validation, `InputEvent` / `ViewState` / `Effect` models, and
-  the pure `LauncherState::step` state machine (including request-ID stale-response dropping,
-  clamped list navigation with shell-style empty-query history recall, split detail panes, and
-  filterable context action menus).
+- `ashley-core` implements space-triggered prefix modes (`Default`, `Windows`, `FileSearch`,
+  `Dictionary`), `SearchIndex` with precompiled alias graphs (excluding open windows from typed
+  default-mode queries while keeping them on empty input and in `Windows` mode), deterministic
+  `FrecencyStore`, persistent MRU `HistoryStore` (default query history and prefix-mode recent
+  files/dictionary entries), declarative `SettingsSchema` with validation, `InputEvent` /
+  `ViewState` / `Effect` models, and the pure `LauncherState::step` state machine (including
+  request-ID stale-response dropping, clamped list navigation with shell-style empty-query history
+  recall, split detail panes, and filterable context action menus).
 - `ashley-platform` implements macOS bilingual `.app` discovery (`Info.plist`, `InfoPlist.loctable`,
   and `.lproj/InfoPlist.strings`), Accessibility window enumeration and switching
   (`CGWindowListCopyWindowInfo` + `AXUIElement`), Carbon TIS keyboard input source discovery and

@@ -10,9 +10,9 @@ Four constraints, in order of severity:
 2. **Design precision and native feel.** Typography, spacing, contrast, and system materials
    (`NSVisualEffectView` / Liquid Glass on macOS, Acrylic / Mica on Windows) are core product
    requirements, not polish added at the end.
-3. **One source of truth for UI logic.** Prefix-triggered modes (`f ` file search, `d ` dictionary),
-   horizontal split detail panes, keyboard-driven context menus, and settings structure must be
-   defined once rather than re-implemented per platform.
+3. **One source of truth for UI logic.** Prefix-triggered modes (`w ` window switching, `f ` file
+   search, `d ` dictionary), horizontal split detail panes, keyboard-driven context menus, and
+   settings structure must be defined once rather than re-implemented per platform.
 4. **Transparent, controllable ranking.** Matching and ordering must be explainable and local. There
    are no opaque recommendations.
 
@@ -37,13 +37,16 @@ preserving 100% native window behavior, zero WebView overhead, and first-class C
 
 ## Modes, split detail, actions, and settings
 
-- **Prefix modes and history**: Configured mode prefixes are whitespace-free keywords (defaults `f`
-  for file search and `d` for dictionary lookup) triggered by a trailing Space in default mode.
-  `ViewState` emits the active mode pill, placeholder text, scoped providers, and footer hints.
-  Default mode retains a persisted MRU query history (storing bare prefix keywords when prefix modes
-  are used) for shell-style `Up`/`Down` recall on an empty query, while prefix modes surface their
-  own persisted recent files or dictionary entries directly in the result list when their query is
-  empty.
+- **Prefix modes and history**: Configured mode prefixes are whitespace-free keywords (defaults `w`
+  for window switching, `f` for file search, and `d` for dictionary lookup) triggered by a trailing
+  Space in default mode. Typed queries in default mode search applications, commands, and inline
+  calculator expressions (excluding open windows), while empty default input still surfaces open
+  windows and recent items when enabled. Window switching mode lists and searches open windows
+  directly without a split detail pane. `ViewState` emits the active mode pill, placeholder text,
+  scoped providers, and footer hints. Default mode retains a persisted MRU query history (storing
+  bare prefix keywords when prefix modes are used) for shell-style `Up`/`Down` recall on an empty
+  query, while file and dictionary modes surface their own persisted recent items directly in the
+  result list when their query is empty.
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
   split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and
