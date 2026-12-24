@@ -353,6 +353,15 @@ impl LauncherState {
 					self.recompute_entries(now_secs);
 				}
 			}
+			InputEvent::WindowsPruned {
+				live_window_ids,
+				now_secs,
+			} => {
+				self.last_now_secs = now_secs;
+				if self.index.prune_windows(&live_window_ids) && self.mode == ModeId::Default {
+					self.recompute_entries(now_secs);
+				}
+			}
 			InputEvent::FileSearchResults {
 				request_id,
 				items,
@@ -1869,5 +1878,61 @@ mod tests {
 		assert_eq!(view.results.len(), 1);
 		assert_eq!(view.results[0].title, "rust");
 		assert_eq!(view.detail_pane, Some(DetailPane::Dictionary { entry }));
+	}
+
+	#[test]
+	fn windows_pruned_drops_closed_windows_and_preserves_live_ones() {
+		let mut state = LauncherState::default();
+		let win_a = IndexRecord {
+			id: "win:101".into(),
+			kind: ItemKind::Window,
+			title: "Terminal".into(),
+			subtitle: Some("Ghostty".into()),
+			aliases: vec!["Ghostty".into()],
+			icon_key: "pid:10".into(),
+			payload: ItemPayload::Window {
+				window_id: 101,
+				app_name: "Ghostty".into(),
+				pid: 10,
+			},
+		};
+		let win_b = IndexRecord {
+			id: "win:202".into(),
+			kind: ItemKind::Window,
+			title: "Notes".into(),
+			subtitle: Some("Notes".into()),
+			aliases: Vec::new(),
+			icon_key: "pid:20".into(),
+			payload: ItemPayload::Window {
+				window_id: 202,
+				app_name: "Notes".into(),
+				pid: 20,
+			},
+		};
+
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![win_a, win_b],
+			now_secs: 100,
+		});
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		assert_eq!(view.results.len(), 2);
+
+		// Pruning with only window 202 removes closed window 101 immediately.
+		let (view, _) = state.step(InputEvent::WindowsPruned {
+			live_window_ids: vec![202, 999],
+			now_secs: 101,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].id, "win:202");
+
+		// Pruning with an empty live set removes all remaining windows.
+		let (view, _) = state.step(InputEvent::WindowsPruned {
+			live_window_ids: Vec::new(),
+			now_secs: 102,
+		});
+		assert!(view.results.is_empty());
 	}
 }

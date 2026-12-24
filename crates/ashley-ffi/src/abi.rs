@@ -832,6 +832,14 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter delivered live OS window IDs to prune closed windows
+	/// before a full enumeration finishes.
+	WindowsPruned {
+		/// OS window identifiers confirmed to still exist.
+		live_window_ids: Vec<u64>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter returned file search results.
 	FileSearchResults {
 		/// Request ID from [`Effect::SearchFiles`].
@@ -899,6 +907,13 @@ impl From<InputEvent> for core::InputEvent {
 			},
 			InputEvent::WindowsUpdated { items, now_secs } => Self::WindowsUpdated {
 				items: items.into_iter().map(Into::into).collect(),
+				now_secs,
+			},
+			InputEvent::WindowsPruned {
+				live_window_ids,
+				now_secs,
+			} => Self::WindowsPruned {
+				live_window_ids,
 				now_secs,
 			},
 			InputEvent::FileSearchResults {

@@ -240,6 +240,10 @@ final class LauncherPanel: NSPanel {
 	/// Summons the panel on the cursor's screen and makes it key.
 	func showOnCursorScreen() {
 		positionOnCursorScreen()
+		// Flush pending SwiftUI layout/drawing before ordering front so the
+		// panel does not briefly display its backing store from before `orderOut`.
+		layoutIfNeeded()
+		displayIfNeeded()
 		makeKeyAndOrderFront(nil)
 	}
 

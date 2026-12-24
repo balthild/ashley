@@ -4,7 +4,7 @@
 //! format carrying primary labels and bilingual aliases. Ranking uses an
 //! explicit local frecency score with no opaque recommendations.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use ashley_match::{MatchConfig, MatchProfile, Matcher, TextGraph};
@@ -257,6 +257,19 @@ impl SearchIndex {
 	/// Replaces the live open-window list.
 	pub fn set_windows(&mut self, items: Vec<IndexRecord>) {
 		self.windows = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Removes cached windows whose `window_id` is absent from `live_window_ids`.
+	///
+	/// Returns `true` when at least one cached window was removed.
+	pub fn prune_windows(&mut self, live_window_ids: &[u64]) -> bool {
+		let live: HashSet<u64> = live_window_ids.iter().copied().collect();
+		let before = self.windows.len();
+		self.windows.retain(|entry| match &entry.record.payload {
+			ItemPayload::Window { window_id, .. } => live.contains(window_id),
+			_ => true,
+		});
+		self.windows.len() != before
 	}
 
 	/// Replaces the built-in command list.

@@ -11,6 +11,10 @@ import Observation
 @MainActor
 @Observable
 final class LauncherController {
+	/// Maximum time `showPanel()` waits for a fresh window enumeration before
+	/// falling back to synchronous `CGWindowList` pruning and showing the panel.
+	private static let showRefreshBudget: Duration = .milliseconds(45)
+
 	private let session: LauncherSession
 
 	private(set) var viewState: ViewState
@@ -21,6 +25,9 @@ final class LauncherController {
 	private var dictLookupTask: Task<Void, Never>?
 	private var refreshAppsTask: Task<Void, Never>?
 	private var refreshWindowsTask: Task<Void, Never>?
+	private var pendingShowTask: Task<Void, Never>?
+	private var windowRefreshGeneration: UInt64 = 0
+	private var pendingShowGeneration: UInt64?
 
 	var onPanelVisibilityChange: ((Bool) -> Void)?
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
@@ -52,29 +59,79 @@ final class LauncherController {
 		dispatch(.inputSourcesUpdated(sources: platformListInputSources()))
 	}
 
-	/// Shows the launcher panel and refreshes live open windows.
+	/// Shows the launcher panel after briefly awaiting a fresh open-window
+	/// snapshot so the first visible frame does not flash closed windows.
+	///
+	/// If full Accessibility enumeration finishes within `showRefreshBudget`,
+	/// the panel opens directly with the fresh list. If a slow application
+	/// exceeds the budget, closed windows are synchronously pruned via
+	/// WindowServer (`CGWindowListCopyWindowInfo`) before showing, and the
+	/// full AX snapshot still updates the visible panel once it finishes.
 	func showPanel() {
+		if viewState.visible {
+			accessibilityTrusted = platformIsAccessibilityTrusted()
+			refreshWindows()
+			onPanelVisibilityChange?(true)
+			return
+		}
+		if pendingShowGeneration != nil {
+			return
+		}
+
 		accessibilityTrusted = platformIsAccessibilityTrusted()
-		refreshWindows()
-		dispatch(
-			.panelShown(
-				nowSecs: Self.nowSecs(),
-				currentInputSource: platformCurrentInputSource()
+		let currentInputSource = platformCurrentInputSource()
+
+		windowRefreshGeneration &+= 1
+		let generation = windowRefreshGeneration
+		pendingShowGeneration = generation
+
+		refreshWindowsTask?.cancel()
+		pendingShowTask?.cancel()
+
+		let fetchTask = Task.detached(priority: .userInitiated) {
+			platformEnumerateWindows()
+		}
+
+		pendingShowTask = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: Self.showRefreshBudget)
+			guard let self, !Task.isCancelled else { return }
+			self.presentPanel(
+				generation: generation,
+				currentInputSource: currentInputSource,
+				freshWindows: nil
 			)
-		)
-		onPanelVisibilityChange?(true)
+		}
+
+		refreshWindowsTask = Task { @MainActor [weak self] in
+			let items = await fetchTask.value
+			guard let self, !Task.isCancelled, self.windowRefreshGeneration == generation else {
+				return
+			}
+			if self.pendingShowGeneration == generation {
+				self.presentPanel(
+					generation: generation,
+					currentInputSource: currentInputSource,
+					freshWindows: items
+				)
+			} else {
+				self.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
+			}
+		}
 	}
 
 	/// Hides the launcher panel and updates Rust state.
 	func hidePanel() {
+		cancelWindowRefreshAndPendingShow()
 		cancelAsyncQueries()
-		dispatch(.panelHidden)
-		onPanelVisibilityChange?(false)
+		if viewState.visible {
+			dispatch(.panelHidden)
+			onPanelVisibilityChange?(false)
+		}
 	}
 
 	/// Toggles panel visibility (bound to the global hotkey).
 	func togglePanel() {
-		if viewState.visible {
+		if viewState.visible || pendingShowGeneration != nil {
 			hidePanel()
 		} else {
 			showPanel()
@@ -116,6 +173,7 @@ final class LauncherController {
 	private func handleEffect(_ effect: Effect) {
 		switch effect {
 		case .hidePanel:
+			cancelWindowRefreshAndPendingShow()
 			cancelAsyncQueries()
 			onPanelVisibilityChange?(false)
 
@@ -229,15 +287,53 @@ final class LauncherController {
 		}
 	}
 
+	private func presentPanel(
+		generation: UInt64,
+		currentInputSource: String?,
+		freshWindows: [IndexRecord]?
+	) {
+		guard pendingShowGeneration == generation else { return }
+		pendingShowGeneration = nil
+		pendingShowTask?.cancel()
+		pendingShowTask = nil
+
+		let now = Self.nowSecs()
+		if let freshWindows {
+			dispatch(.windowsUpdated(items: freshWindows, nowSecs: now))
+		} else if let liveIds = platformLiveWindowIds() {
+			dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
+		}
+		dispatch(
+			.panelShown(
+				nowSecs: now,
+				currentInputSource: currentInputSource
+			)
+		)
+		onPanelVisibilityChange?(true)
+	}
+
 	private func refreshWindows() {
+		windowRefreshGeneration &+= 1
+		let generation = windowRefreshGeneration
 		refreshWindowsTask?.cancel()
 		refreshWindowsTask = Task { @MainActor [weak self] in
 			let items = await Task.detached(priority: .userInitiated) {
 				platformEnumerateWindows()
 			}.value
-			guard !Task.isCancelled else { return }
-			self?.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
+			guard let self, !Task.isCancelled, self.windowRefreshGeneration == generation else {
+				return
+			}
+			self.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
 		}
+	}
+
+	private func cancelWindowRefreshAndPendingShow() {
+		pendingShowTask?.cancel()
+		pendingShowTask = nil
+		pendingShowGeneration = nil
+		refreshWindowsTask?.cancel()
+		refreshWindowsTask = nil
+		windowRefreshGeneration &+= 1
 	}
 
 	private func cancelAsyncQueries() {

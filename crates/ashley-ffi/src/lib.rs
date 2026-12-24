@@ -145,6 +145,22 @@ pub fn platform_enumerate_windows() -> Vec<IndexRecord> {
 	}
 }
 
+/// Returns live OS window identifiers via a fast, non-blocking snapshot.
+///
+/// Returns `None` when the platform cannot produce a fast window-ID snapshot,
+/// signaling callers to skip pruning rather than dropping cached windows.
+#[uniffi::export]
+pub fn platform_live_window_ids() -> Option<Vec<u64>> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::live_window_ids()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		None
+	}
+}
+
 /// Searches configured filesystem roots for candidate file records.
 #[uniffi::export]
 pub fn platform_search_files(

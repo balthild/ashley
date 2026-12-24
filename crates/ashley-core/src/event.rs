@@ -95,6 +95,14 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter delivered a fast snapshot of currently live OS window IDs,
+	/// used to prune closed windows before a full enumeration finishes.
+	WindowsPruned {
+		/// OS window identifiers confirmed to still exist.
+		live_window_ids: Vec<u64>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter delivered file search results for a prior [`crate::effect::Effect::SearchFiles`].
 	FileSearchResults {
 		/// Monotonic request ID used to drop stale out-of-order responses.

@@ -7,13 +7,14 @@
 //! application frontmost (`AXFrontmost`).
 
 use std::collections::{BTreeMap, HashSet};
-use std::fmt;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{fmt, thread};
 
 use ashley_core::{IndexRecord, ItemKind, ItemPayload};
 use objc2_application_services::{
-	AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AXUIElement,
-	kAXTrustedCheckOptionPrompt,
+	AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
+	AXUIElement, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
 	CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -22,6 +23,13 @@ use objc2_core_graphics::{
 	CGWindowID, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
 	kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
+
+/// Upper bound on concurrent Accessibility worker threads during window enumeration.
+const MAX_AX_ENUMERATION_WORKERS: usize = 12;
+
+/// Per-element Accessibility IPC timeout in seconds so a hung application cannot
+/// stall enumeration for Apple's 6-second default.
+const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -78,11 +86,42 @@ pub fn request_accessibility_permission() -> bool {
 	unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
+/// Returns live `CGWindowID`s reported by WindowServer across all layers
+/// (excluding Ashley's own process).
+///
+/// Makes a single WindowServer call (~1–2 ms) with no cross-process
+/// Accessibility IPC, suitable for synchronously pruning closed windows if a
+/// full AX refresh exceeds its display budget. All window layers are kept so
+/// valid `AXDialog` or floating windows are never falsely pruned.
+pub fn live_window_ids() -> Option<Vec<u64>> {
+	let current_pid = std::process::id();
+	let list =
+		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)?;
+
+	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+	let key_number: &CFString = unsafe { kCGWindowNumber };
+
+	let mut ids = Vec::with_capacity(list.count().max(0) as usize);
+	for idx in 0..list.count() {
+		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
+			continue;
+		};
+		if cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) == Some(current_pid) {
+			continue;
+		}
+		if let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) {
+			ids.push(u64::from(window_id));
+		}
+	}
+	Some(ids)
+}
+
 /// Enumerates open user windows across Spaces as [`IndexRecord`] items.
 ///
-/// Uses Accessibility (`AXWindows`) when trusted so window titles and minimised
-/// or off-Space windows are visible without requiring Screen Recording
-/// permission, and degrades to `CGWindowListCopyWindowInfo` when untrusted.
+/// Uses Accessibility (`AXWindows`) queried concurrently per process when
+/// trusted so window titles and minimised or off-Space windows are visible
+/// without requiring Screen Recording permission, and degrades to
+/// `CGWindowListCopyWindowInfo` when untrusted.
 pub fn enumerate_windows() -> Vec<IndexRecord> {
 	let current_pid = std::process::id();
 	let cg_entries = collect_cg_windows(current_pid);
@@ -95,11 +134,9 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 				.or_insert_with(|| entry.owner_name.clone());
 		}
 
-		let mut out = Vec::new();
-		for (pid, owner_name) in pid_to_owner {
-			collect_ax_windows_for_pid(pid, &owner_name, &mut out);
-		}
-		if !out.is_empty() {
+		let pids: Vec<(u32, String)> = pid_to_owner.into_iter().collect();
+		let (out, any_ax_ok) = collect_ax_windows_parallel(&pids);
+		if any_ax_ok || pids.is_empty() {
 			return out;
 		}
 	}
@@ -245,41 +282,120 @@ fn collect_cg_windows(exclude_pid: u32) -> Vec<CgWindowInfo> {
 	out
 }
 
-fn collect_ax_windows_for_pid(pid: u32, owner_name: &str, out: &mut Vec<IndexRecord>) {
+fn collect_ax_windows_parallel(pids: &[(u32, String)]) -> (Vec<IndexRecord>, bool) {
+	if pids.is_empty() {
+		return (Vec::new(), false);
+	}
+
+	let worker_count = pids.len().min(MAX_AX_ENUMERATION_WORKERS);
+	if worker_count <= 1 {
+		let attrs = AxWindowAttrs::new();
+		let mut out = Vec::new();
+		let mut any_ok = false;
+		for (pid, owner_name) in pids {
+			any_ok |= collect_ax_windows_for_pid(*pid, owner_name, &attrs, &mut out);
+		}
+		return (out, any_ok);
+	}
+
+	let next_index = AtomicUsize::new(0);
+	let mut chunks: Vec<(usize, Vec<IndexRecord>)> = Vec::with_capacity(pids.len());
+	let mut any_ok = false;
+
+	thread::scope(|scope| {
+		let mut handles = Vec::with_capacity(worker_count);
+		for _ in 0..worker_count {
+			let next_index = &next_index;
+			handles.push(scope.spawn(move || {
+				let attrs = AxWindowAttrs::new();
+				let mut local = Vec::new();
+				let mut worker_ok = false;
+				loop {
+					let idx = next_index.fetch_add(1, Ordering::Relaxed);
+					let Some((pid, owner_name)) = pids.get(idx) else {
+						break;
+					};
+					let mut records = Vec::new();
+					if collect_ax_windows_for_pid(*pid, owner_name, &attrs, &mut records) {
+						worker_ok = true;
+					}
+					if !records.is_empty() {
+						local.push((idx, records));
+					}
+				}
+				(local, worker_ok)
+			}));
+		}
+
+		for handle in handles {
+			if let Ok((local, worker_ok)) = handle.join() {
+				any_ok |= worker_ok;
+				chunks.extend(local);
+			}
+		}
+	});
+
+	// Restore deterministic PID ordering regardless of worker completion order.
+	chunks.sort_by_key(|(idx, _)| *idx);
+	let out = chunks.into_iter().flat_map(|(_, recs)| recs).collect();
+	(out, any_ok)
+}
+
+/// Thread-local CoreFoundation attribute keys reused across AX queries on one worker.
+struct AxWindowAttrs {
+	windows: CFRetained<CFString>,
+	subrole: CFRetained<CFString>,
+	title: CFRetained<CFString>,
+	window_meta: CFRetained<CFArray<CFString>>,
+}
+
+impl AxWindowAttrs {
+	fn new() -> Self {
+		let windows = CFString::from_str("AXWindows");
+		let subrole = CFString::from_str("AXSubrole");
+		let title = CFString::from_str("AXTitle");
+		let window_meta = CFArray::from_objects(&[&*subrole, &*title]);
+		Self {
+			windows,
+			subrole,
+			title,
+			window_meta,
+		}
+	}
+}
+
+fn collect_ax_windows_for_pid(
+	pid: u32,
+	owner_name: &str,
+	attrs: &AxWindowAttrs,
+	out: &mut Vec<IndexRecord>,
+) -> bool {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
-	let windows_attr = CFString::from_str("AXWindows");
-	let Ok(windows_val) = ax_copy_attribute(&app_ax, &windows_attr) else {
-		return;
+	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+
+	let Ok(windows_val) = ax_copy_attribute(&app_ax, &attrs.windows) else {
+		return false;
 	};
 	let Ok(windows_array) = windows_val.downcast::<CFArray>() else {
-		return;
+		return true;
 	};
-
-	let title_attr = CFString::from_str("AXTitle");
-	let subrole_attr = CFString::from_str("AXSubrole");
 
 	for idx in 0..windows_array.count() {
 		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
 			continue;
 		};
+		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+
+		let (subrole, title) = read_ax_window_meta(&win_el, attrs);
 
 		// Filter out invisible helper windows when subrole metadata is available.
-		if let Ok(subrole_val) = ax_copy_attribute(&win_el, &subrole_attr)
-			&& let Ok(subrole_cf) = subrole_val.downcast::<CFString>()
+		if let Some(subrole) = subrole
+			&& !matches!(subrole.as_str(), "AXStandardWindow" | "AXDialog" | "")
 		{
-			let subrole = subrole_cf.to_string();
-			if !matches!(subrole.as_str(), "AXStandardWindow" | "AXDialog" | "") {
-				continue;
-			}
+			continue;
 		}
 
-		let title = ax_copy_attribute(&win_el, &title_attr)
-			.ok()
-			.and_then(|v| v.downcast::<CFString>().ok())
-			.map(|s| s.to_string().trim().to_owned())
-			.filter(|s| !s.is_empty());
-
-		let Some(title) = title else {
+		let Some(title) = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
 			continue;
 		};
 
@@ -303,6 +419,45 @@ fn collect_ax_windows_for_pid(pid: u32, owner_name: &str, out: &mut Vec<IndexRec
 			},
 		});
 	}
+
+	true
+}
+
+/// Fetches `(AXSubrole, AXTitle)` in a single batched Accessibility IPC call,
+/// falling back to individual attribute reads if a process rejects batching.
+fn read_ax_window_meta(
+	win_el: &AXUIElement,
+	attrs: &AxWindowAttrs,
+) -> (Option<String>, Option<String>) {
+	let mut raw: *const CFArray = ptr::null();
+	let err = unsafe {
+		win_el.copy_multiple_attribute_values(
+			attrs.window_meta.as_opaque(),
+			AXCopyMultipleAttributeOptions::empty(),
+			NonNull::from(&mut raw),
+		)
+	};
+	if err == AXError::Success
+		&& let Some(non_null) = NonNull::new(raw.cast_mut())
+	{
+		// SAFETY: `AXUIElementCopyMultipleAttributeValues` follows the CoreFoundation Copy rule.
+		let values = unsafe { CFRetained::from_raw(non_null) };
+		if values.count() == 2 {
+			let subrole = cf_array_element::<CFString>(&values, 0).map(|s| s.to_string());
+			let title = cf_array_element::<CFString>(&values, 1).map(|s| s.to_string());
+			return (subrole, title);
+		}
+	}
+
+	let subrole = ax_copy_attribute(win_el, &attrs.subrole)
+		.ok()
+		.and_then(|v| v.downcast::<CFString>().ok())
+		.map(|s| s.to_string());
+	let title = ax_copy_attribute(win_el, &attrs.title)
+		.ok()
+		.and_then(|v| v.downcast::<CFString>().ok())
+		.map(|s| s.to_string());
+	(subrole, title)
 }
 
 fn ax_copy_attribute(
@@ -372,6 +527,15 @@ mod tests {
 			assert_eq!(win.kind, ItemKind::Window);
 			assert!(!win.title.is_empty());
 			assert!(matches!(win.payload, ItemPayload::Window { .. }));
+		}
+	}
+
+	#[test]
+	fn live_window_ids_returns_valid_ids() {
+		if let Some(ids) = live_window_ids() {
+			for id in ids {
+				assert!(id <= u64::from(u32::MAX));
+			}
 		}
 	}
 }

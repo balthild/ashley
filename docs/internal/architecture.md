@@ -110,10 +110,16 @@ source) and a `DictionaryProvider` trait.
     `make macos-run` does). Running `Ashley.app/Contents/MacOS/Ashley` directly bypasses
     LaunchServices and can silently suppress macOS TCC permission prompts.
   - **Window switching**: Window enumeration combines `CGWindowListCopyWindowInfo` (standard desktop
-    layer `0` across Spaces) with Accessibility `AXWindows` (`AXUIElement`) when trusted so real
-    window titles and minimised or off-Space windows are discovered without requiring Screen
-    Recording permission. Raising a window unminimises `AXMinimized`, sets `AXMain`, performs
-    `AXRaise`, and sets `AXFrontmost` on the owning process via `_AXUIElementGetWindow` mapping.
+    layer `0` across Spaces) with Accessibility `AXWindows` (`AXUIElement`) queried concurrently per
+    process (with batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout)
+    when trusted so real window titles and minimised or off-Space windows are discovered without
+    requiring Screen Recording permission. On summon, `LauncherController` awaits the full refresh
+    for up to a short budget (45ms) before ordering `LauncherPanel` front so the first frame shows
+    the current list without background polling; if a busy app exceeds the budget, closed windows
+    are synchronously pruned via WindowServer (`CGWindowListCopyWindowInfo` across all layers)
+    before display and the full AX snapshot updates asynchronously once ready. Raising a window
+    unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the
+    owning process via `_AXUIElementGetWindow` mapping.
   - **Global hotkey and placement**: Global hotkeys use Carbon `RegisterEventHotKey` (fires over
     fullscreen Spaces without Accessibility or Input Monitoring permissions). Summoning anchors the
     panel horizontally centred near the upper third of the `NSScreen` containing
