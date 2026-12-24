@@ -220,9 +220,8 @@ What exists:
   26+ it embeds the SwiftUI host in `NSGlassEffectView.contentView`; on macOS 15 it keeps
   `isOpaque = true` + `.behindWindow` `NSVisualEffectView` (`popover`) so the native rim highlight,
   rounded-corner clipping, and contrast over dark windows stay intact.
-- `Makefile` drives builds (`macos-rust` -> `macos-build` -> `macos-app` -> `macos-sign`), signing
-  (`macos-signing-cert`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
-  (`macos-reset-permissions`).
+- `Makefile` drives builds (`macos-rust` -> `macos-build` -> `macos-app` -> `macos-sign`),
+  LaunchServices execution (`macos-run` via `open -n`), and TCC reset (`macos-reset-permissions`).
 - Workspace config includes `.editorconfig`, `.envrc`, `.swift-format`, `.vscode/`, `rustfmt.toml`,
   `dprint.json`, `LICENSE`, `rust-toolchain.toml`, `flake.nix`, `flake.lock`, `deny.toml`, and
   `.gitignore`.

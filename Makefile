@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 
 .PHONY: help check format test
-.PHONY: macos-rust macos-build macos-app macos-sign macos-signing-cert macos-kill macos-run macos-reset-permissions
+.PHONY: macos-rust macos-build macos-app macos-sign macos-kill macos-run macos-reset-permissions
 
 SEMVER := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
@@ -76,9 +76,6 @@ macos-sign: macos-app ## Codesign Ashley.app (see MACOS_SIGN_IDENTITY).
 		OP_ITEM_REF='$(MACOS_OP_ITEM_REF)' \
 		$(MACOS_DIR)/Scripts/sign-app.sh "$(MACOS_BUNDLE)"
 	@codesign --verify --verbose=2 "$(MACOS_BUNDLE)"
-
-macos-signing-cert: ## Create the 100-year self-signed signing certificate.
-	$(MACOS_DIR)/Scripts/create-signing-cert.sh "$(MACOS_DIR)/build/signing"
 
 macos-kill: ## Stop any running Ashley.app instance.
 	pkill -f "Contents/MacOS/$(MACOS_APP)" || true
