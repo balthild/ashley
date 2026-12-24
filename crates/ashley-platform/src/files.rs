@@ -158,7 +158,8 @@ fn list_directory_entries(dir: &Path, limit: usize, home_dir: Option<&Path>) -> 
 			let path = entry.path();
 			let file_name = entry.file_name();
 			let name = file_name.to_str()?;
-			Some(path_to_record_with_home(&path, name, home_dir))
+			let meta = dir_entry_metadata(&entry, &path);
+			Some(path_to_record_with_metadata(&path, name, home_dir, meta))
 		})
 		.collect();
 
@@ -205,7 +206,9 @@ fn prefix_match_in_dir(
 			if !starts_with_ignore_case(name, prefix) {
 				return None;
 			}
-			Some(path_to_record_with_home(&entry.path(), name, home_dir))
+			let path = entry.path();
+			let meta = dir_entry_metadata(&entry, &path);
+			Some(path_to_record_with_metadata(&path, name, home_dir, meta))
 		})
 		.collect();
 
@@ -337,6 +340,7 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 		.filter(|s| !s.is_empty())
 		.collect();
 
+	let home = current_home_dir();
 	let mut visited = 0usize;
 	let mut candidates = Vec::new();
 
@@ -344,7 +348,7 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 		if visited >= MAX_VISITED_ENTRIES || candidates.len() >= candidate_cap {
 			break;
 		}
-		let root = expand_tilde(raw_root);
+		let root = expand_tilde_with(raw_root, home.as_deref());
 		if !root.is_dir() {
 			continue;
 		}
@@ -395,26 +399,29 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 				continue;
 			}
 
-			candidates.push(path_to_record(path, file_name));
+			let meta = walk_entry_metadata(&entry, path);
+			candidates.push(path_to_record_with_metadata(
+				path,
+				file_name,
+				home.as_deref(),
+				meta,
+			));
 		}
 	}
 
 	candidates
 }
 
-fn expand_tilde(raw: &str) -> PathBuf {
-	let home = std::env::var("HOME")
-		.or_else(|_| std::env::var("USERPROFILE"))
-		.ok();
+fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
 	if raw == "~"
 		&& let Some(home) = home
 	{
-		return PathBuf::from(home);
+		return home.to_path_buf();
 	}
 	if let Some(rest) = raw.strip_prefix("~/")
 		&& let Some(home) = home
 	{
-		return PathBuf::from(home).join(rest);
+		return home.join(rest);
 	}
 	PathBuf::from(raw)
 }
@@ -451,13 +458,41 @@ fn is_subsequence(needle: &str, haystack: &str) -> bool {
 	true
 }
 
-fn path_to_record(path: &Path, file_name: &str) -> IndexRecord {
-	let home = current_home_dir();
-	path_to_record_with_home(path, file_name, home.as_deref())
+fn dir_entry_metadata(entry: &std::fs::DirEntry, path: &Path) -> Option<std::fs::Metadata> {
+	if entry.file_type().is_ok_and(|ft| ft.is_symlink()) {
+		return std::fs::metadata(path)
+			.ok()
+			.or_else(|| entry.metadata().ok());
+	}
+	entry
+		.metadata()
+		.ok()
+		.or_else(|| std::fs::metadata(path).ok())
+}
+
+fn walk_entry_metadata(entry: &ignore::DirEntry, path: &Path) -> Option<std::fs::Metadata> {
+	if entry.file_type().is_some_and(|ft| ft.is_symlink()) {
+		return std::fs::metadata(path)
+			.ok()
+			.or_else(|| entry.metadata().ok());
+	}
+	entry
+		.metadata()
+		.ok()
+		.or_else(|| std::fs::metadata(path).ok())
 }
 
 fn path_to_record_with_home(path: &Path, file_name: &str, home_dir: Option<&Path>) -> IndexRecord {
 	let metadata = std::fs::metadata(path).ok();
+	path_to_record_with_metadata(path, file_name, home_dir, metadata)
+}
+
+fn path_to_record_with_metadata(
+	path: &Path,
+	file_name: &str,
+	home_dir: Option<&Path>,
+	metadata: Option<std::fs::Metadata>,
+) -> IndexRecord {
 	let is_dir = metadata.as_ref().is_some_and(|m| m.is_dir());
 	let size_bytes = metadata
 		.as_ref()

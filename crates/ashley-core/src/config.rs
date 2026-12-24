@@ -151,7 +151,12 @@ impl Default for Config {
 			eject_mode_prefix: "e".into(),
 			fuzzy_pinyin: FuzzyPinyinConfig::default(),
 			search_paths: vec!["~".into()],
-			excluded_paths: vec![".git".into(), "node_modules".into(), "target".into()],
+			excluded_paths: vec![
+				".git".into(),
+				"node_modules".into(),
+				"target".into(),
+				"Library".into(),
+			],
 		}
 	}
 }

@@ -12,15 +12,6 @@ microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` 
 timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
 IPC and subprocess waits).
 
-### 5. Tighten Default File-search Traversal and Reuse Metadata
-
-- Exclude `Library` by default in `Config::excluded_paths` (`crates/ashley-core/src/config.rs`,
-  without overriding existing user configs) so default `~` searches do not exhaust
-  `MAX_VISITED_ENTRIES` in `~/Library/Caches` or `Containers` or stall on File Provider trees under
-  `~/Library/CloudStorage`.
-- Reuse `ignore::DirEntry::metadata()` in `crates/ashley-platform/src/files.rs::path_to_record`
-  before falling back to `std::fs::metadata(path)` to cut redundant `stat` syscalls.
-
 ### 6. CoreFoundation Direct Reads in `isExternalFloatingOverlay`
 
 - Rewrite `AppDelegate.isExternalFloatingOverlay(at:)` in
