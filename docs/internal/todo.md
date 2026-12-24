@@ -143,8 +143,9 @@ Dependencies point one way. `match` and `dict` are leaves.
 2. **State machine replay tests**: deterministic `InputEvent` traces asserting `ViewState` and
    `Effect` outputs across prefix switching, split detail visibility, context menu navigation, and
    settings updates.
-3. **FFI link verification**: confirm `Ashley.app` links `libashley_ffi.a`, passes `codesign
-   --verify`, and renders the core version string.
+3. **FFI link verification**: confirm `make macos-app` links `libashley_ffi.a` into `Ashley.app` and
+   renders the core version string. Run `make macos-sign` (`codesign --verify`) when packaging,
+   signing, or bundle contents change.
 4. **Manual macOS integration**: fullscreen Space overlay, Chinese IME composition inside the
    non-activating `NSPanel`, Accessibility window switching across Spaces and minimised windows, and
    `DCSCopyTextDefinition` output.
@@ -263,7 +264,7 @@ cd ~/Projects/Rust/ashley
 cargo check --workspace
 cargo test --workspace
 make help
-make macos-sign
+make macos-app
 git log --oneline
 ```
 

@@ -11,7 +11,9 @@ Core principles:
 - **Respect settled decisions**: Do not re-propose rejected alternatives recorded in
   [docs/internal/todo.md](docs/internal/todo.md) without new evidence.
 - **Hard acceptance line**: `cargo clippy --all-targets`, `cargo fmt --all --check`, `cargo test
-  --workspace`, `dprint check`, and `make macos-sign` must all pass cleanly.
+  --workspace`, `dprint check`, and `make macos-app` must all pass cleanly. Run `make macos-sign`
+  (with `MACOS_SIGN_IDENTITY=-` in non-interactive environments) only when changing packaging,
+  signing scripts, `Info.plist`, entitlements, or nested bundle binaries.
 
 ## 1. The User Decides
 
