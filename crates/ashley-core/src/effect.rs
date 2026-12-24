@@ -65,6 +65,15 @@ pub enum Effect {
 		/// Maximum results requested.
 		limit: u32,
 	},
+	/// Resolve a filesystem path query (`~...` or `/...`) in file mode asynchronously.
+	MatchFilePath {
+		/// Monotonic request ID echoed back in [`crate::event::InputEvent::FilePathResults`].
+		request_id: u64,
+		/// Raw path query without mode prefix.
+		query: String,
+		/// Maximum entries requested.
+		limit: u32,
+	},
 	/// Eject a specific removable disk, external drive, or virtual disk image.
 	EjectDisk {
 		/// Mounted filesystem path (for example, `"/Volumes/Backup"`).

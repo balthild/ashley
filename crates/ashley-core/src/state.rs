@@ -13,7 +13,7 @@ use ashley_match::{MatchConfig, MatchProfile, Matcher};
 
 use crate::config::{Config, InputSource};
 use crate::effect::Effect;
-use crate::event::InputEvent;
+use crate::event::{FilePathMatchKind, InputEvent};
 use crate::history::{HistoryStore, RecentFile};
 use crate::index::{
 	EmptyQueryOptions, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex,
@@ -45,6 +45,8 @@ const ACTION_CALC_RETRY_RATES: &str = "calc.retry_rates";
 const CALC_ROW_ID: &str = "calc:result";
 /// Minimum cooldown in seconds before retrying a failed exchange-rate fetch automatically.
 const EXCHANGE_RATES_RETRY_COOLDOWN_SECS: u64 = 60;
+/// Maximum entries requested when listing a directory or prefix-matching a path in file mode.
+const FILE_PATH_MATCH_LIMIT: u32 = 500;
 
 /// Status or error row shown in place of a computed calculator value.
 #[derive(Debug, Clone)]
@@ -98,6 +100,10 @@ pub struct LauncherState {
 	selected_index: Option<usize>,
 	selection_pinned_by_user: bool,
 	file_candidates: Vec<IndexRecord>,
+	file_path_candidates: Vec<IndexRecord>,
+	file_path_kind: Option<FilePathMatchKind>,
+	file_path_home_dir: Option<String>,
+	file_path_loading: bool,
 	dict_entries: Vec<DictEntry>,
 	dict_error: Option<String>,
 	dict_loading: bool,
@@ -159,6 +165,10 @@ impl LauncherState {
 			selected_index: None,
 			selection_pinned_by_user: false,
 			file_candidates: Vec::new(),
+			file_path_candidates: Vec::new(),
+			file_path_kind: None,
+			file_path_home_dir: None,
+			file_path_loading: false,
 			dict_entries: Vec::new(),
 			dict_error: None,
 			dict_loading: false,
@@ -314,6 +324,10 @@ impl LauncherState {
 					self.execute_action(&primary.id, now_secs, &mut effects);
 				}
 			}
+			InputEvent::CompleteSelection { now_secs } => {
+				self.last_now_secs = now_secs;
+				self.complete_selected_path(now_secs, &mut effects);
+			}
 			InputEvent::Cancel => {
 				if self.action_menu_open {
 					self.close_action_menu();
@@ -428,8 +442,30 @@ impl LauncherState {
 				now_secs,
 			} => {
 				self.last_now_secs = now_secs;
-				if request_id == self.latest_file_request_id && self.mode == ModeId::FileSearch {
+				if request_id == self.latest_file_request_id
+					&& self.mode == ModeId::FileSearch
+					&& !is_file_path_query(&self.query)
+				{
 					self.file_candidates = items;
+					self.recompute_entries(now_secs);
+				}
+			}
+			InputEvent::FilePathResults {
+				request_id,
+				kind,
+				home_dir,
+				items,
+				now_secs,
+			} => {
+				self.last_now_secs = now_secs;
+				if request_id == self.latest_file_request_id
+					&& self.mode == ModeId::FileSearch
+					&& is_file_path_query(&self.query)
+				{
+					self.file_path_loading = false;
+					self.file_path_kind = Some(kind);
+					self.file_path_home_dir = home_dir;
+					self.file_path_candidates = items;
 					self.recompute_entries(now_secs);
 				}
 			}
@@ -604,16 +640,29 @@ impl LauncherState {
 			ModeId::FileSearch => {
 				let req_id = self.alloc_request_id();
 				self.latest_file_request_id = req_id;
-				if trimmed.is_empty() {
+				if is_file_path_query(&self.query) {
 					self.file_candidates.clear();
-				} else {
-					effects.push(Effect::SearchFiles {
+					self.file_path_loading = true;
+					effects.push(Effect::MatchFilePath {
 						request_id: req_id,
-						query: trimmed,
-						paths: self.config.search_paths.clone(),
-						excluded_paths: self.config.excluded_paths.clone(),
-						limit: self.config.max_results,
+						query: self.query.clone(),
+						limit: FILE_PATH_MATCH_LIMIT,
 					});
+				} else {
+					self.file_path_candidates.clear();
+					self.file_path_kind = None;
+					self.file_path_loading = false;
+					if trimmed.is_empty() {
+						self.file_candidates.clear();
+					} else {
+						effects.push(Effect::SearchFiles {
+							request_id: req_id,
+							query: trimmed,
+							paths: self.config.search_paths.clone(),
+							excluded_paths: self.config.excluded_paths.clone(),
+							limit: self.config.max_results,
+						});
+					}
 				}
 			}
 			ModeId::Dictionary => {
@@ -738,7 +787,47 @@ impl LauncherState {
 				.map(ActiveEntry::Indexed)
 				.collect(),
 			ModeId::FileSearch => {
-				if self.query.trim().is_empty() {
+				if is_file_path_query(&self.query) {
+					if self.file_path_loading {
+						// Preserve previously displayed file entries while the path lookup is
+						// in flight so the panel does not collapse and re-expand on each keystroke.
+						self
+							.entries
+							.iter()
+							.filter(|entry| {
+								matches!(
+									entry,
+									ActiveEntry::Indexed(hit) if hit.record.kind == ItemKind::File
+								)
+							})
+							.cloned()
+							.collect()
+					} else {
+						let prefix = match &self.file_path_kind {
+							Some(FilePathMatchKind::Prefix { prefix }) => Some(prefix.as_str()),
+							_ => None,
+						};
+						self
+							.file_path_candidates
+							.iter()
+							.map(|record| {
+								let title_spans = prefix
+									.and_then(|p| prefix_match_end_byte(&record.title, p))
+									.filter(|&end| end > 0)
+									.into_iter()
+									.map(|end| 0..end)
+									.collect();
+								ActiveEntry::Indexed(SearchHit {
+									record: record.clone(),
+									score: 0,
+									title_spans,
+									matched_alias: None,
+									alias_spans: Vec::new(),
+								})
+							})
+							.collect()
+					}
+				} else if self.query.trim().is_empty() {
 					self
 						.history
 						.recent_files()
@@ -1301,6 +1390,14 @@ impl LauncherState {
 
 	fn build_footer_hints(&self) -> Vec<FooterHint> {
 		let mut hints = Vec::new();
+		if self.has_completable_path_target() {
+			hints.push(FooterHint {
+				action: FooterAction::CompletePath,
+				key: "⇥".into(),
+				label: "Fill Path".into(),
+				active: false,
+			});
+		}
 		if let Some(primary) = self.available_actions().into_iter().next() {
 			hints.push(FooterHint {
 				action: FooterAction::TriggerAction {
@@ -1320,6 +1417,48 @@ impl LauncherState {
 		hints
 	}
 
+	fn has_completable_path_target(&self) -> bool {
+		!self.action_menu_open
+			&& self.mode == ModeId::FileSearch
+			&& is_file_path_query(&self.query)
+			&& matches!(
+				self.file_path_kind,
+				Some(FilePathMatchKind::Directory | FilePathMatchKind::Prefix { .. })
+			)
+			&& matches!(
+				self.selected_entry(),
+				Some(ActiveEntry::Indexed(hit)) if matches!(hit.record.payload, ItemPayload::File { .. })
+			)
+	}
+
+	fn complete_selected_path(&mut self, now_secs: u64, effects: &mut Vec<Effect>) {
+		if self.file_path_loading || !self.has_completable_path_target() {
+			return;
+		}
+		let Some(ActiveEntry::Indexed(hit)) = self.selected_entry() else {
+			return;
+		};
+		let ItemPayload::File { path, is_dir, .. } = &hit.record.payload else {
+			return;
+		};
+
+		let completed = format_completed_path(
+			&self.query,
+			path,
+			*is_dir,
+			self.file_path_home_dir.as_deref(),
+		);
+		if completed == self.query {
+			return;
+		}
+
+		self.query = completed;
+		self.history_cursor = None;
+		self.selection_pinned_by_user = false;
+		self.dispatch_mode_query(effects);
+		self.recompute_entries(now_secs);
+	}
+
 	fn close_action_menu(&mut self) {
 		self.action_menu_open = false;
 		self.action_menu_query.clear();
@@ -1328,6 +1467,10 @@ impl LauncherState {
 
 	fn clear_mode_async_state(&mut self) {
 		self.file_candidates.clear();
+		self.file_path_candidates.clear();
+		self.file_path_kind = None;
+		self.file_path_home_dir = None;
+		self.file_path_loading = false;
 		self.dict_entries.clear();
 		self.dict_error = None;
 		self.dict_loading = false;
@@ -1498,6 +1641,65 @@ fn move_index(current: usize, delta: i32, len: usize) -> usize {
 		return 0;
 	}
 	current.saturating_add_signed(delta as isize).min(len - 1)
+}
+
+fn is_file_path_query(query: &str) -> bool {
+	query.starts_with('/') || query.starts_with('~')
+}
+
+fn format_completed_path(
+	current_query: &str,
+	item_path: &str,
+	is_dir: bool,
+	home_dir: Option<&str>,
+) -> String {
+	let mut base = if current_query.starts_with('~')
+		&& let Some(home) = home_dir.map(|h| h.trim_end_matches('/'))
+		&& !home.is_empty()
+	{
+		if item_path == home {
+			"~".to_owned()
+		} else if let Some(rest) = item_path.strip_prefix(home)
+			&& rest.starts_with('/')
+		{
+			format!("~{rest}")
+		} else {
+			item_path.to_owned()
+		}
+	} else {
+		item_path.to_owned()
+	};
+
+	if is_dir && !base.ends_with('/') {
+		base.push('/');
+	}
+	base
+}
+
+fn prefix_match_end_byte(text: &str, prefix: &str) -> Option<usize> {
+	if prefix.is_empty() {
+		return Some(0);
+	}
+
+	let mut prefix_lower = prefix.chars().flat_map(char::to_lowercase);
+	let mut next_expected = prefix_lower.next();
+
+	for (byte_idx, ch) in text.char_indices() {
+		for lc in ch.to_lowercase() {
+			match next_expected {
+				Some(exp) if exp == lc => {
+					next_expected = prefix_lower.next();
+				}
+				Some(_) => return None,
+				None => return Some(byte_idx + ch.len_utf8()),
+			}
+		}
+		if next_expected.is_none() {
+			return Some(byte_idx + ch.len_utf8());
+		}
+	}
+
+	None
 }
 
 #[cfg(test)]
@@ -3751,5 +3953,194 @@ mod tests {
 		let (closed_view, _) = state.step(InputEvent::Cancel);
 		assert!(!closed_view.action_menu.open);
 		assert_eq!(closed_view.footer_hints, view.footer_hints);
+	}
+
+	fn dir_record(name: &str, path: &str) -> IndexRecord {
+		IndexRecord {
+			id: format!("file:{path}"),
+			kind: ItemKind::File,
+			title: name.into(),
+			subtitle: Some(path.into()),
+			aliases: Vec::new(),
+			icon_key: format!("file:{path}"),
+			payload: ItemPayload::File {
+				path: path.into(),
+				is_dir: true,
+				size_bytes: None,
+				modified_unix_secs: Some(1_700_000_000),
+			},
+		}
+	}
+
+	#[test]
+	fn file_mode_path_query_lists_directory_and_tab_fills_selected_path() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		let (view, effects) = state.step(InputEvent::QueryChanged {
+			text: "f ~/".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.mode, ModeId::FileSearch);
+		assert_eq!(view.query, "~/");
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 1,
+				query: "~/".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+
+		// Tab is ignored while the path lookup is still in flight.
+		let (in_flight_view, in_flight_effects) =
+			state.step(InputEvent::CompleteSelection { now_secs: 102 });
+		assert_eq!(in_flight_view.query, "~/");
+		assert!(in_flight_effects.is_empty());
+
+		let (view, _) = state.step(InputEvent::FilePathResults {
+			request_id: 1,
+			kind: FilePathMatchKind::Directory,
+			home_dir: Some("/Users/dev".into()),
+			items: vec![
+				dir_record("Projects", "/Users/dev/Projects"),
+				file_record("notes.txt", "/Users/dev/notes.txt"),
+			],
+			now_secs: 103,
+		});
+		assert_eq!(view.results.len(), 2);
+		assert_eq!(view.results[0].title, "Projects");
+		assert_eq!(view.results[1].title, "notes.txt");
+		assert!(
+			view
+				.footer_hints
+				.iter()
+				.any(|h| h.action == FooterAction::CompletePath && h.key == "⇥")
+		);
+
+		// Tab on a directory fills `~/Projects/` and immediately queries its contents.
+		let (view, effects) = state.step(InputEvent::CompleteSelection { now_secs: 104 });
+		assert_eq!(view.query, "~/Projects/");
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 2,
+				query: "~/Projects/".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+		// Previous entries stay visible while the new directory loads so the panel does not flash.
+		assert_eq!(view.results.len(), 2);
+
+		let (view, _) = state.step(InputEvent::FilePathResults {
+			request_id: 2,
+			kind: FilePathMatchKind::Directory,
+			home_dir: Some("/Users/dev".into()),
+			items: vec![file_record("README.md", "/Users/dev/Projects/README.md")],
+			now_secs: 105,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "README.md");
+
+		// Tab on a file fills its path without a trailing slash.
+		let (view, effects) = state.step(InputEvent::CompleteSelection { now_secs: 106 });
+		assert_eq!(view.query, "~/Projects/README.md");
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 3,
+				query: "~/Projects/README.md".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+
+		// Exact file result displays only that file and disables Tab completion.
+		let (view, _) = state.step(InputEvent::FilePathResults {
+			request_id: 3,
+			kind: FilePathMatchKind::File,
+			home_dir: Some("/Users/dev".into()),
+			items: vec![file_record("README.md", "/Users/dev/Projects/README.md")],
+			now_secs: 107,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert!(
+			!view
+				.footer_hints
+				.iter()
+				.any(|h| h.action == FooterAction::CompletePath)
+		);
+		let (after_tab, tab_effects) = state.step(InputEvent::CompleteSelection { now_secs: 108 });
+		assert_eq!(after_tab.query, "~/Projects/README.md");
+		assert!(tab_effects.is_empty());
+	}
+
+	#[test]
+	fn file_mode_path_prefix_highlights_and_preserves_slash_style() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::EnterMode {
+			mode: ModeId::FileSearch,
+			now_secs: 101,
+		});
+
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "/Users/dev/中文".into(),
+			now_secs: 102,
+		});
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 2,
+				query: "/Users/dev/中文".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+
+		let (view, _) = state.step(InputEvent::FilePathResults {
+			request_id: 2,
+			kind: FilePathMatchKind::Prefix {
+				prefix: "中文".into(),
+			},
+			home_dir: Some("/Users/dev".into()),
+			items: vec![dir_record("中文目录", "/Users/dev/中文目录")],
+			now_secs: 103,
+		});
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(
+			view.results[0].highlights,
+			vec![HighlightSpan { start: 0, end: 6 }]
+		);
+
+		// Slash-rooted queries keep absolute paths rather than rewriting to `~`.
+		let (view, effects) = state.step(InputEvent::CompleteSelection { now_secs: 104 });
+		assert_eq!(view.query, "/Users/dev/中文目录/");
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 3,
+				query: "/Users/dev/中文目录/".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+
+		// Switching back to a normal search query uses SearchFiles again.
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "readme".into(),
+			now_secs: 105,
+		});
+		assert!(matches!(
+			effects.as_slice(),
+			[Effect::SearchFiles {
+				request_id: 4,
+				query,
+				..
+			}] if query == "readme"
+		));
 	}
 }

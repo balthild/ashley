@@ -67,6 +67,7 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 		Effect::EjectAllDisks => eject_all_disks().map_err(|err| EffectError::Failed(err.to_string())),
 		Effect::QueryDictionary { .. }
 		| Effect::SearchFiles { .. }
+		| Effect::MatchFilePath { .. }
 		| Effect::RefreshDisks
 		| Effect::RefreshIndex
 		| Effect::FetchExchangeRates

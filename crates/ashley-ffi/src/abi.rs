@@ -856,6 +856,55 @@ impl From<ExchangeRates> for core::calc::ExchangeRates {
 	}
 }
 
+/// Outcome of resolving a filesystem path query (`~...` or `/...`) in file mode.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FilePathMatchKind {
+	/// Path exists and is a directory (or symlink to a directory); items are its contents.
+	Directory,
+	/// Path does not exist; items matched `prefix` inside the parent directory.
+	Prefix {
+		/// Filename prefix used to highlight matched result titles.
+		prefix: String,
+	},
+	/// Path exists and is a file; items contains only that file itself.
+	File,
+	/// Neither the path nor its parent directory exists.
+	NotFound,
+}
+
+impl From<core::FilePathMatchKind> for FilePathMatchKind {
+	fn from(value: core::FilePathMatchKind) -> Self {
+		match value {
+			core::FilePathMatchKind::Directory => Self::Directory,
+			core::FilePathMatchKind::Prefix { prefix } => Self::Prefix { prefix },
+			core::FilePathMatchKind::File => Self::File,
+			core::FilePathMatchKind::NotFound => Self::NotFound,
+		}
+	}
+}
+
+impl From<FilePathMatchKind> for core::FilePathMatchKind {
+	fn from(value: FilePathMatchKind) -> Self {
+		match value {
+			FilePathMatchKind::Directory => Self::Directory,
+			FilePathMatchKind::Prefix { prefix } => Self::Prefix { prefix },
+			FilePathMatchKind::File => Self::File,
+			FilePathMatchKind::NotFound => Self::NotFound,
+		}
+	}
+}
+
+/// Result returned by [`crate::platform_match_file_path`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FilePathMatchResult {
+	/// Classification of how the path query resolved.
+	pub kind: FilePathMatchKind,
+	/// User home directory path used to preserve `~` formatting during Tab completion.
+	pub home_dir: Option<String>,
+	/// Matched filesystem entries in display order.
+	pub items: Vec<IndexRecord>,
+}
+
 /// Input event forwarded from native shells into [`crate::LauncherSession::step`].
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
 pub enum InputEvent {
@@ -888,6 +937,11 @@ pub enum InputEvent {
 	},
 	/// User pressed Enter / Return.
 	Confirm {
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// User pressed Tab to complete the selected path in file path-matching mode.
+	CompleteSelection {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
@@ -965,6 +1019,19 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter returned filesystem path-matching results.
+	FilePathResults {
+		/// Request ID from [`Effect::MatchFilePath`].
+		request_id: u64,
+		/// Classification of how the path query resolved.
+		kind: FilePathMatchKind,
+		/// User home directory path used to preserve `~` formatting during Tab completion.
+		home_dir: Option<String>,
+		/// Matched filesystem entries in display order.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter returned dictionary entries.
 	DictionaryResults {
 		/// Request ID from [`Effect::QueryDictionary`].
@@ -1012,6 +1079,7 @@ impl From<InputEvent> for core::InputEvent {
 			InputEvent::Navigate { delta } => Self::Navigate { delta },
 			InputEvent::SelectIndex { index } => Self::SelectIndex { index },
 			InputEvent::Confirm { now_secs } => Self::Confirm { now_secs },
+			InputEvent::CompleteSelection { now_secs } => Self::CompleteSelection { now_secs },
 			InputEvent::Cancel => Self::Cancel,
 			InputEvent::BackspaceOnEmpty => Self::BackspaceOnEmpty,
 			InputEvent::EnterMode { mode, now_secs } => Self::EnterMode {
@@ -1058,6 +1126,19 @@ impl From<InputEvent> for core::InputEvent {
 				now_secs,
 			} => Self::FileSearchResults {
 				request_id,
+				items: items.into_iter().map(Into::into).collect(),
+				now_secs,
+			},
+			InputEvent::FilePathResults {
+				request_id,
+				kind,
+				home_dir,
+				items,
+				now_secs,
+			} => Self::FilePathResults {
+				request_id,
+				kind: kind.into(),
+				home_dir,
 				items: items.into_iter().map(Into::into).collect(),
 				now_secs,
 			},
@@ -1151,6 +1232,15 @@ pub enum Effect {
 		/// Maximum results requested.
 		limit: u32,
 	},
+	/// Resolve a filesystem path query (`~...` or `/...`) asynchronously.
+	MatchFilePath {
+		/// Monotonic request ID.
+		request_id: u64,
+		/// Raw path query without mode prefix.
+		query: String,
+		/// Maximum entries requested.
+		limit: u32,
+	},
 	/// Eject a specific removable disk, external drive, or virtual disk image.
 	EjectDisk {
 		/// Mounted filesystem path (for example, `"/Volumes/Backup"`).
@@ -1226,6 +1316,15 @@ impl From<core::Effect> for Effect {
 				excluded_paths,
 				limit,
 			},
+			core::Effect::MatchFilePath {
+				request_id,
+				query,
+				limit,
+			} => Self::MatchFilePath {
+				request_id,
+				query,
+				limit,
+			},
 			core::Effect::EjectDisk {
 				mount_point,
 				bsd_name,
@@ -1286,6 +1385,15 @@ impl From<Effect> for core::Effect {
 				query,
 				paths,
 				excluded_paths,
+				limit,
+			},
+			Effect::MatchFilePath {
+				request_id,
+				query,
+				limit,
+			} => Self::MatchFilePath {
+				request_id,
+				query,
 				limit,
 			},
 			Effect::EjectDisk {
@@ -1543,6 +1651,8 @@ pub enum FooterAction {
 		/// Stable action identifier.
 		action_id: String,
 	},
+	/// Accepts path completion for the selected entry in file path-matching mode.
+	CompletePath,
 	/// Toggles the context action menu overlay.
 	ToggleActionMenu,
 }
@@ -1551,6 +1661,7 @@ impl From<core::FooterAction> for FooterAction {
 	fn from(value: core::FooterAction) -> Self {
 		match value {
 			core::FooterAction::TriggerAction { action_id } => Self::TriggerAction { action_id },
+			core::FooterAction::CompletePath => Self::CompletePath,
 			core::FooterAction::ToggleActionMenu => Self::ToggleActionMenu,
 		}
 	}

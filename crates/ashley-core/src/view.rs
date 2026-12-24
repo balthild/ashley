@@ -141,6 +141,8 @@ pub enum FooterAction {
 		/// Stable action identifier returned in [`crate::event::InputEvent::TriggerAction`].
 		action_id: String,
 	},
+	/// Accepts path completion for the selected entry in file path-matching mode.
+	CompletePath,
 	/// Toggles the context action menu overlay.
 	ToggleActionMenu,
 }

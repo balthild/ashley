@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex};
 use ashley_core::LauncherState;
 use ashley_core::dict::{DictionaryProvider, LookupRequest};
 use ashley_platform::exchange_rates::{FRANKFURTER_V2_RATES_URL, parse_frankfurter_v2_rates};
-use ashley_platform::files::{FileSearchRequest, search_files};
+use ashley_platform::files::{FileSearchRequest, match_file_path, search_files};
 use ashley_platform::storage;
 
 use crate::abi::{
-	Config, DictEntry, Effect, ExchangeRates, IndexRecord, InputEvent, InputSource, PlatformError,
-	StepOutput, ViewState,
+	Config, DictEntry, Effect, ExchangeRates, FilePathMatchResult, IndexRecord, InputEvent,
+	InputSource, PlatformError, StepOutput, ViewState,
 };
 
 uniffi::setup_scaffolding!();
@@ -215,6 +215,17 @@ pub fn platform_search_files(
 	.into_iter()
 	.map(Into::into)
 	.collect()
+}
+
+/// Resolves a filesystem path query (`~...` or `/...`) for file mode.
+#[uniffi::export]
+pub fn platform_match_file_path(query: String, limit: u32) -> FilePathMatchResult {
+	let result = match_file_path(&query, limit as usize);
+	FilePathMatchResult {
+		kind: result.kind.into(),
+		home_dir: result.home_dir,
+		items: result.items.into_iter().map(Into::into).collect(),
+	}
 }
 
 /// Pre-warms OS offline dictionary indices and spell-checker connections so the

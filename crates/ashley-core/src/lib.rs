@@ -25,7 +25,7 @@ pub use config::{
 	SettingValue, SettingsSchema, UiDensity,
 };
 pub use effect::Effect;
-pub use event::InputEvent;
+pub use event::{FilePathMatchKind, InputEvent};
 pub use history::{
 	DEFAULT_QUERY_HISTORY_LIMIT, DEFAULT_RECENT_DICT_LIMIT, DEFAULT_RECENT_FILES_LIMIT, HistoryStore,
 	RecentFile,

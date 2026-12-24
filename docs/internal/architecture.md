@@ -67,7 +67,13 @@ ashley-dict  ──┴─────────────────┴─�
   panel dismissal via `Escape` or `PanelHidden`) for shell-style `Up`/`Down` recall on empty input.
   Special prefix modes never write bare mode prefixes into default query history, though a
   default-mode query whose text matches a prefix keyword is still recorded normally. File and
-  dictionary modes surface their own persisted recent items when their query is empty.
+  dictionary modes surface their own persisted recent items when their query is empty. In file mode,
+  queries starting with `~` or `/` switch from recursive file search (`Effect::SearchFiles`) to
+  direct filesystem path matching (`Effect::MatchFilePath` / `InputEvent::FilePathResults`):
+  existing directories (and symlinks to directories) list their contents, existing files show only
+  that file itself, nonexistent paths prefix-match entries in their parent directory, and `Tab`
+  (`InputEvent::CompleteSelection`) fills the selected entry's path into the input (preserving `~`
+  prefix style and appending `/` for directories).
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
   split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and

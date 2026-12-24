@@ -16,6 +16,7 @@ struct SearchField: NSViewRepresentable {
 	let onConfirm: () -> Void
 	let onCancel: () -> Void
 	let onBackspaceOnEmpty: () -> Void
+	var onTab: () -> Bool = { false }
 
 	func makeCoordinator() -> Coordinator {
 		Coordinator(self)
@@ -51,7 +52,9 @@ struct SearchField: NSViewRepresentable {
 			nsView.stringValue = text
 			if let editor = nsView.currentEditor() as? NSTextView {
 				let end = (text as NSString).length
-				editor.selectedRange = NSRange(location: end, length: 0)
+				let endRange = NSRange(location: end, length: 0)
+				editor.selectedRange = endRange
+				editor.scrollRangeToVisible(endRange)
 			}
 		}
 
@@ -132,6 +135,8 @@ struct SearchField: NSViewRepresentable {
 					return true
 				}
 				return false
+			case #selector(NSResponder.insertTab(_:)):
+				return parent.onTab()
 			default:
 				return false
 			}

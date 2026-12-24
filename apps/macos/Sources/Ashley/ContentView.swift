@@ -81,6 +81,10 @@ struct ContentView: View {
 				},
 				onBackspaceOnEmpty: {
 					controller.dispatch(.backspaceOnEmpty)
+				},
+				onTab: {
+					controller.dispatch(.completeSelection(nowSecs: LauncherController.nowSecs()))
+					return true
 				}
 			)
 			.frame(maxWidth: .infinity)

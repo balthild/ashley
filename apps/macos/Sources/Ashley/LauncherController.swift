@@ -249,6 +249,8 @@ final class LauncherController {
 		switch action {
 		case .triggerAction(let actionId):
 			dispatch(.triggerAction(actionId: actionId, nowSecs: Self.nowSecs()))
+		case .completePath:
+			dispatch(.completeSelection(nowSecs: Self.nowSecs()))
 		case .toggleActionMenu:
 			if menuWasOpen {
 				if viewState.actionMenu.open {
@@ -360,6 +362,24 @@ final class LauncherController {
 					.fileSearchResults(
 						requestId: requestId,
 						items: items,
+						nowSecs: Self.nowSecs()
+					)
+				)
+			}
+
+		case .matchFilePath(let requestId, let query, let limit):
+			fileSearchTask?.cancel()
+			fileSearchTask = Task { @MainActor [weak self] in
+				let result = await Task.detached(priority: .userInitiated) {
+					platformMatchFilePath(query: query, limit: limit)
+				}.value
+				guard !Task.isCancelled else { return }
+				self?.dispatch(
+					.filePathResults(
+						requestId: requestId,
+						kind: result.kind,
+						homeDir: result.homeDir,
+						items: result.items,
 						nowSecs: Self.nowSecs()
 					)
 				)

@@ -11,6 +11,22 @@ use crate::config::{InputSource, SettingValue};
 use crate::index::IndexRecord;
 use crate::mode::ModeId;
 
+/// Outcome of resolving a filesystem path query (`~...` or `/...`) in file mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilePathMatchKind {
+	/// Path exists and is a directory (or symlink to a directory); items are its contents.
+	Directory,
+	/// Path does not exist; items matched `prefix` inside the parent directory.
+	Prefix {
+		/// Filename prefix used to highlight matched result titles.
+		prefix: String,
+	},
+	/// Path exists and is a file; items contains only that file itself.
+	File,
+	/// Neither the path nor its parent directory exists.
+	NotFound,
+}
+
 /// Events delivered from native shells or platform adapters into [`crate::state::LauncherState`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
@@ -43,6 +59,11 @@ pub enum InputEvent {
 	},
 	/// User pressed Return / Enter to confirm the selected item or action.
 	Confirm {
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// User pressed Tab to complete the selected path in file path-matching mode.
+	CompleteSelection {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
@@ -116,6 +137,19 @@ pub enum InputEvent {
 		/// Monotonic request ID used to drop stale out-of-order responses.
 		request_id: u64,
 		/// Candidate files returned by the platform backend.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// Platform adapter delivered path-matching results for a prior [`crate::effect::Effect::MatchFilePath`].
+	FilePathResults {
+		/// Monotonic request ID used to drop stale out-of-order responses.
+		request_id: u64,
+		/// Classification of how the path query resolved.
+		kind: FilePathMatchKind,
+		/// User home directory path used to preserve `~` formatting during Tab completion.
+		home_dir: Option<String>,
+		/// Matched filesystem entries in display order.
 		items: Vec<IndexRecord>,
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
