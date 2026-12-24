@@ -55,24 +55,24 @@ macos-rust: ## Build the Rust static library for macOS.
 	cd $(MACOS_DIR) && env \
 		ARCHS="$(MACOS_ARCHS)" \
 		CONFIGURATION=$(MACOS_CONFIG) \
-		scripts/build-rust.sh
+		Scripts/build-rust.sh
 
 macos-app: macos-rust ## Build and assemble unsigned Ashley.app for macOS.
 	cd $(MACOS_DIR) && env \
 		ARCHS="$(MACOS_ARCHS)" \
 		CONFIGURATION=$(MACOS_CONFIG) \
-		scripts/bundle.sh
+		Scripts/bundle.sh
 
 macos-sign: macos-app ## Codesign Ashley.app (see MACOS_SIGN_IDENTITY).
 	@SIGN_IDENTITY='$(MACOS_SIGN_IDENTITY)' \
 		SIGNING_SOURCE='$(MACOS_SIGNING_SOURCE)' \
 		SIGN_OPTIONS='$(MACOS_SIGN_OPTIONS)' \
 		OP_ITEM_REF='$(MACOS_OP_ITEM_REF)' \
-		$(MACOS_DIR)/scripts/sign-app.sh "$(MACOS_BUNDLE)"
+		$(MACOS_DIR)/Scripts/sign-app.sh "$(MACOS_BUNDLE)"
 	@codesign --verify --verbose=2 "$(MACOS_BUNDLE)"
 
 macos-signing-cert: ## Create the 100-year self-signed signing certificate.
-	$(MACOS_DIR)/scripts/create-signing-cert.sh "$(MACOS_DIR)/build/signing"
+	$(MACOS_DIR)/Scripts/create-signing-cert.sh "$(MACOS_DIR)/build/signing"
 
 macos-build: macos-sign ## Build and sign Ashley.app for macOS.
 

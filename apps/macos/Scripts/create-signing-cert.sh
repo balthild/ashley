@@ -2,7 +2,7 @@
 #
 # Create the self-signed certificate Ashley is signed with.
 #
-#   apps/macos/scripts/create-signing-cert.sh [output-directory]
+#   apps/macos/Scripts/create-signing-cert.sh [output-directory]
 #
 # Default output directory: apps/macos/build/signing
 #

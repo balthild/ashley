@@ -3,7 +3,7 @@
 # Sign an app bundle, fetching the signing identity from a secret first when it
 # is not already in a keychain.
 #
-#   apps/macos/scripts/sign-app.sh <app-bundle>
+#   apps/macos/Scripts/sign-app.sh <app-bundle>
 #
 # Configuration comes from the environment (the Makefile passes it through):
 #

@@ -37,13 +37,11 @@ let package = Package(
 		),
 		.target(
 			name: "AshleyBridge",
-			dependencies: ["AshleyFFI"],
-			path: "src/Bridge"
+			dependencies: ["AshleyFFI"]
 		),
 		.executableTarget(
 			name: "Ashley",
 			dependencies: ["AshleyBridge"],
-			path: "src/Ashley",
 			linkerSettings: [
 				.linkedFramework("Carbon")
 			]

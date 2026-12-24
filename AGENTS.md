@@ -54,7 +54,7 @@ Core principles:
 | `crates/ashley-core` | Pure state machine: modes, index, frecency, view state, effects, settings schema. |
 | `crates/ashley-platform` | OS integrations: discovery, window switching, system dictionary, icons, effects. |
 | `crates/ashley-ffi` | UniFFI `0.32.2` `staticlib`: events in, view state and effects out. |
-| `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `scripts/bundle.sh`. |
+| `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `Scripts/bundle.sh`. |
 
 - **One-way dependencies**: `match` and `dict` are leaves, `core` depends on both, `platform`
   depends on `core` and `dict`, and `ffi` depends on `core` and `platform`. Workspace
@@ -75,7 +75,7 @@ Core principles:
   XcodeGen, no `xtool`). `make macos-rust` builds `apps/macos/build/lib/libashley_ffi.a`. `make
   macos-app` runs `swift build` and assembles unsigned `apps/macos/build/Ashley.app` (`Info.plist`
   tracks `Cargo.toml`'s version and sets `LSUIElement = true`). `make macos-sign` runs
-  `scripts/sign-app.sh` and verifies the bundle. `make macos-build` chains all three. Bare `swift
+  `Scripts/sign-app.sh` and verifies the bundle. `make macos-build` chains all three. Bare `swift
   build` does not rebuild Rust.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.

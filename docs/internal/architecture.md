@@ -153,7 +153,7 @@ source) and a `DictionaryProvider` trait.
 ## Build and packaging boundary
 
 `apps/macos` uses SwiftPM directly instead of `xtool` or a hand-maintained Xcode project.
-`scripts/build-rust.sh` builds `apps/macos/build/lib/libashley_ffi.a` and runs `uniffi-bindgen`
+`Scripts/build-rust.sh` builds `apps/macos/build/lib/libashley_ffi.a` and runs `uniffi-bindgen`
 (`uniffi 0.32.2`, aligning with `NordSecurity/uniffi-bindgen-cs` for future Windows C# bindings)
 against the first single-architecture slice to emit `ashley_ffiFFI.h`, `module.modulemap`, and
 `ashley_ffi.swift` under `apps/macos/build/generated/`. `Package.swift` declares `ashley_ffiFFI`,
@@ -161,10 +161,10 @@ against the first single-architecture slice to emit `ashley_ffiFFI.h`, `module.m
 
 Assembly and signing are split into two scripts:
 
-- `scripts/bundle.sh` builds the SwiftPM executable, lints `Info.plist`, and assembles an unsigned
+- `Scripts/bundle.sh` builds the SwiftPM executable, lints `Info.plist`, and assembles an unsigned
   `apps/macos/build/Ashley.app`.
-- `scripts/sign-app.sh` signs nested Mach-O executables inside-out before signing the outer bundle.
-  For local iteration without a paid Apple Developer account, `scripts/create-signing-cert.sh`
+- `Scripts/sign-app.sh` signs nested Mach-O executables inside-out before signing the outer bundle.
+  For local iteration without a paid Apple Developer account, `Scripts/create-signing-cert.sh`
   generates a 100-year self-signed RSA-2048 code-signing certificate. Its Designated Requirement is
   `identifier "com.balthild.ashley" and certificate root = H"<sha1>"` (independent of `cdhash`), so
   macOS Accessibility TCC grants survive rebuilds. When `MACOS_SIGN_IDENTITY=auto`, `sign-app.sh`
