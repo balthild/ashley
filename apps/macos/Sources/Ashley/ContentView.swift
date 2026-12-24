@@ -5,8 +5,9 @@ import SwiftUI
 /// Translucent-black neutral color tokens shared across the main launcher panel.
 ///
 /// Explicit alpha-blended black avoids macOS vibrant gray compositing, which
-/// otherwise washes out over the panel's translucent white backdrop.
+/// otherwise washes out over the panel's translucent backdrop.
 enum PanelPalette {
+	static let backdropFill = Color(white: 0.96).opacity(0.56)
 	static let placeholderNSColor = NSColor.black.withAlphaComponent(0.38)
 	static let primaryText = Color.black.opacity(0.88)
 	static let secondaryText = Color.black.opacity(0.58)
@@ -50,7 +51,7 @@ struct ContentView: View {
 			}
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-		.background(Color.white.opacity(0.25))
+		.background(PanelPalette.backdropFill)
 		.onChange(of: view.visible) { _, isVisible in
 			if isVisible {
 				searchFocusToken += 1

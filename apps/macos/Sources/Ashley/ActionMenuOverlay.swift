@@ -353,7 +353,7 @@ struct ActionMenuOverlay: View {
 			.frame(height: ActionMenuPanel.filterBarHeight)
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-		.background(Color.white.opacity(0.25))
+		.background(PanelPalette.backdropFill)
 		.onChange(of: currentLayoutKey) { _, _ in
 			if let hoveredItemID, !menu.items.contains(where: { $0.id == hoveredItemID }) {
 				self.hoveredItemID = nil
