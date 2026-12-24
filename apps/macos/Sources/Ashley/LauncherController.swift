@@ -408,22 +408,78 @@ final class LauncherController {
 			}
 
 		case .focusWindow(_, let pid):
-			do {
-				try platformExecuteEffect(effect: effect)
-			} catch PlatformError.AccessibilityRequired {
-				accessibilityTrusted = platformRequestAccessibilityPermission()
-				NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
-			} catch {
-				NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+			// Run Accessibility window-focus IPC off `@MainActor` so `Effect::HidePanel`
+			// orders the panel out immediately without waiting on target-app IPC.
+			Task { @MainActor [weak self] in
+				let focusError: Error? = await Task.detached(priority: .userInitiated) {
+					do {
+						try platformExecuteEffect(effect: effect)
+						return nil
+					} catch {
+						return error
+					}
+				}.value
+				if let focusError {
+					if case PlatformError.AccessibilityRequired = focusError {
+						self?.accessibilityTrusted = platformRequestAccessibilityPermission()
+					}
+					NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+				}
 			}
 
-		case .launchApp, .openFile, .openUrl, .revealFile, .copyText, .selectInputSource,
-			.restoreInputSource:
+		case .copyText(let text):
+			let pasteboard = NSPasteboard.general
+			pasteboard.clearContents()
+			pasteboard.setString(text, forType: .string)
+
+		case .launchApp(let path, let bundleId):
+			launchApplication(path: path, bundleId: bundleId)
+
+		case .openFile(let path):
+			let url = URL(fileURLWithPath: path)
+			NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration())
+
+		case .openUrl(let urlString):
+			if let url = URL(string: urlString) {
+				NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration())
+			} else {
+				Task.detached(priority: .userInitiated) {
+					try? platformExecuteEffect(effect: effect)
+				}
+			}
+
+		case .revealFile(let path):
+			NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+
+		case .selectInputSource, .restoreInputSource:
 			do {
 				try platformExecuteEffect(effect: effect)
 			} catch {
-				// Keep panel interactions non-blocking if an external command fails.
+				// Keep panel interactions non-blocking if an input source switch fails.
 			}
+		}
+	}
+
+	private func launchApplication(path: String, bundleId: String?) {
+		let workspace = NSWorkspace.shared
+		let openConfig = NSWorkspace.OpenConfiguration()
+		if !path.isEmpty {
+			let appURL = URL(fileURLWithPath: path)
+			workspace.openApplication(at: appURL, configuration: openConfig) { _, error in
+				guard error != nil, let bundleId, !bundleId.isEmpty else { return }
+				Task { @MainActor in
+					let shared = NSWorkspace.shared
+					if let fallbackURL = shared.urlForApplication(withBundleIdentifier: bundleId) {
+						shared.openApplication(at: fallbackURL, configuration: NSWorkspace.OpenConfiguration())
+					}
+				}
+			}
+			return
+		}
+		if let bundleId, !bundleId.isEmpty,
+			let appURL = workspace.urlForApplication(withBundleIdentifier: bundleId)
+		{
+			workspace.openApplication(at: appURL, configuration: openConfig)
 		}
 	}
 

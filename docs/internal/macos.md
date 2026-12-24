@@ -25,6 +25,10 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   of the `NSScreen` containing `NSEvent.mouseLocation`. Resizing keeps the configured `panel_width`
   fixed across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
   `frame.maxY` and `frame.midX` fixed so the search bar stays put.
+- **Non-blocking shell effects**: Confirmation side effects avoid blocking `@MainActor` ahead of
+  `Effect::HidePanel`: `Effect::CopyText` writes directly to `NSPasteboard.general`,
+  app/file/URL/reveal actions use non-blocking `NSWorkspace.shared` APIs, and `Effect::FocusWindow`
+  runs off `@MainActor`.
 - **Floating context action menu**: The `Cmd+K` context action menu runs in a child
   `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
   scrollable result area so it floats outside short panels without stretching `LauncherPanel`.
@@ -130,8 +134,9 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `LauncherPanel` front so the first frame shows the current list without background polling. If a
   busy app exceeds the budget, closed windows are synchronously pruned via WindowServer
   (`CGWindowListCopyWindowInfo` across all layers) before display and the full AX snapshot updates
-  asynchronously once ready. Raising a window unminimises `AXMinimized`, sets `AXMain`, performs
-  `AXRaise`, and sets `AXFrontmost` on the owning process via `_AXUIElementGetWindow` mapping.
+  asynchronously once ready. Raising a window sets the 200ms per-element messaging timeout,
+  unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning
+  process via `_AXUIElementGetWindow` mapping.
 - **Removable disk discovery and ejection**: `ashley-platform::macos::disks` enumerates mounted
   local browsable block volumes via `getfsstat` (`MNT_LOCAL` without `MNT_DONTBROWSE`, skipping
   system paths, CoreSimulator runtimes, and hidden `/Volumes/.*` entries) and inspects both the

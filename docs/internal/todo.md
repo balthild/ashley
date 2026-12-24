@@ -12,19 +12,6 @@ microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` 
 timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
 IPC and subprocess waits).
 
-### 1. Non-blocking Confirmation Effects and Bounded AX Focus Timeout
-
-- Replace `/usr/bin/pbcopy` subprocess spawning for `Effect::CopyText` with native pasteboard access
-  (`NSPasteboard.general`).
-- Replace synchronous `/usr/bin/open` subprocess waits in
-  `crates/ashley-platform/src/macos/effects.rs` (`LaunchApp`, `OpenFile`, `OpenUrl`, `RevealFile`)
-  with native `NSWorkspace` APIs or background `Task.detached` execution in
-  `LauncherController.handleEffect` so `Effect::HidePanel` is never delayed behind subprocess exit.
-- Set `set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS)` on `app_ax` and `win_el` in
-  `crates/ashley-platform/src/macos/windows.rs::focus_window` and execute window focusing off
-  `@MainActor` (preserving `NSRunningApplication.activate()` fallback) so a hung target app cannot
-  freeze the launcher for Apple's 6-second default AX timeout.
-
 ### 2. Off-main-thread `IconCache` I/O and Thumbnail Encoding
 
 - Move PNG encoding and atomic disk-cache writes off `@MainActor` in

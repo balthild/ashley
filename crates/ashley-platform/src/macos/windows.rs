@@ -193,6 +193,7 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 	}
 
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
+	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
 	let windows_attr = CFString::from_str("AXWindows");
 	let windows_val = ax_copy_attribute(&app_ax, &windows_attr)
 		.map_err(|err| WindowSwitchError::AccessibilityError(err.0))?;
@@ -205,6 +206,7 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
 			continue;
 		};
+		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
 		if ax_window_id(&win_el, pid, idx as u32) == window_id {
 			target_win = Some(win_el);
 			break;
