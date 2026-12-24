@@ -12,14 +12,6 @@ microbenchmarks for `setFrame` / `CGWindowList` / AX calls, and use `getrusage` 
 timing with cross-process alternating A/B runs (since `xctrace` Running samples undercount blocking
 IPC and subprocess waits).
 
-### 6. CoreFoundation Direct Reads in `isExternalFloatingOverlay`
-
-- Rewrite `AppDelegate.isExternalFloatingOverlay(at:)` in
-  `apps/macos/Sources/Ashley/AshleyApp.swift` to read `CFArray` / `CFDictionary` / `CFNumber`
-  directly instead of bridging `CGWindowListCopyWindowInfo` via `as? [[String: Any]]` and calling
-  `CGRect(dictionaryRepresentation:)`, removing bridging overhead and preventing ObjC exception
-  crashes when a bounds dictionary value has an unexpected type.
-
 ### 8. Single-Space Panel Behavior Matching Raycast
 
 - Remove `.canJoinAllSpaces` from `LauncherPanel` and `ActionMenuPanel`, keeping single-Space

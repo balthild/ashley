@@ -236,6 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 	/// Returns whether the topmost external on-screen window under `cocoaPoint`
 	/// sits above normal desktop layer `0` (for example, an IME candidate popup).
+	///
+	/// Reads CoreFoundation collections directly instead of bridging to Swift
+	/// dictionaries or calling `CGRect(dictionaryRepresentation:)`, which throws an
+	/// Objective-C exception if a bounds field has an unexpected value type.
 	private func isExternalFloatingOverlay(at cocoaPoint: NSPoint) -> Bool {
 		let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
 		let cgPoint = CGPoint(x: cocoaPoint.x, y: primaryHeight - cocoaPoint.y)
@@ -244,31 +248,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			let list = CGWindowListCopyWindowInfo(
 				[.optionOnScreenOnly, .excludeDesktopElements],
 				kCGNullWindowID
-			) as? [[String: Any]]
+			)
 		else {
 			return false
 		}
 
-		let selfPID = ProcessInfo.processInfo.processIdentifier
-		for info in list {
-			if let ownerPID = info[kCGWindowOwnerPID as String] as? pid_t, ownerPID == selfPID {
+		let selfPID = Int64(ProcessInfo.processInfo.processIdentifier)
+		let count = CFArrayGetCount(list)
+		for index in 0..<count {
+			guard let rawEntry = CFArrayGetValueAtIndex(list, index) else { continue }
+			let entry = Unmanaged<CFTypeRef>.fromOpaque(rawEntry).takeUnretainedValue()
+			guard CFGetTypeID(entry) == CFDictionaryGetTypeID() else { continue }
+			let dict = unsafeDowncast(entry, to: CFDictionary.self)
+
+			if let ownerPID = Self.cfDictInt64(dict, key: kCGWindowOwnerPID), ownerPID == selfPID {
 				continue
 			}
-			if let alpha = info[kCGWindowAlpha as String] as? Double, alpha <= 0 {
+			if let alpha = Self.cfDictDouble(dict, key: kCGWindowAlpha), alpha <= 0 {
 				continue
 			}
-			guard
-				let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-				let bounds = CGRect(dictionaryRepresentation: boundsDict),
-				!bounds.isEmpty,
-				bounds.contains(cgPoint)
-			else {
+			guard let bounds = Self.cfDictBounds(dict), !bounds.isEmpty, bounds.contains(cgPoint) else {
 				continue
 			}
-			let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+			let layer = Self.cfDictInt64(dict, key: kCGWindowLayer) ?? 0
 			return layer > 0
 		}
 		return false
+	}
+
+	private static let boundsKeyX: CFString = "X" as CFString
+	private static let boundsKeyY: CFString = "Y" as CFString
+	private static let boundsKeyWidth: CFString = "Width" as CFString
+	private static let boundsKeyHeight: CFString = "Height" as CFString
+
+	private static func cfDictInt64(_ dict: CFDictionary, key: CFString) -> Int64? {
+		guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+			return nil
+		}
+		let value = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+		guard CFGetTypeID(value) == CFNumberGetTypeID() else { return nil }
+		let number = unsafeDowncast(value, to: CFNumber.self)
+		var out: Int64 = 0
+		return CFNumberGetValue(number, .sInt64Type, &out) ? out : nil
+	}
+
+	private static func cfDictDouble(_ dict: CFDictionary, key: CFString) -> Double? {
+		guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+			return nil
+		}
+		let value = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+		guard CFGetTypeID(value) == CFNumberGetTypeID() else { return nil }
+		let number = unsafeDowncast(value, to: CFNumber.self)
+		var out: Double = 0
+		return CFNumberGetValue(number, .float64Type, &out) ? out : nil
+	}
+
+	private static func cfDictBounds(_ dict: CFDictionary) -> CGRect? {
+		guard
+			let raw = CFDictionaryGetValue(
+				dict,
+				Unmanaged.passUnretained(kCGWindowBounds).toOpaque()
+			)
+		else {
+			return nil
+		}
+		let value = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+		guard CFGetTypeID(value) == CFDictionaryGetTypeID() else { return nil }
+		let boundsDict = unsafeDowncast(value, to: CFDictionary.self)
+		guard
+			let x = cfDictDouble(boundsDict, key: boundsKeyX),
+			let y = cfDictDouble(boundsDict, key: boundsKeyY),
+			let width = cfDictDouble(boundsDict, key: boundsKeyWidth),
+			let height = cfDictDouble(boundsDict, key: boundsKeyHeight)
+		else {
+			return nil
+		}
+		return CGRect(x: x, y: y, width: width, height: height)
 	}
 
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

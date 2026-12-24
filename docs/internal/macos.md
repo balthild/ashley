@@ -44,7 +44,9 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `NSWorkspace.didActivateApplicationNotification`. Do not replace these monitors with a full-screen
   transparent click-catcher window: WindowServer still delivers and decodes the full mouse-move
   stream on `NSEventThread` even when `ignoresMouseEvents = true`. The mouse monitor skips external
-  floating overlays (`kCGWindowLayer > 0`) while a search field has active IME marked text so
+  floating overlays (`kCGWindowLayer > 0`, inspected directly via CoreFoundation collections rather
+  than bridged dictionaries or `CGRect(dictionaryRepresentation:)`, which throws an Objective-C
+  exception on unexpected bounds field types) while a search field has active IME marked text so
   clicking a candidate window never dismisses the panel. As a known caveat (tracked in
   [todo.md](todo.md)), any third-party transparent click-through overlay with `alpha > 0` and
   `kCGWindowLayer > 0` under the pointer can also match this check during active IME composition.
