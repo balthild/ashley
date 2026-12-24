@@ -29,6 +29,98 @@ const SKIPPED_EXTENSION_IDS: &[&str] = &[
 	"com.apple.HeadphoneSettings",
 ];
 
+/// Curated bilingual aliases for top-level macOS System Settings panes covering
+/// historical renames (such as `Apple ID`, `Profiles`, and `Do Not Disturb`)
+/// and everyday search terms.
+const CURATED_SETTING_ALIASES: &[(&str, &[&str])] = &[
+	(
+		"com.apple.systempreferences.AppleIDSettings",
+		&["Apple ID", "iCloud"],
+	),
+	(
+		"com.apple.Profiles-Settings.extension",
+		&["Profiles", "描述文件", "MDM"],
+	),
+	(
+		"com.apple.settings.PrivacySecurity.extension",
+		&["Security & Privacy", "Permissions", "权限"],
+	),
+	(
+		"com.apple.Focus-Settings.extension",
+		&["Do Not Disturb", "DND", "勿扰模式"],
+	),
+	(
+		"com.apple.Appearance-Settings.extension",
+		&["Dark Mode", "Theme", "深色模式", "暗黑模式", "主题"],
+	),
+	(
+		"com.apple.Sound-Settings.extension",
+		&["Audio", "Volume", "音量", "音频"],
+	),
+	(
+		"com.apple.Displays-Settings.extension",
+		&[
+			"Monitor",
+			"Resolution",
+			"Night Shift",
+			"屏幕",
+			"分辨率",
+			"夜览",
+		],
+	),
+	(
+		"com.apple.wifi-settings-extension",
+		&["WiFi", "WLAN", "无线网络", "无线局域网"],
+	),
+	(
+		"com.apple.Wallpaper-Settings.extension",
+		&["Desktop Picture", "Background", "壁纸"],
+	),
+	("com.apple.settings.Storage", &["Disk Space", "存储空间"]),
+	("com.apple.Battery-Settings.extension", &["Power", "电源"]),
+	(
+		"com.apple.LoginItems-Settings.extension",
+		&["Startup Items", "Autostart", "开机自启", "自启动"],
+	),
+	(
+		"com.apple.ControlCenter-Settings.extension",
+		&["Menu Bar", "菜单栏"],
+	),
+	(
+		"com.apple.Touch-ID-Settings.extension",
+		&["Fingerprint", "指纹"],
+	),
+	("com.apple.ScreenSaver-Settings.extension", &["屏保"]),
+	(
+		"com.apple.Software-Update-Settings.extension",
+		&["System Update", "macOS Update", "系统更新"],
+	),
+	(
+		"com.apple.Transfer-Reset-Settings.extension",
+		&["Factory Reset", "恢复出厂设置", "抹掉所有内容"],
+	),
+	(
+		"com.apple.Network-Settings.extension",
+		&["Ethernet", "IP Address", "以太网"],
+	),
+	(
+		"com.apple.Date-Time-Settings.extension",
+		&["Time Zone", "时区"],
+	),
+	("com.apple.Desktop-Settings.extension", &["Dock", "程序坞"]),
+	(
+		"com.apple.SystemProfiler.AboutExtension",
+		&["About This Mac"],
+	),
+];
+
+fn curated_setting_aliases(bundle_id: &str) -> &'static [&'static str] {
+	CURATED_SETTING_ALIASES
+		.iter()
+		.find(|(id, _)| id.eq_ignore_ascii_case(bundle_id))
+		.map_or(&[], |(_, aliases)| *aliases)
+}
+
 /// Static descriptor for a high-value deep anchor inside a System Settings extension.
 struct DeepSettingAnchor {
 	parent_bundle_id: &'static str,
@@ -491,6 +583,9 @@ fn inspect_settings_extension(bundle_path: &Path) -> Option<ParsedExtension> {
 	for (_, name) in &repr_localized {
 		push_alias(name);
 	}
+	for &alias in curated_setting_aliases(&bundle_id) {
+		push_alias(alias);
+	}
 
 	let hosted_bundles = settings_attrs
 		.get("hosted_bundles")
@@ -798,6 +893,35 @@ mod tests {
 			.find(|r| r.id == "setting:com.apple.wifi-settings-extension")
 			.expect("Wi-Fi extension should be discovered");
 		assert_eq!(wifi.title, "Wi-Fi");
+		assert!(
+			wifi.aliases.iter().any(|a| a == "WiFi"),
+			"expected curated alias WiFi in {:?}",
+			wifi.aliases
+		);
+
+		let apple_account = records
+			.iter()
+			.find(|r| r.id == "setting:com.apple.systempreferences.AppleIDSettings")
+			.expect("Apple Account extension should be discovered");
+		for expected in ["Apple ID", "iCloud"] {
+			assert!(
+				apple_account.aliases.iter().any(|a| a == expected),
+				"expected curated alias {expected:?} in {:?}",
+				apple_account.aliases
+			);
+		}
+
+		let appearance = records
+			.iter()
+			.find(|r| r.id == "setting:com.apple.Appearance-Settings.extension")
+			.expect("Appearance extension should be discovered");
+		for expected in ["Dark Mode", "深色模式"] {
+			assert!(
+				appearance.aliases.iter().any(|a| a == expected),
+				"expected curated alias {expected:?} in {:?}",
+				appearance.aliases
+			);
+		}
 
 		let battery = records
 			.iter()

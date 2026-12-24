@@ -24,6 +24,54 @@ use plist::Value;
 /// Maximum number of chained symlinks or Finder Aliases followed per entry.
 const MAX_LINK_HOPS: usize = 8;
 
+/// Curated bilingual aliases for macOS system apps covering historical renames
+/// (such as `System Preferences` and `iTunes`) and common everyday names that
+/// do not appear in bundle display-name localizations.
+///
+/// Keyed by `CFBundleIdentifier` instead of ingesting raw `MDItemKeywords`,
+/// because Apple's Spotlight keywords include overly broad terms (such as
+/// `games` or `设置`) that would hijack unrelated launcher queries.
+const CURATED_APP_ALIASES: &[(&str, &[&str])] = &[
+	(
+		"com.apple.systempreferences",
+		&[
+			"System Preferences",
+			"Preferences",
+			"系统偏好设置",
+			"系統偏好設定",
+		],
+	),
+	("com.apple.ActivityMonitor", &["Task Manager", "任务管理器"]),
+	("com.apple.AddressBook", &["Address Book", "地址簿"]),
+	("com.apple.iCal", &["iCal"]),
+	("com.apple.MobileSMS", &["iMessage", "iChat", "短信"]),
+	("com.apple.Music", &["Apple Music", "iTunes"]),
+	("com.apple.iBooksX", &["Apple Books", "iBooks"]),
+	("com.apple.TV", &["Apple TV", "电视"]),
+	("com.apple.AppStore", &["Mac App Store", "MAS", "应用商店"]),
+	("com.apple.screenshot.launcher", &["Grab", "截图"]),
+	("com.apple.Passwords", &["Keychain", "钥匙串"]),
+	(
+		"com.apple.finder",
+		&["Explorer", "File Manager", "文件管理器", "资源管理器"],
+	),
+	("com.apple.TextEdit", &["Notepad", "记事本"]),
+	("com.apple.DigitalColorMeter", &["Color Picker", "取色器"]),
+	("com.apple.VoiceMemos", &["Recorder", "录音", "录音机"]),
+	("com.apple.Stickies", &["Sticky Notes", "便签", "便利贴"]),
+	("com.apple.Notes", &["笔记"]),
+	("com.apple.FontBook", &["Fonts", "字体"]),
+	("com.apple.SystemProfiler", &["System Report", "系统报告"]),
+	("com.apple.PhotoBooth", &["Camera", "相机"]),
+];
+
+fn curated_app_aliases(bundle_id: &str) -> &'static [&'static str] {
+	CURATED_APP_ALIASES
+		.iter()
+		.find(|(id, _)| id.eq_ignore_ascii_case(bundle_id))
+		.map_or(&[], |(_, aliases)| *aliases)
+}
+
 /// Preferred locales inspected for bilingual application and settings names.
 pub(crate) const LOCALES: &[&str] = &[
 	"en", "en_US", "Base", "zh_CN", "zh-Hans", "zh_TW", "zh-Hant", "zh_HK",
@@ -433,6 +481,11 @@ fn inspect_app_bundle_for_languages(
 			if let Some(name) = &entry.bundle_name {
 				push_alias(name);
 			}
+		}
+	}
+	if let Some(bid) = &bundle_id {
+		for &alias in curated_app_aliases(bid) {
+			push_alias(alias);
 		}
 	}
 
@@ -1050,7 +1103,60 @@ mod tests {
 				"expected Chinese alias 访达 in {:?}",
 				en_record.aliases
 			);
+			assert!(
+				en_record.aliases.iter().any(|a| a == "File Manager"),
+				"expected curated alias File Manager in {:?}",
+				en_record.aliases
+			);
 		}
+
+		let sys_settings = Path::new("/System/Applications/System Settings.app");
+		if sys_settings.is_dir() {
+			let record = inspect_app_bundle_for_languages(sys_settings, &en_first)
+				.expect("System Settings.app should parse");
+			for expected in ["Preferences", "System Preferences", "系统偏好设置"] {
+				assert!(
+					record.aliases.iter().any(|a| a == expected),
+					"expected curated alias {expected:?} in {:?}",
+					record.aliases
+				);
+			}
+		}
+	}
+
+	#[test]
+	fn attaches_curated_aliases_by_bundle_id_without_duplicates() {
+		let info = r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>com.apple.systempreferences</string>
+	<key>CFBundleDisplayName</key><string>System Settings</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+</dict></plist>"#;
+		let (root, bundle) = make_temp_bundle(
+			"System Settings",
+			info,
+			&[("zh-Hans", "\"CFBundleDisplayName\" = \"系统设置\";")],
+		);
+		let en_first = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
+
+		let record =
+			inspect_app_bundle_for_languages(&bundle, &en_first).expect("System Settings should parse");
+		assert_eq!(record.title, "System Settings");
+		for expected in [
+			"System Preferences",
+			"Preferences",
+			"系统偏好设置",
+			"系統偏好設定",
+		] {
+			assert!(
+				record.aliases.iter().any(|a| a == expected),
+				"expected alias {expected:?} in {:?}",
+				record.aliases
+			);
+		}
+
+		let _ = fs::remove_dir_all(root);
 	}
 
 	#[test]

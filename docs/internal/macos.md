@@ -93,6 +93,10 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   differs from `title` (otherwise `None`), and all distinct names (including `Info.plist`
   `CFBundleDisplayName` and `CFBundleName`) remain searchable as aliases (suppressing duplicate
   `matched_alias` labels in `ashley-core` when the matched alias already matches `subtitle`).
+  Curated bilingual aliases keyed by `CFBundleIdentifier` augment macOS system apps for historical
+  renames (`System Preferences`, `iTunes`, `Address Book`, `iCal`, `Grab`) and common cross-platform
+  names (`Task Manager`, `Notepad`, `File Manager`) without ingesting noisy Spotlight
+  `MDItemKeywords`.
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles under
   `/System/Library/ExtensionKit/Extensions` and `System Settings.app/Contents/PlugIns` (requiring
   `allowsXAppleSystemPreferencesURLScheme`), plus third-party `.prefPane` bundles under
@@ -100,9 +104,11 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   (`FollowUpSettingsExtension`, `HeadphoneSettings`). Bilingual names come from `InfoPlist.loctable`
   and `Localizable.loctable` (including `alt_name` and polymorphic `representations` sidebar keys
   such as Battery/Energy and Siri/Apple Intelligence), with typographic hyphens/spaces normalized to
-  ASCII. `GeneralSettings.appex`'s `hosted_bundles` labels General sub-panes, and curated deep
-  anchors (Privacy & Security permissions, Network, Keyboard, Desktop & Dock, Sharing) are emitted
-  when their parent `.appex` exists. Panes open via `Effect::OpenUrl`
+  ASCII, plus curated per-extension bilingual aliases for historical pane names (`Apple ID`,
+  `Profiles`, `Do Not Disturb`, `Security & Privacy`) and everyday terms (`Dark Mode`, `Volume`,
+  `壁纸`, `存储空间`). `GeneralSettings.appex`'s `hosted_bundles` labels General sub-panes, and
+  curated deep anchors (Privacy & Security permissions, Network, Keyboard, Desktop & Dock, Sharing)
+  are emitted when their parent `.appex` exists. Panes open via `Effect::OpenUrl`
   (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or `Effect::OpenFile` for `.prefPane`
   bundles, and `NSWorkspace.shared.icon(forFile:)` resolves native extension and pane icons via
   `IconCache`.
