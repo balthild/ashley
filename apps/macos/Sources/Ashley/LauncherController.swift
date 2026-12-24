@@ -2,6 +2,46 @@ import AppKit
 import AshleyBridge
 import Foundation
 import Observation
+import os
+
+/// Dedicated serial background worker for offline dictionary lookups.
+///
+/// Runs queries immediately with zero debounce while coalescing rapid typing
+/// bursts: queued requests superseded by a newer `requestId` are skipped before
+/// invoking `DictionaryServices` / `NSSpellChecker`, avoiding both fixed sleep
+/// latency and concurrent XPC/dictionary lock contention.
+private final class DictionaryLookupWorker: Sendable {
+	private let queue = DispatchQueue(
+		label: "com.balthild.ashley.dictionary",
+		qos: .userInitiated
+	)
+	private let latestRequestId = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+	func warmUp() {
+		queue.async(qos: .utility) {
+			platformWarmUpDictionary()
+		}
+	}
+
+	func cancelPending() {
+		latestRequestId.withLock { $0 = 0 }
+	}
+
+	func lookup(
+		requestId: UInt64,
+		query: String,
+		limit: UInt32,
+		completion: @escaping @Sendable (Result<[DictEntry], Error>) -> Void
+	) {
+		latestRequestId.withLock { $0 = requestId }
+		queue.async { [latestRequestId] in
+			guard latestRequestId.withLock({ $0 == requestId }) else { return }
+			let result = Result { try platformLookupDictionary(query: query, limit: limit) }
+			guard latestRequestId.withLock({ $0 == requestId }) else { return }
+			completion(result)
+		}
+	}
+}
 
 /// Thin `@MainActor` coordinator bridging `LauncherSession` (Rust state machine)
 /// to native AppKit/SwiftUI views and `ashley-platform` background adapters.
@@ -16,13 +56,13 @@ final class LauncherController {
 	private static let showRefreshBudget: Duration = .milliseconds(45)
 
 	private let session: LauncherSession
+	private let dictionaryWorker = DictionaryLookupWorker()
 
 	private(set) var viewState: ViewState
 	private(set) var config: Config
 	private(set) var accessibilityTrusted: Bool
 
 	private var fileSearchTask: Task<Void, Never>?
-	private var dictLookupTask: Task<Void, Never>?
 	private var exchangeRatesTask: Task<Void, Never>?
 	private var refreshAppsTask: Task<Void, Never>?
 	private var refreshWindowsTask: Task<Void, Never>?
@@ -48,11 +88,13 @@ final class LauncherController {
 		UInt64(max(0, Date().timeIntervalSince1970))
 	}
 
-	/// Performs initial discovery of installed applications, open windows, and input sources.
+	/// Performs initial discovery of installed applications, open windows, and input sources,
+	/// and pre-warms offline dictionary indices in the background.
 	func bootstrapIndex() {
 		refreshInputSources()
 		refreshApps()
 		refreshWindows()
+		dictionaryWorker.warmUp()
 	}
 
 	/// Refreshes the list of enabled macOS keyboard input sources for Settings.
@@ -236,27 +278,24 @@ final class LauncherController {
 			}
 
 		case .queryDictionary(let requestId, let query, let limit):
-			dictLookupTask?.cancel()
-			dictLookupTask = Task { @MainActor [weak self] in
-				try? await Task.sleep(for: .milliseconds(70))
-				guard !Task.isCancelled else { return }
-				let result: Result<[DictEntry], Error> = await Task.detached(priority: .userInitiated) {
-					Result { try platformLookupDictionary(query: query, limit: limit) }
-				}.value
-				guard !Task.isCancelled else { return }
-				switch result {
-				case .success(let entries):
-					self?.dispatch(
-						.dictionaryResults(requestId: requestId, entries: entries, error: nil)
-					)
-				case .failure(let error):
-					self?.dispatch(
-						.dictionaryResults(
-							requestId: requestId,
-							entries: [],
-							error: error.localizedDescription
+			dictionaryWorker.lookup(requestId: requestId, query: query, limit: limit) {
+				[weak self] result in
+				Task { @MainActor [weak self] in
+					guard let self else { return }
+					switch result {
+					case .success(let entries):
+						self.dispatch(
+							.dictionaryResults(requestId: requestId, entries: entries, error: nil)
 						)
-					)
+					case .failure(let error):
+						self.dispatch(
+							.dictionaryResults(
+								requestId: requestId,
+								entries: [],
+								error: error.localizedDescription
+							)
+						)
+					}
 				}
 			}
 
@@ -409,7 +448,6 @@ final class LauncherController {
 	private func cancelAsyncQueries() {
 		fileSearchTask?.cancel()
 		fileSearchTask = nil
-		dictLookupTask?.cancel()
-		dictLookupTask = nil
+		dictionaryWorker.cancelPending()
 	}
 }

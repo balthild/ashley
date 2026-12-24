@@ -89,8 +89,16 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
 `ashley-dict` defines a structured entry model (headword, phonetics, parts of speech, senses,
 source) and a `DictionaryProvider` trait.
 
-- On macOS, the default provider calls `DCSCopyTextDefinition` from `CoreServices` to query all
-  enabled offline system dictionaries at zero cost.
+- On macOS, `MacSystemDictionary` combines private `DictionaryServices` entry points
+  (`DCSGetActiveDictionaries`, `DCSCopyActiveDictionaries`, `DCSCopyRecordsForSearchString`,
+  `DCSRecordCopyData`, resolved via `dlsym` with fallback to public `DCSCopyTextDefinition`) and
+  AppKit's public `NSSpellChecker` (`completions` and `guesses`). Lookups rank candidates across
+  four deduplicated tiers: exact match first, frequency-ordered Latin completions from
+  `NSSpellChecker`, bilingual trie prefix and phrase matches across active offline dictionaries in
+  Dictionary.app priority order (skipping network services), and spelling suggestions when no exact
+  match exists. The macOS shell executes dictionary queries with zero debounce on a dedicated serial
+  queue using latest-request coalescing, warms active dictionary indices and AppleSpell on startup,
+  and suppresses `"No Definitions Found"` while a lookup is still in flight.
 - For cross-platform parity on Windows (and optional custom lexicons on macOS), additional providers
   can read local offline databases such as SQLite (ECDICT) or MDX files behind the same trait.
 

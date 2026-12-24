@@ -185,6 +185,16 @@ pub fn platform_search_files(
 	.collect()
 }
 
+/// Pre-warms OS offline dictionary indices and spell-checker connections so the
+/// first interactive lookup avoids cold-start latency.
+#[uniffi::export]
+pub fn platform_warm_up_dictionary() {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::dictionary::MacSystemDictionary::warm_up();
+	}
+}
+
 /// Looks up `query` in the OS offline system dictionary.
 #[uniffi::export]
 pub fn platform_lookup_dictionary(

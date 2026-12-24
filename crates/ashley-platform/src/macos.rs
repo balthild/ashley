@@ -2,8 +2,8 @@
 //!
 //! Provides bilingual `.app` bundle scanning (`Info.plist`, `InfoPlist.loctable`,
 //! and `.lproj/InfoPlist.strings`), window switching via Accessibility
-//! (`AXUIElement`), system dictionary lookups via `DCSCopyTextDefinition`,
-//! Carbon TIS input source switching, and side-effect execution.
+//! (`AXUIElement`), system dictionary lookups via `DictionaryServices` and
+//! `NSSpellChecker`, Carbon TIS input source switching, and side-effect execution.
 
 pub mod apps;
 pub mod dictionary;

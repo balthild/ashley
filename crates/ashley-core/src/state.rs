@@ -97,6 +97,7 @@ pub struct LauncherState {
 	file_candidates: Vec<IndexRecord>,
 	dict_entries: Vec<DictEntry>,
 	dict_error: Option<String>,
+	dict_loading: bool,
 	next_request_id: u64,
 	latest_file_request_id: u64,
 	latest_dict_request_id: u64,
@@ -156,6 +157,7 @@ impl LauncherState {
 			file_candidates: Vec::new(),
 			dict_entries: Vec::new(),
 			dict_error: None,
+			dict_loading: false,
 			next_request_id: 1,
 			latest_file_request_id: 0,
 			latest_dict_request_id: 0,
@@ -414,6 +416,7 @@ impl LauncherState {
 				error,
 			} => {
 				if request_id == self.latest_dict_request_id && self.mode == ModeId::Dictionary {
+					self.dict_loading = false;
 					self.dict_entries = entries;
 					self.dict_error = error;
 					self.recompute_entries(self.last_now_secs);
@@ -584,7 +587,9 @@ impl LauncherState {
 				self.dict_error = None;
 				if trimmed.is_empty() {
 					self.dict_entries.clear();
+					self.dict_loading = false;
 				} else {
+					self.dict_loading = true;
 					effects.push(Effect::QueryDictionary {
 						request_id: req_id,
 						query: trimmed,
@@ -1082,7 +1087,7 @@ impl LauncherState {
 						body: error.clone(),
 					});
 				}
-				if !self.query.trim().is_empty() {
+				if !self.query.trim().is_empty() && !self.dict_loading {
 					return Some(DetailPane::Message {
 						title: "No Definitions Found".into(),
 						body: format!("No offline entry found for \"{}\".", self.query.trim()),
@@ -1170,6 +1175,7 @@ impl LauncherState {
 		self.file_candidates.clear();
 		self.dict_entries.clear();
 		self.dict_error = None;
+		self.dict_loading = false;
 	}
 
 	fn can_fetch_exchange_rates(&self, now_secs: u64) -> bool {
@@ -1421,6 +1427,7 @@ mod tests {
 		});
 
 		// Typing "d ser" enters Dictionary mode and emits QueryDictionary(req 1).
+		// While the first lookup is in flight, avoid flashing "No Definitions Found".
 		let (view, effects) = state.step(InputEvent::QueryChanged {
 			text: "d ser".into(),
 			now_secs: 101,
@@ -1428,6 +1435,7 @@ mod tests {
 		assert_eq!(view.mode, ModeId::Dictionary);
 		assert_eq!(view.mode_pill.as_deref(), Some("Dictionary"));
 		assert_eq!(view.query, "ser");
+		assert_eq!(view.detail_pane, None);
 		assert_eq!(
 			effects,
 			vec![Effect::QueryDictionary {
@@ -1451,15 +1459,33 @@ mod tests {
 			}]
 		);
 
-		// Stale reply for req 1 must be ignored.
+		// Stale reply for req 1 must be ignored and keep loading state intact.
 		let (view, _) = state.step(InputEvent::DictionaryResults {
 			request_id: 1,
 			entries: vec![DictEntry::plain("ser", "stale", None::<&str>)],
 			error: None,
 		});
 		assert!(view.results.is_empty());
+		assert_eq!(view.detail_pane, None);
 
-		// Fresh reply for req 2 populates results and the horizontal split detail pane.
+		// An empty reply for the latest request clears loading and shows the empty message.
+		let (view, _) = state.step(InputEvent::DictionaryResults {
+			request_id: 2,
+			entries: Vec::new(),
+			error: None,
+		});
+		assert!(matches!(
+			view.detail_pane,
+			Some(DetailPane::Message { ref title, .. }) if title == "No Definitions Found"
+		));
+
+		// Re-querying "serendipity" issues req 3 and populates results once resolved.
+		let (_, _) = state.step(InputEvent::QueryChanged {
+			text: "serendipity".into(),
+			now_secs: 103,
+		});
+
+		// Fresh reply for req 3 populates results and the horizontal split detail pane.
 		let entry = DictEntry {
 			headword: "serendipity".into(),
 			phonetics: vec![Phonetic::new(Some("US"), "/ˌsɛr.ənˈdɪp.ə.ti/")],
@@ -1471,7 +1497,7 @@ mod tests {
 			raw_text: None,
 		};
 		let (view, _) = state.step(InputEvent::DictionaryResults {
-			request_id: 2,
+			request_id: 3,
 			entries: vec![entry.clone()],
 			error: None,
 		});

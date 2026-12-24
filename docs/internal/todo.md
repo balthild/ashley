@@ -211,9 +211,10 @@ What exists:
   and `.lproj/InfoPlist.strings`), Accessibility window enumeration and switching
   (`CGWindowListCopyWindowInfo` + `AXUIElement`), Carbon TIS keyboard input source discovery and
   switching (`TISCreateInputSourceList` / `TISCopyCurrentKeyboardInputSource` /
-  `TISSelectInputSource`), `MacSystemDictionary` (`DCSCopyTextDefinition` with Oxford
-  English-Chinese & Chinese-English structured parsing), cross-platform `ignore`-backed scoped file
-  search, Frankfurter v2 exchange-rate JSON parsing
+  `TISSelectInputSource`), `MacSystemDictionary` (hybrid `DCSCopyRecordsForSearchString` +
+  `NSSpellChecker` multi-candidate exact/prefix/spelling lookup with `dlsym` fallback to
+  `DCSCopyTextDefinition` and Oxford English-Chinese / NOAD structured parsing), cross-platform
+  `ignore`-backed scoped file search, Frankfurter v2 exchange-rate JSON parsing
   (`https://api.frankfurter.dev/v2/rates?base=USD`), atomic local persistence (`config.toml`,
   `frecency.json`, `history.json`, and `exchange_rates.json` under `~/Library/Application
   Support/Ashley/`), and macOS side-effect execution.
@@ -221,10 +222,11 @@ What exists:
   (including `open_persisted`, `save_frecency`, and `save_history`), and `platform_*` adapters over
   UniFFI `0.32.2`, and ships a feature-gated `uniffi-bindgen` binary (`bindgen-cli`).
 - `apps/macos` is a SwiftPM package with generated `ashley_ffiFFI` / `AshleyFFI` (linking
-  `CoreFoundation`, `CoreServices`, `CoreGraphics`, `ApplicationServices`, and `Carbon`),
-  `AshleyBridge`, and `Ashley` (`LauncherController` with 70ms async query debounce and disk
-  persistence, `LauncherPanel` with cursor-screen top-anchored placement, compact/adaptive capped
-  list/split detail sizing, and runtime macOS 26 `NSGlassEffectView` adoption over macOS 15
+  `CoreFoundation`, `CoreServices`, `CoreGraphics`, `ApplicationServices`, `Carbon`, and `AppKit`),
+  `AshleyBridge`, and `Ashley` (`LauncherController` with 70ms file-search debounce, zero-debounce
+  serial dictionary queue with latest-request coalescing and startup warm-up, and disk persistence,
+  `LauncherPanel` with cursor-screen top-anchored placement, compact/adaptive capped list/split
+  detail sizing, and runtime macOS 26 `NSGlassEffectView` adoption over macOS 15
   `NSVisualEffectView`, `HotKeyManager` via Carbon, `StatusBarController` menu bar item, `IconCache`
   with memory + disk PNG caching, IME-safe `SearchField` checking `NSTextView.hasMarkedText()` +
   `Ctrl+N`/`Ctrl+P`, `ResultListView` with UTF-8 highlight spans, `DetailPaneView` with selectable
