@@ -3,7 +3,10 @@ SHELL := /bin/sh
 .PHONY: help check format test
 .PHONY: macos-rust macos-build macos-app macos-sign macos-kill macos-run macos-reset-permissions
 
-SEMVER := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+DEFAULT_SEMVER       := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+SEMVER               ?= $(if $(DEFAULT_SEMVER),$(DEFAULT_SEMVER),0.0.0)
+DEFAULT_BUILD_NUMBER := $(shell git rev-list --count HEAD 2>/dev/null || echo 1)
+BUILD_NUMBER         ?= $(DEFAULT_BUILD_NUMBER)
 
 MACOS_DIR       := apps/macos
 MACOS_APP       := Ashley
@@ -68,6 +71,8 @@ macos-app: macos-build ## Assemble unsigned Ashley.app for macOS.
 	cd $(MACOS_DIR) && env \
 		ARCHS="$(MACOS_ARCHS)" \
 		CONFIGURATION=$(MACOS_CONFIG) \
+		SEMVER="$(SEMVER)" \
+		BUILD_NUMBER="$(BUILD_NUMBER)" \
 		Scripts/bundle.sh
 
 macos-sign: macos-app ## Codesign Ashley.app (see MACOS_SIGN_IDENTITY).
