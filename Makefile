@@ -1,7 +1,7 @@
 SHELL := /bin/sh
 
 .PHONY: help check format test
-.PHONY: macos-rust macos-app macos-sign macos-signing-cert macos-build macos-kill macos-run macos-reset-permissions
+.PHONY: macos-rust macos-build macos-app macos-sign macos-signing-cert macos-kill macos-run macos-reset-permissions
 
 SEMVER := $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
@@ -57,7 +57,13 @@ macos-rust: ## Build the Rust static library for macOS.
 		CONFIGURATION=$(MACOS_CONFIG) \
 		Scripts/build-rust.sh
 
-macos-app: macos-rust ## Build and assemble unsigned Ashley.app for macOS.
+macos-build: macos-rust ## Build the bare unsigned SwiftPM executable for macOS.
+	cd $(MACOS_DIR) && env \
+		ARCHS="$(MACOS_ARCHS)" \
+		CONFIGURATION=$(MACOS_CONFIG) \
+		Scripts/build-swift.sh
+
+macos-app: macos-build ## Assemble unsigned Ashley.app for macOS.
 	cd $(MACOS_DIR) && env \
 		ARCHS="$(MACOS_ARCHS)" \
 		CONFIGURATION=$(MACOS_CONFIG) \
@@ -74,12 +80,10 @@ macos-sign: macos-app ## Codesign Ashley.app (see MACOS_SIGN_IDENTITY).
 macos-signing-cert: ## Create the 100-year self-signed signing certificate.
 	$(MACOS_DIR)/Scripts/create-signing-cert.sh "$(MACOS_DIR)/build/signing"
 
-macos-build: macos-sign ## Build and sign Ashley.app for macOS.
-
 macos-kill: ## Stop any running Ashley.app instance.
 	pkill -f "Contents/MacOS/$(MACOS_APP)" || true
 
-macos-run: macos-build macos-kill ## Build, sign, and launch Ashley.app via LaunchServices.
+macos-run: macos-sign macos-kill ## Build, sign, and launch Ashley.app via LaunchServices.
 	open -n "$(MACOS_BUNDLE)"
 
 macos-reset-permissions: ## Reset macOS Accessibility permission for Ashley.

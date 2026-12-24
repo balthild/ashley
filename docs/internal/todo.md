@@ -42,7 +42,7 @@ dropped for the stated reason.
 | Schema-driven settings and declarative views | Keeps settings, action menus, mode pills, and split detail layout defined once in Rust | Independent UI logic per platform - doubles maintenance burden as interactions grow |
 | `uniffi` (`0.32.2`) over `staticlib` for `ashley-ffi` | Generates type-safe Swift bindings (`.h`, `.modulemap`, `.swift`) directly from `libashley_ffi.a` for nested enums/records without hand-written C memory management, and aligns with `NordSecurity/uniffi-bindgen-cs` (`v0.12.1+v0.32.2`) for Windows C# later | `cbindgen` + manual `repr(C)` or JSON snapshots - either high C boilerplate/free-management or duplicated Swift/C# mirror types. `cdylib` - adds link/runtime complexity with no benefit for the bundled app |
 | `pinyin` (`plain` + `heteronym`) + PinIn-style syllable graph + `nucleo-matcher` | Avoids combinatorial polyphone expansion via per-character syllable/phoneme graphs (`pinyin` crate + high-frequency overrides) while reusing `nucleo-matcher` for Latin fuzzy matching on a calibrated score scale | Hand-built subset table - misses uncommon Han characters in files and window titles. Flattening all polyphone permutations - exponential blowup |
-| SwiftPM + `bundle.sh` for `apps/macos` | SwiftPM natively compiles macOS executables; `Package.swift` stays the single source of truth and `bundle.sh` assembles and signs `Ashley.app` | `xtool` - does not support macOS targets. Hand-maintained `.xcodeproj` / XcodeGen - duplicates the target graph and drifts easily |
+| SwiftPM + `build-swift.sh` / `bundle.sh` / `sign-app.sh` for `apps/macos` | SwiftPM natively compiles macOS executables; `Package.swift` stays the single source of truth, `build-swift.sh` builds the bare binary, `bundle.sh` assembles unsigned `Ashley.app`, and `sign-app.sh` signs it | `xtool` - does not support macOS targets. Hand-maintained `.xcodeproj` / XcodeGen - duplicates the target graph and drifts easily |
 | Nightly Rust; unstable features allowed | No downstream consumers, so no compatibility obligation. Enable unstable features per crate where they genuinely help | Pinning stable - no reason to pay for it |
 | `GPL-3.0-or-later` | Single copyright holder leaves future licensing flexibility open | `AGPL-3.0-or-later` - Ashley is a local desktop launcher, not a network service, so AGPL adds no benefit. Premature CLA or dual-licensing machinery |
 | 100-year self-signed certificate + `sign-app.sh` | Gives a stable Designated Requirement (`identifier` + `certificate root`) so macOS Accessibility TCC grants survive rebuilds without a paid Apple Developer account; `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds | Ad-hoc-only signing (`cdhash` resets TCC every rebuild). Requiring paid Developer ID for local dev |
@@ -213,15 +213,15 @@ What exists:
   `Cmd+K`, on-demand `SettingsWindowController` with interactive shortcut recorder rendered from
   `SettingsSchema` (toggling `NSApp` activation policy to `.regular` while open for a Dock icon and
   standard menu bar, and back to `.accessory` on close), `ContentView`, `AshleyApp`), plus
-  `Info.plist` and scripts `build-rust.sh`, `bundle.sh`, `sign-app.sh`, and
+  `Info.plist` and scripts `build-rust.sh`, `build-swift.sh`, `bundle.sh`, `sign-app.sh`, and
   `create-signing-cert.sh`.
 - `LauncherPanel` uses `[.titled, .fullSizeContentView, .nonactivatingPanel]`, hidden title bar and
   window buttons, `hostingView.safeAreaRegions = []`, and `hostingView.sizingOptions = []`. On macOS
   26+ it embeds the SwiftUI host in `NSGlassEffectView.contentView`; on macOS 15 it keeps
   `isOpaque = true` + `.behindWindow` `NSVisualEffectView` (`popover`) so the native rim highlight,
   rounded-corner clipping, and contrast over dark windows stay intact.
-- `Makefile` drives builds, signing (`macos-signing-cert`, `macos-app`, `macos-sign`,
-  `macos-build`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
+- `Makefile` drives builds (`macos-rust` -> `macos-build` -> `macos-app` -> `macos-sign`), signing
+  (`macos-signing-cert`), LaunchServices execution (`macos-run` via `open -n`), and TCC reset
   (`macos-reset-permissions`).
 - Workspace config includes `.editorconfig`, `.envrc`, `.swift-format`, `.vscode/`, `rustfmt.toml`,
   `dprint.json`, `LICENSE`, `rust-toolchain.toml`, `flake.nix`, `flake.lock`, `deny.toml`, and
@@ -234,8 +234,8 @@ What is verified:
   for `Calculator.app`/`Finder.app` bilingual aliases, `DCSCopyTextDefinition`, window enumeration,
   file search, and TOML/JSON storage round-trips), `cargo clippy --all-targets`, `cargo fmt --all
   --check`, and `dprint check` pass with zero warnings.
-- `make macos-build` builds `apps/macos/build/lib/libashley_ffi.a`, regenerates UniFFI Swift
-  bindings, and assembles `apps/macos/build/Ashley.app`.
+- `make macos-sign` builds `apps/macos/build/lib/libashley_ffi.a`, regenerates UniFFI Swift
+  bindings, builds the bare executable, and assembles and signs `apps/macos/build/Ashley.app`.
 - `codesign --verify --verbose=2 apps/macos/build/Ashley.app` reports a valid ad-hoc signature.
 - End-to-end self-signed certificate signing (`create-signing-cert.sh` + `make macos-sign
   MACOS_SIGN_IDENTITY=auto MACOS_SIGNING_SOURCE=env`) yields Designated Requirement `identifier
@@ -264,7 +264,7 @@ cd ~/Projects/Rust/ashley
 cargo check --workspace
 cargo test --workspace
 make help
-make macos-build
+make macos-sign
 git log --oneline
 ```
 

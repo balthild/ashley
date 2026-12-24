@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# Builds the SwiftPM executable and assembles an unsigned macOS app bundle at
-# apps/macos/build/Ashley.app. `make macos-app` supplies ARCHS and
-# CONFIGURATION. The fallbacks below only apply when it is run by hand.
+# Assembles an unsigned macOS app bundle at apps/macos/build/Ashley.app from the
+# already-built SwiftPM executable. `make macos-app` runs `macos-build` first
+# and supplies ARCHS and CONFIGURATION. The fallbacks below only apply when it
+# is run by hand.
 
 set -euo pipefail
 
@@ -23,11 +24,6 @@ for arch in "${archs[@]}"; do
 	arch_flags+=(--arch "$arch")
 done
 
-swift build \
-	--package-path "$macos_dir" \
-	--configuration "$swift_config" \
-	"${arch_flags[@]}"
-
 bin_dir="$(
 	swift build \
 		--package-path "$macos_dir" \
@@ -38,7 +34,7 @@ bin_dir="$(
 
 bin_path="$bin_dir/$app_name"
 if [[ ! -x "$bin_path" ]]; then
-	echo "error: built binary not found at $bin_path" >&2
+	echo "error: built binary not found at $bin_path (run 'make macos-build' first)" >&2
 	exit 1
 fi
 

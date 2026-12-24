@@ -11,7 +11,7 @@ Core principles:
 - **Respect settled decisions**: Do not re-propose rejected alternatives recorded in
   [docs/internal/todo.md](docs/internal/todo.md) without new evidence.
 - **Hard acceptance line**: `cargo clippy --all-targets`, `cargo fmt --all --check`, `cargo test
-  --workspace`, `dprint check`, and `make macos-build` must all pass cleanly.
+  --workspace`, `dprint check`, and `make macos-sign` must all pass cleanly.
 
 ## 1. The User Decides
 
@@ -73,10 +73,10 @@ Core principles:
   `MACOS_SIGN_OPTIONS` (empty), `CARGO` (`cargo`).
 - **macOS packaging**: `apps/macos/Package.swift` is the single source of truth (no `.xcodeproj`, no
   XcodeGen, no `xtool`). `make macos-rust` builds `apps/macos/build/lib/libashley_ffi.a`. `make
-  macos-app` runs `swift build` and assembles unsigned `apps/macos/build/Ashley.app` (`Info.plist`
-  tracks `Cargo.toml`'s version and sets `LSUIElement = true`). `make macos-sign` runs
-  `Scripts/sign-app.sh` and verifies the bundle. `make macos-build` chains all three. Bare `swift
-  build` does not rebuild Rust.
+  macos-build` runs `Scripts/build-swift.sh` to compile the bare unsigned SwiftPM executable. `make
+  macos-app` runs `Scripts/bundle.sh` to assemble unsigned `apps/macos/build/Ashley.app`
+  (`Info.plist` tracks `Cargo.toml`'s version and sets `LSUIElement = true`). `make macos-sign` runs
+  `Scripts/sign-app.sh` and verifies the bundle. Bare `swift build` does not rebuild Rust.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
 - **TCC and signing**: Window switching requires macOS Accessibility permission. Ad-hoc signing

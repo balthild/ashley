@@ -159,10 +159,12 @@ against the first single-architecture slice to emit `ashley_ffiFFI.h`, `module.m
 `ashley_ffi.swift` under `apps/macos/build/generated/`. `Package.swift` declares `ashley_ffiFFI`,
 `AshleyFFI` (linking `libashley_ffi.a`), `AshleyBridge`, and the `Ashley` executable target.
 
-Assembly and signing are split into two scripts:
+Build, assembly, and signing are split into separate scripts:
 
-- `Scripts/bundle.sh` builds the SwiftPM executable, lints `Info.plist`, and assembles an unsigned
-  `apps/macos/build/Ashley.app`.
+- `Scripts/build-rust.sh` builds `libashley_ffi.a` and regenerates UniFFI Swift bindings.
+- `Scripts/build-swift.sh` compiles the bare unsigned SwiftPM executable.
+- `Scripts/bundle.sh` lints `Info.plist` and assembles an unsigned `apps/macos/build/Ashley.app`
+  from the built executable.
 - `Scripts/sign-app.sh` signs nested Mach-O executables inside-out before signing the outer bundle.
   For local iteration without a paid Apple Developer account, `Scripts/create-signing-cert.sh`
   generates a 100-year self-signed RSA-2048 code-signing certificate. Its Designated Requirement is
