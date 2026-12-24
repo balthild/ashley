@@ -247,8 +247,8 @@ final class LauncherController {
 		let menuWasOpen = actionMenuWasOpenOnPanelMouseDown
 		actionMenuWasOpenOnPanelMouseDown = false
 		switch action {
-		case .confirm:
-			dispatch(.confirm(nowSecs: Self.nowSecs()))
+		case .triggerAction(let actionId):
+			dispatch(.triggerAction(actionId: actionId, nowSecs: Self.nowSecs()))
 		case .toggleActionMenu:
 			if menuWasOpen {
 				if viewState.actionMenu.open {
@@ -256,10 +256,6 @@ final class LauncherController {
 				}
 			} else {
 				dispatch(.toggleActionMenu)
-			}
-		case .cancel:
-			if viewState.actionMenu.open {
-				dispatch(.cancel)
 			}
 		}
 	}

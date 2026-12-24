@@ -1300,32 +1300,21 @@ impl LauncherState {
 	}
 
 	fn build_footer_hints(&self) -> Vec<FooterHint> {
-		if self.action_menu_open {
-			return vec![
-				FooterHint {
-					action: FooterAction::Confirm,
-					key: "↩".into(),
-					label: "Run Action".into(),
-				},
-				FooterHint {
-					action: FooterAction::Cancel,
-					key: "Esc".into(),
-					label: "Close Actions".into(),
-				},
-			];
-		}
-
 		let mut hints = Vec::new();
 		if let Some(primary) = self.available_actions().into_iter().next() {
 			hints.push(FooterHint {
-				action: FooterAction::Confirm,
+				action: FooterAction::TriggerAction {
+					action_id: primary.id,
+				},
 				key: "↩".into(),
 				label: primary.title,
+				active: false,
 			});
 			hints.push(FooterHint {
 				action: FooterAction::ToggleActionMenu,
 				key: "⌘K".into(),
 				label: "Actions".into(),
+				active: self.action_menu_open,
 			});
 		}
 		hints
@@ -3597,5 +3586,68 @@ mod tests {
 		});
 		assert_eq!(view.results[0].title, "System Settings");
 		assert_eq!(view.results[1].title, "Ashley Settings");
+	}
+
+	#[test]
+	fn action_menu_keeps_footer_hints_and_marks_actions_button_active() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 102,
+		});
+
+		assert_eq!(
+			view.footer_hints,
+			vec![
+				FooterHint {
+					action: FooterAction::TriggerAction {
+						action_id: ACTION_LAUNCH_APP.into(),
+					},
+					key: "↩".into(),
+					label: "Launch Application".into(),
+					active: false,
+				},
+				FooterHint {
+					action: FooterAction::ToggleActionMenu,
+					key: "⌘K".into(),
+					label: "Actions".into(),
+					active: false,
+				},
+			]
+		);
+
+		let (open_view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(open_view.action_menu.open);
+		assert_eq!(
+			open_view.footer_hints,
+			vec![
+				FooterHint {
+					action: FooterAction::TriggerAction {
+						action_id: ACTION_LAUNCH_APP.into(),
+					},
+					key: "↩".into(),
+					label: "Launch Application".into(),
+					active: false,
+				},
+				FooterHint {
+					action: FooterAction::ToggleActionMenu,
+					key: "⌘K".into(),
+					label: "Actions".into(),
+					active: true,
+				},
+			]
+		);
+
+		let (closed_view, _) = state.step(InputEvent::Cancel);
+		assert!(!closed_view.action_menu.open);
+		assert_eq!(closed_view.footer_hints, view.footer_hints);
 	}
 }

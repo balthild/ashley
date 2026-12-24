@@ -136,12 +136,13 @@ pub struct ActionMenuView {
 /// Semantic action triggered when activating a [`FooterHint`] button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FooterAction {
-	/// Executes the selected item's primary action or active menu action.
-	Confirm,
+	/// Executes a specific action by its stable [`ActionItem::id`].
+	TriggerAction {
+		/// Stable action identifier returned in [`crate::event::InputEvent::TriggerAction`].
+		action_id: String,
+	},
 	/// Toggles the context action menu overlay.
 	ToggleActionMenu,
-	/// Closes the context action menu overlay.
-	Cancel,
 }
 
 /// Keycap + label pair displayed in the launcher status footer.
@@ -149,10 +150,12 @@ pub enum FooterAction {
 pub struct FooterHint {
 	/// Semantic action dispatched when clicked.
 	pub action: FooterAction,
-	/// Keycap text (for example, `"↩"`, `"⌘K"`, `"Esc"`).
+	/// Keycap text (for example, `"↩"`, `"⌘K"`).
 	pub key: String,
 	/// Short action description.
 	pub label: String,
+	/// Whether the button should render in its active/pressed state (for example, while its menu is open).
+	pub active: bool,
 }
 
 /// Complete declarative view snapshot rendered by native platform shells.

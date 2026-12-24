@@ -253,7 +253,7 @@ private struct FooterHintButton: View {
 			}
 			.fixedSize(horizontal: true, vertical: false)
 		}
-		.buttonStyle(FooterHintButtonStyle(isHovered: isHovered))
+		.buttonStyle(FooterHintButtonStyle(isHovered: isHovered, isActive: hint.active))
 		.onHover { hovering in
 			isHovered = hovering
 		}
@@ -267,10 +267,11 @@ private struct FooterHintButton: View {
 
 private struct FooterHintButtonStyle: ButtonStyle {
 	let isHovered: Bool
+	let isActive: Bool
 
 	func makeBody(configuration: Configuration) -> some View {
 		let fill: Color =
-			if configuration.isPressed {
+			if configuration.isPressed || isActive {
 				PanelPalette.pressedFill
 			} else if isHovered {
 				PanelPalette.hoverFill
