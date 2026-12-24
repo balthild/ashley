@@ -88,12 +88,6 @@ struct ContentView: View {
 				}
 			)
 			.frame(maxWidth: .infinity)
-
-			if view.windowTier == .compact {
-				Text("v\(AshleyVersion.string)")
-					.font(.system(size: 11, design: .monospaced))
-					.foregroundStyle(PanelPalette.tertiaryText)
-			}
 		}
 		.padding(.horizontal, 16)
 		.frame(height: LauncherPanel.searchBarHeight)
