@@ -34,9 +34,13 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `.accessory` app does not reliably receive `windowDidResignKey` when clicking another app
   (especially the already-frontmost app or Desktop), `AppDelegate` pairs `windowDidResignKey` with
   visible-only global/local mouse-down monitors and
-  `NSWorkspace.didActivateApplicationNotification`. The mouse monitor skips external floating
-  overlays (`kCGWindowLayer > 0`) while a search field has active IME marked text so clicking a
-  candidate window never dismisses the panel.
+  `NSWorkspace.didActivateApplicationNotification`. Do not replace these monitors with a full-screen
+  transparent click-catcher window: WindowServer still delivers and decodes the full mouse-move
+  stream on `NSEventThread` even when `ignoresMouseEvents = true`. The mouse monitor skips external
+  floating overlays (`kCGWindowLayer > 0`) while a search field has active IME marked text so
+  clicking a candidate window never dismisses the panel. As a known caveat (tracked in
+  [todo.md](todo.md)), any third-party transparent click-through overlay with `alpha > 0` and
+  `kCGWindowLayer > 0` under the pointer can also match this check during active IME composition.
 
 ## CJK IME, Input Sources, and Settings Window
 
@@ -139,6 +143,14 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   and executes `Effect::EjectDisk` / `Effect::EjectAllDisks` off the main thread via
   `/usr/sbin/diskutil eject` (which resolves APFS containers back to their physical store or disk
   image and deduplicates sibling volumes sharing a whole disk).
+- **Directory monitoring constraint (future watchers)**: Ashley does not run live filesystem
+  watchers yet. Any future directory watcher (for example, auto-refreshing `/Applications` or a
+  persistent file index) must use `FSEvents` rather than `open()` + `DispatchSource`, because
+  `open()` + `DispatchSource` hangs on File Provider directories (such as iCloud Drive or
+  `~/Library/CloudStorage`). Account for `FSEvents` semantics when designing watchers: `rename(2)`
+  emits `Renamed` on both old and new paths, moves to Trash emit a single `Renamed` whose target no
+  longer exists on disk (batched for multi-file drags), and callbacks arrive after `rename(2)` has
+  already completed on disk.
 
 ## System Dictionary
 
