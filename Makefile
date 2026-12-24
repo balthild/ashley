@@ -14,16 +14,17 @@ MACOS_ARCHS     ?= arm64
 
 # Signing.
 #
-#   MACOS_SIGN_IDENTITY=-        ad-hoc (default). No setup required, but the
-#                                cdhash changes on every rebuild and resets TCC
-#                                grants.
-#   MACOS_SIGN_IDENTITY=auto     sign with the self-signed certificate so the
-#                                Designated Requirement (and TCC grants) stay
-#                                stable across rebuilds. Fetch it using
-#                                MACOS_SIGNING_SOURCE:
-#                                  op   (default) 1Password item MACOS_OP_ITEM_REF
-#                                  env  $SIGNING_P12_BASE64 + $SIGNING_P12_PASSWORD
-#   MACOS_SIGN_IDENTITY=<name>   an identity already in a keychain.
+#   MACOS_SIGN_IDENTITY=-
+#     Ad-hoc (default). No setup required, but the cdhash changes on every
+#     rebuild and resets TCC grants.
+#   MACOS_SIGN_IDENTITY=auto
+#     Sign with the self-signed certificate so the Designated Requirement (and
+#     TCC grants) stay stable across rebuilds. Fetch it using
+#     MACOS_SIGNING_SOURCE:
+#       - op (default): 1Password item MACOS_OP_ITEM_REF
+#       - env: $SIGNING_P12_BASE64 + $SIGNING_P12_PASSWORD
+#   MACOS_SIGN_IDENTITY=<name>
+#     An identity already in a keychain.
 #
 # MACOS_SIGN_OPTIONS carries extra codesign flags and is empty by default.
 # Pass MACOS_SIGN_OPTIONS='--options runtime --timestamp' for Developer ID builds.
