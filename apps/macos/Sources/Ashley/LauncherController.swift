@@ -54,6 +54,7 @@ final class LauncherController {
 	/// Maximum time `showPanel()` waits for a fresh window enumeration before
 	/// falling back to synchronous `CGWindowList` pruning and showing the panel.
 	private static let showRefreshBudget: Duration = .milliseconds(45)
+	private static let logger = Logger(subsystem: "com.balthild.ashley", category: "disks")
 
 	private let session: LauncherSession
 	private let dictionaryWorker = DictionaryLookupWorker()
@@ -67,7 +68,9 @@ final class LauncherController {
 	private var refreshAppsTask: Task<Void, Never>?
 	private var refreshSystemSettingsTask: Task<Void, Never>?
 	private var refreshWindowsTask: Task<Void, Never>?
+	private var refreshDisksTask: Task<Void, Never>?
 	private var pendingShowTask: Task<Void, Never>?
+	private var workspaceVolumeObservers: [NSObjectProtocol] = []
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
 
@@ -90,13 +93,25 @@ final class LauncherController {
 	}
 
 	/// Performs initial discovery of installed applications, system settings, open windows,
-	/// and input sources, and pre-warms offline dictionary indices in the background.
+	/// removable disks, and input sources, and pre-warms offline dictionary indices in the background.
 	func bootstrapIndex() {
+		installVolumeObservers()
 		refreshInputSources()
 		refreshApps()
 		refreshSystemSettings()
 		refreshWindows()
+		refreshDisks()
 		dictionaryWorker.warmUp()
+	}
+
+	/// Stops workspace observers and cancels background refresh tasks before termination.
+	func stopMonitoring() {
+		for observer in workspaceVolumeObservers {
+			NSWorkspace.shared.notificationCenter.removeObserver(observer)
+		}
+		workspaceVolumeObservers.removeAll()
+		refreshDisksTask?.cancel()
+		refreshDisksTask = nil
 	}
 
 	/// Refreshes the list of enabled macOS keyboard input sources for Settings.
@@ -236,6 +251,27 @@ final class LauncherController {
 			refreshApps()
 			refreshSystemSettings()
 			refreshWindows()
+			refreshDisks()
+
+		case .refreshDisks:
+			refreshDisks()
+
+		case .ejectDisk, .ejectAllDisks:
+			Task { @MainActor [weak self] in
+				let errorDetail: String? = await Task.detached(priority: .userInitiated) {
+					do {
+						try platformExecuteEffect(effect: effect)
+						return nil
+					} catch {
+						return error.localizedDescription
+					}
+				}.value
+				if let errorDetail {
+					Self.logger.error("Disk eject failed: \(errorDetail, privacy: .public)")
+					NSSound.beep()
+				}
+				self?.refreshDisks()
+			}
 
 		case .fetchExchangeRates:
 			fetchExchangeRates()
@@ -448,6 +484,37 @@ final class LauncherController {
 				return
 			}
 			self.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
+		}
+	}
+
+	private func refreshDisks() {
+		IconCache.shared.invalidateVolumes()
+		refreshDisksTask?.cancel()
+		refreshDisksTask = Task { @MainActor [weak self] in
+			let items = await Task.detached(priority: .userInitiated) {
+				platformEnumerateEjectableDisks()
+			}.value
+			guard !Task.isCancelled else { return }
+			self?.dispatch(.disksUpdated(items: items, nowSecs: Self.nowSecs()))
+		}
+	}
+
+	private func installVolumeObservers() {
+		guard workspaceVolumeObservers.isEmpty else { return }
+		let center = NSWorkspace.shared.notificationCenter
+		let names: [NSNotification.Name] = [
+			NSWorkspace.didMountNotification,
+			NSWorkspace.didUnmountNotification,
+			NSWorkspace.didRenameVolumeNotification,
+		]
+		for name in names {
+			let observer = center.addObserver(forName: name, object: nil, queue: .main) {
+				[weak self] _ in
+				MainActor.assumeIsolated {
+					self?.refreshDisks()
+				}
+			}
+			workspaceVolumeObservers.append(observer)
 		}
 	}
 

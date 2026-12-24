@@ -129,6 +129,13 @@ pub enum InputEvent {
 		/// Optional error message when lookup failed.
 		error: Option<String>,
 	},
+	/// Platform adapter refreshed the list of mounted removable/ejectable disks.
+	DisksUpdated {
+		/// Currently mounted removable drives, external disks, and virtual disk images.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter refreshed the list of enabled OS keyboard input sources.
 	InputSourcesUpdated {
 		/// Selectable keyboard layouts and input methods reported by the OS.

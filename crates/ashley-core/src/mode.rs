@@ -1,9 +1,9 @@
 //! Prefix-triggered launcher modes.
 //!
 //! Modes such as default search, window switching (`w` + Space), file search
-//! (`f` + Space), and dictionary lookup (`d` + Space) control query parsing,
-//! active providers, placeholder copy, and whether the split detail pane is
-//! shown.
+//! (`f` + Space), dictionary lookup (`d` + Space), and disk ejection
+//! (`e` + Space) control query parsing, active providers, placeholder copy,
+//! and whether the split detail pane is shown.
 
 /// Active interaction mode of the launcher.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -17,6 +17,8 @@ pub enum ModeId {
 	FileSearch,
 	/// Offline dictionary lookup triggered by the configured prefix (default `"d"`) + Space.
 	Dictionary,
+	/// Removable disk ejection triggered by the configured prefix (default `"e"`) + Space.
+	Eject,
 }
 
 /// Declarative metadata describing a launcher mode.
@@ -66,6 +68,13 @@ impl ModeId {
 				enables_split_detail: true,
 				show_row_badges: false,
 			},
+			Self::Eject => ModeSpec {
+				id: Self::Eject,
+				pill: Some("Eject".into()),
+				placeholder: "Search ejectable disks…".into(),
+				enables_split_detail: false,
+				show_row_badges: false,
+			},
 		}
 	}
 }
@@ -79,6 +88,7 @@ pub fn parse_prefix<'a>(
 	window_prefix: &str,
 	file_prefix: &str,
 	dictionary_prefix: &str,
+	eject_prefix: &str,
 ) -> Option<(ModeId, &'a str)> {
 	if let Some(rest) = strip_mode_prefix(raw_query, window_prefix) {
 		return Some((ModeId::Windows, rest));
@@ -88,6 +98,9 @@ pub fn parse_prefix<'a>(
 	}
 	if let Some(rest) = strip_mode_prefix(raw_query, dictionary_prefix) {
 		return Some((ModeId::Dictionary, rest));
+	}
+	if let Some(rest) = strip_mode_prefix(raw_query, eject_prefix) {
+		return Some((ModeId::Eject, rest));
 	}
 	None
 }
@@ -106,31 +119,41 @@ mod tests {
 	#[test]
 	fn parses_configured_mode_prefixes() {
 		assert_eq!(
-			parse_prefix("w ", "w", "f", "d"),
+			parse_prefix("w ", "w", "f", "d", "e"),
 			Some((ModeId::Windows, ""))
 		);
 		assert_eq!(
-			parse_prefix("w safari", "w", "f", "d"),
+			parse_prefix("w safari", "w", "f", "d", "e"),
 			Some((ModeId::Windows, "safari"))
 		);
-		assert_eq!(parse_prefix("w", "w", "f", "d"), None);
-		assert_eq!(parse_prefix("window", "w", "f", "d"), None);
+		assert_eq!(parse_prefix("w", "w", "f", "d", "e"), None);
+		assert_eq!(parse_prefix("window", "w", "f", "d", "e"), None);
 		assert_eq!(
-			parse_prefix("f ", "w", "f", "d"),
+			parse_prefix("f ", "w", "f", "d", "e"),
 			Some((ModeId::FileSearch, ""))
 		);
 		assert_eq!(
-			parse_prefix("f readme", "w", "f", "d"),
+			parse_prefix("f readme", "w", "f", "d", "e"),
 			Some((ModeId::FileSearch, "readme"))
 		);
 		assert_eq!(
-			parse_prefix("d serendipity", "w", "f", "d"),
+			parse_prefix("d serendipity", "w", "f", "d", "e"),
 			Some((ModeId::Dictionary, "serendipity"))
 		);
-		assert_eq!(parse_prefix("f", "w", "f", "d"), None);
-		assert_eq!(parse_prefix("finder", "w", "f", "d"), None);
 		assert_eq!(
-			parse_prefix("? hello", "w", "?", "d"),
+			parse_prefix("e ", "w", "f", "d", "e"),
+			Some((ModeId::Eject, ""))
+		);
+		assert_eq!(
+			parse_prefix("e usb", "w", "f", "d", "e"),
+			Some((ModeId::Eject, "usb"))
+		);
+		assert_eq!(parse_prefix("e", "w", "f", "d", "e"), None);
+		assert_eq!(parse_prefix("eject", "w", "f", "d", "e"), None);
+		assert_eq!(parse_prefix("f", "w", "f", "d", "e"), None);
+		assert_eq!(parse_prefix("finder", "w", "f", "d", "e"), None);
+		assert_eq!(
+			parse_prefix("? hello", "w", "?", "d", "e"),
 			Some((ModeId::FileSearch, "hello"))
 		);
 	}

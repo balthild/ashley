@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 
 use ashley_core::Effect;
 
+use crate::macos::disks::{eject_all_disks, eject_disk};
 use crate::macos::input_source::{restore_input_source, select_input_source};
 use crate::macos::windows::{WindowSwitchError, focus_window};
 
@@ -58,8 +59,15 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 			expected_current_source_id,
 		} => restore_input_source(previous_source_id, expected_current_source_id)
 			.map_err(|err| EffectError::Failed(err.to_string())),
+		Effect::EjectDisk {
+			mount_point,
+			bsd_name,
+		} => eject_disk(mount_point, bsd_name.as_deref())
+			.map_err(|err| EffectError::Failed(err.to_string())),
+		Effect::EjectAllDisks => eject_all_disks().map_err(|err| EffectError::Failed(err.to_string())),
 		Effect::QueryDictionary { .. }
 		| Effect::SearchFiles { .. }
+		| Effect::RefreshDisks
 		| Effect::RefreshIndex
 		| Effect::FetchExchangeRates
 		| Effect::HidePanel

@@ -314,7 +314,7 @@ final class LauncherPanel: NSPanel {
 			return
 		}
 		switch view.results[idx].kind {
-		case .app, .file:
+		case .app, .file, .disk:
 			controller.dispatch(.triggerAction(actionId: "path.copy", nowSecs: now))
 		case .window:
 			controller.dispatch(.triggerAction(actionId: "item.copy_title", nowSecs: now))

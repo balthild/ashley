@@ -44,6 +44,8 @@ pub enum RowKind {
 	Command,
 	/// OS system settings pane or sub-section.
 	SystemSetting,
+	/// Removable disk, external drive, or mounted disk image.
+	Disk,
 	/// Dictionary entry headword.
 	DictionaryEntry,
 	/// Inline calculator evaluation result.

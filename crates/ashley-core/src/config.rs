@@ -124,6 +124,8 @@ pub struct Config {
 	pub file_mode_prefix: String,
 	/// Prefix keyword (without whitespace) followed by Space to enter dictionary mode.
 	pub dictionary_mode_prefix: String,
+	/// Prefix keyword (without whitespace) followed by Space to enter disk ejection mode.
+	pub eject_mode_prefix: String,
 	/// Optional fuzzy-sound pinyin rules.
 	pub fuzzy_pinyin: FuzzyPinyinConfig,
 	/// Root directories scanned for files in file-search mode.
@@ -149,6 +151,7 @@ impl Default for Config {
 			window_mode_prefix: "w".into(),
 			file_mode_prefix: "f".into(),
 			dictionary_mode_prefix: "d".into(),
+			eject_mode_prefix: "e".into(),
 			fuzzy_pinyin: FuzzyPinyinConfig::default(),
 			search_paths: vec!["~".into()],
 			excluded_paths: vec![".git".into(), "node_modules".into(), "target".into()],
@@ -377,6 +380,13 @@ impl Config {
 									kind: SettingKind::Text,
 									value: SettingValue::Text(self.dictionary_mode_prefix.clone()),
 								},
+								SettingField {
+									key: "general.eject_mode_prefix".into(),
+									label: "Eject Disks Prefix".into(),
+									description: "Keyword followed by Space to enter disk ejection mode.".into(),
+									kind: SettingKind::Text,
+									value: SettingValue::Text(self.eject_mode_prefix.clone()),
+								},
 							],
 						},
 						SettingSection {
@@ -603,6 +613,7 @@ impl Config {
 					&[
 						(&self.file_mode_prefix, "file prefix"),
 						(&self.dictionary_mode_prefix, "dictionary prefix"),
+						(&self.eject_mode_prefix, "eject prefix"),
 					],
 				)?;
 				self.window_mode_prefix = v;
@@ -614,6 +625,7 @@ impl Config {
 					&[
 						(&self.window_mode_prefix, "window prefix"),
 						(&self.dictionary_mode_prefix, "dictionary prefix"),
+						(&self.eject_mode_prefix, "eject prefix"),
 					],
 				)?;
 				self.file_mode_prefix = v;
@@ -625,9 +637,22 @@ impl Config {
 					&[
 						(&self.window_mode_prefix, "window prefix"),
 						(&self.file_mode_prefix, "file prefix"),
+						(&self.eject_mode_prefix, "eject prefix"),
 					],
 				)?;
 				self.dictionary_mode_prefix = v;
+			}
+			("general.eject_mode_prefix", SettingValue::Text(v)) => {
+				validate_mode_prefix(
+					key,
+					&v,
+					&[
+						(&self.window_mode_prefix, "window prefix"),
+						(&self.file_mode_prefix, "file prefix"),
+						(&self.dictionary_mode_prefix, "dictionary prefix"),
+					],
+				)?;
+				self.eject_mode_prefix = v;
 			}
 			("appearance.panel_width", SettingValue::Int(v)) => {
 				if !(MIN_PANEL_WIDTH as i32..=MAX_PANEL_WIDTH as i32).contains(&v) {
@@ -685,6 +710,7 @@ impl Config {
 				| "general.window_mode_prefix"
 				| "general.file_mode_prefix"
 				| "general.dictionary_mode_prefix"
+				| "general.eject_mode_prefix"
 				| "appearance.panel_width"
 				| "appearance.density"
 				| "appearance.font_size"
@@ -717,13 +743,19 @@ impl Config {
 		self.window_mode_prefix = normalize_mode_prefix(&self.window_mode_prefix, "w");
 		self.file_mode_prefix = normalize_mode_prefix(&self.file_mode_prefix, "f");
 		self.dictionary_mode_prefix = normalize_mode_prefix(&self.dictionary_mode_prefix, "d");
-		if self.window_mode_prefix == self.file_mode_prefix
-			|| self.window_mode_prefix == self.dictionary_mode_prefix
-			|| self.file_mode_prefix == self.dictionary_mode_prefix
-		{
+		self.eject_mode_prefix = normalize_mode_prefix(&self.eject_mode_prefix, "e");
+		let prefixes = [
+			self.window_mode_prefix.as_str(),
+			self.file_mode_prefix.as_str(),
+			self.dictionary_mode_prefix.as_str(),
+			self.eject_mode_prefix.as_str(),
+		];
+		let unique: HashSet<&str> = prefixes.into_iter().collect();
+		if unique.len() != prefixes.len() {
 			self.window_mode_prefix = "w".into();
 			self.file_mode_prefix = "f".into();
 			self.dictionary_mode_prefix = "d".into();
+			self.eject_mode_prefix = "e".into();
 		}
 	}
 }
@@ -806,6 +838,19 @@ mod tests {
 			.apply_setting("general.window_mode_prefix", SettingValue::Text("f".into()))
 			.unwrap_err();
 		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
+		let err = config
+			.apply_setting("general.eject_mode_prefix", SettingValue::Text("w".into()))
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::InvalidValue { .. }));
+
+		config
+			.apply_setting(
+				"general.eject_mode_prefix",
+				SettingValue::Text("eject".into()),
+			)
+			.unwrap();
+		assert_eq!(config.eject_mode_prefix, "eject");
 
 		for invalid in ["", " ", "f ", " f", "f s", "f\ts"] {
 			let err = config

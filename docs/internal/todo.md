@@ -12,6 +12,9 @@ details live in [architecture.md](architecture.md) and [macos.md](macos.md).
     `Effect::OpenUrl`.
   - Window enumeration via `EnumWindows` with `DWMWA_CLOAKED` filtering, activated via `ShowWindow`
     and `SetForegroundWindow`.
+  - Removable drive and virtual disk image discovery and safe ejection (`CM_Request_Device_Eject` /
+    `IOCTL_STORAGE_EJECT_MEDIA`) feeding `InputEvent::DisksUpdated` and `Effect::EjectDisk` /
+    `Effect::EjectAllDisks`.
   - Application and file icon extraction.
 - **WinUI 3 shell**:
   - Thin native shell over `ViewState` / `InputEvent` / `Effect` using

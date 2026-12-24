@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 	func applicationWillTerminate(_ notification: Notification) {
 		stopOutsideDismissMonitoring()
+		controller.stopMonitoring()
 		if controller.viewState.visible {
 			controller.hidePanel()
 		}

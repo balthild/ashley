@@ -260,6 +260,7 @@ mod tests {
 		assert_eq!(partial.window_mode_prefix, "w");
 		assert_eq!(partial.file_mode_prefix, "f");
 		assert_eq!(partial.dictionary_mode_prefix, "d");
+		assert_eq!(partial.eject_mode_prefix, "e");
 
 		// Out-of-range persisted panel widths are clamped on load.
 		fs::write(&config_path, "panel_width = 5000\n").unwrap();

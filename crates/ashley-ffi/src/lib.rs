@@ -166,6 +166,22 @@ pub fn platform_enumerate_windows() -> Vec<IndexRecord> {
 	}
 }
 
+/// Enumerates currently mounted removable disks, external drives, and virtual disk images.
+#[uniffi::export]
+pub fn platform_enumerate_ejectable_disks() -> Vec<IndexRecord> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::disks::enumerate_ejectable_disks()
+			.into_iter()
+			.map(Into::into)
+			.collect()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		Vec::new()
+	}
+}
+
 /// Returns live OS window identifiers via a fast, non-blocking snapshot.
 ///
 /// Returns `None` when the platform cannot produce a fast window-ID snapshot,
@@ -324,7 +340,8 @@ pub fn platform_save_config(config: Config) -> Result<(), PlatformError> {
 }
 
 /// Executes OS-level side effects (`LaunchApp`, `FocusWindow`, `OpenFile`, `OpenUrl`,
-/// `RevealFile`, `CopyText`, `SelectInputSource`, `RestoreInputSource`) via `ashley-platform`.
+/// `RevealFile`, `CopyText`, `EjectDisk`, `EjectAllDisks`, `SelectInputSource`,
+/// `RestoreInputSource`) via `ashley-platform`.
 #[uniffi::export]
 pub fn platform_execute_effect(effect: Effect) -> Result<(), PlatformError> {
 	#[cfg(target_os = "macos")]

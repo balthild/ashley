@@ -34,6 +34,7 @@ const ACTION_OPEN_FILE: &str = "file.open";
 const ACTION_OPEN_SYSTEM_SETTING: &str = "system_setting.open";
 const ACTION_COPY_URL: &str = "url.copy";
 const ACTION_RUN_COMMAND: &str = "command.run";
+const ACTION_EJECT_DISK: &str = "disk.eject";
 const ACTION_COPY_HEADWORD: &str = "dict.copy_headword";
 const ACTION_COPY_DEFINITION: &str = "dict.copy_definition";
 const ACTION_CALC_COPY_RESULT: &str = "calc.copy_result";
@@ -223,12 +224,18 @@ impl LauncherState {
 			None
 		};
 
+		let placeholder = if self.mode == ModeId::Eject && !self.index.has_disks() {
+			"No ejectable disks".into()
+		} else {
+			spec.placeholder
+		};
+
 		ViewState {
 			visible: self.visible,
 			mode: self.mode,
 			mode_pill: spec.pill,
 			query: self.query.clone(),
-			placeholder: spec.placeholder,
+			placeholder,
 			results,
 			selected_index,
 			detail_pane,
@@ -337,6 +344,7 @@ impl LauncherState {
 				self.history_cursor = None;
 				self.selection_pinned_by_user = false;
 				self.clear_mode_async_state();
+				self.dispatch_mode_query(&mut effects);
 				self.recompute_entries(now_secs);
 			}
 			InputEvent::ToggleActionMenu => {
@@ -436,6 +444,13 @@ impl LauncherState {
 					self.dict_entries = entries;
 					self.dict_error = error;
 					self.recompute_entries(self.last_now_secs);
+				}
+			}
+			InputEvent::DisksUpdated { items, now_secs } => {
+				self.last_now_secs = now_secs;
+				self.index.set_disks(items);
+				if self.mode == ModeId::Eject {
+					self.recompute_entries(now_secs);
 				}
 			}
 			InputEvent::InputSourcesUpdated { sources } => {
@@ -557,6 +572,7 @@ impl LauncherState {
 				&self.config.window_mode_prefix,
 				&self.config.file_mode_prefix,
 				&self.config.dictionary_mode_prefix,
+				&self.config.eject_mode_prefix,
 			) {
 			self.mode = target_mode;
 			self.query = remainder.to_owned();
@@ -568,7 +584,7 @@ impl LauncherState {
 
 		self.query = text;
 		match self.mode {
-			ModeId::Default | ModeId::Windows => {
+			ModeId::Default | ModeId::Windows | ModeId::Eject => {
 				self.recompute_entries(now_secs);
 			}
 			ModeId::FileSearch | ModeId::Dictionary => {
@@ -582,6 +598,9 @@ impl LauncherState {
 		let trimmed = self.query.trim().to_owned();
 		match self.mode {
 			ModeId::Default | ModeId::Windows => {}
+			ModeId::Eject => {
+				effects.push(Effect::RefreshDisks);
+			}
 			ModeId::FileSearch => {
 				let req_id = self.alloc_request_id();
 				self.latest_file_request_id = req_id;
@@ -709,6 +728,12 @@ impl LauncherState {
 			ModeId::Windows => self
 				.index
 				.search_windows(&self.query, match_config, &self.frecency, now_secs, limit)
+				.into_iter()
+				.map(ActiveEntry::Indexed)
+				.collect(),
+			ModeId::Eject => self
+				.index
+				.search_disks(&self.query, match_config, &self.frecency, now_secs, limit)
 				.into_iter()
 				.map(ActiveEntry::Indexed)
 				.collect(),
@@ -841,6 +866,11 @@ impl LauncherState {
 					}
 					actions
 				}
+				ItemPayload::Disk { .. } => vec![
+					action(ACTION_EJECT_DISK, "Eject Disk", Some("↩")),
+					action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
+					action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
+				],
 			},
 			ActiveEntry::Dictionary(_) => vec![
 				action(ACTION_COPY_DEFINITION, "Copy Definition", Some("↩")),
@@ -947,9 +977,29 @@ impl LauncherState {
 						}
 					}
 					(
+						ACTION_EJECT_DISK,
+						ItemPayload::Disk {
+							mount_point,
+							bsd_name,
+							..
+						},
+					) => {
+						self.frecency.record_use(&record.id, now_secs);
+						self.restore_input_source_if_needed(effects);
+						effects.push(Effect::EjectDisk {
+							mount_point: mount_point.clone(),
+							bsd_name: bsd_name.clone(),
+						});
+						effects.push(Effect::PersistFrecency);
+						self.hide_after_confirm(effects);
+					}
+					(
 						ACTION_REVEAL_PATH,
 						ItemPayload::App { path, .. }
 						| ItemPayload::File { path, .. }
+						| ItemPayload::Disk {
+							mount_point: path, ..
+						}
 						| ItemPayload::SystemSetting {
 							path: Some(path), ..
 						},
@@ -965,6 +1015,9 @@ impl LauncherState {
 						ACTION_COPY_PATH,
 						ItemPayload::App { path, .. }
 						| ItemPayload::File { path, .. }
+						| ItemPayload::Disk {
+							mount_point: path, ..
+						}
 						| ItemPayload::SystemSetting {
 							path: Some(path), ..
 						},
@@ -1006,6 +1059,11 @@ impl LauncherState {
 							"refresh_index" => {
 								self.restore_input_source_if_needed(effects);
 								effects.push(Effect::RefreshIndex);
+								self.hide_after_confirm(effects);
+							}
+							"eject_all_disks" => {
+								self.restore_input_source_if_needed(effects);
+								effects.push(Effect::EjectAllDisks);
 								self.hide_after_confirm(effects);
 							}
 							_ => {}
@@ -1103,7 +1161,7 @@ impl LauncherState {
 			ModeId::Dictionary => {
 				self.record_active_dictionary_lookup(effects);
 			}
-			ModeId::Windows | ModeId::FileSearch => {}
+			ModeId::Windows | ModeId::FileSearch | ModeId::Eject => {}
 		}
 	}
 
@@ -1163,7 +1221,7 @@ impl LauncherState {
 		}
 
 		match self.mode {
-			ModeId::Default | ModeId::Windows => None,
+			ModeId::Default | ModeId::Windows | ModeId::Eject => None,
 			ModeId::Dictionary => {
 				if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry() {
 					return Some(DetailPane::Dictionary {
@@ -1313,6 +1371,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool) -> ResultRow {
 				ItemKind::File => (RowKind::File, "File"),
 				ItemKind::Command => (RowKind::Command, "Command"),
 				ItemKind::SystemSetting => (RowKind::SystemSetting, "System Settings"),
+				ItemKind::Disk => (RowKind::Disk, "Disk"),
 			};
 			ResultRow {
 				id: hit.record.id.clone(),
@@ -3182,5 +3241,194 @@ mod tests {
 				Effect::HidePanel,
 			]
 		);
+	}
+
+	fn disk_record(
+		title: &str,
+		mount_point: &str,
+		kind_label: &str,
+		aliases: &[&str],
+	) -> IndexRecord {
+		IndexRecord {
+			id: format!("disk:{mount_point}"),
+			kind: ItemKind::Disk,
+			title: title.into(),
+			subtitle: Some(format!("{kind_label} · {mount_point}")),
+			aliases: aliases.iter().map(|s| (*s).to_owned()).collect(),
+			icon_key: format!("volume:{mount_point}"),
+			payload: ItemPayload::Disk {
+				mount_point: mount_point.into(),
+				bsd_name: Some("disk4s1".into()),
+				whole_disk: Some("disk4".into()),
+				kind_label: kind_label.into(),
+				size_bytes: Some(1_000_000_000),
+			},
+		}
+	}
+
+	#[test]
+	fn default_mode_runs_eject_all_disks_command() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		// Match by English title.
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "eject all".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.mode, ModeId::Default);
+		assert_eq!(view.results[0].id, "cmd:eject-all-disks");
+		assert_eq!(view.results[0].title, "Eject All Disks");
+		assert_eq!(view.results[0].badge.as_deref(), Some("Command"));
+
+		// Match by Chinese alias.
+		let (zh_view, _) = state.step(InputEvent::QueryChanged {
+			text: "tanchu".into(),
+			now_secs: 102,
+		});
+		assert_eq!(zh_view.results[0].id, "cmd:eject-all-disks");
+
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 103 });
+		assert!(!view.visible);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::PersistFrecency,
+				Effect::PersistHistory,
+				Effect::EjectAllDisks,
+				Effect::HidePanel,
+			]
+		);
+		assert_eq!(
+			state.frecency().get("cmd:eject-all-disks").unwrap().count,
+			1
+		);
+	}
+
+	#[test]
+	fn replay_eject_prefix_mode_filters_and_ejects_selected_disk() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+
+		// Entering Eject mode with no mounted disks shows the empty placeholder and requests a refresh.
+		let (empty_view, effects) = state.step(InputEvent::QueryChanged {
+			text: "e ".into(),
+			now_secs: 101,
+		});
+		assert_eq!(empty_view.mode, ModeId::Eject);
+		assert_eq!(empty_view.mode_pill.as_deref(), Some("Eject"));
+		assert_eq!(empty_view.placeholder, "No ejectable disks");
+		assert_eq!(empty_view.window_tier, WindowTier::Compact);
+		assert!(empty_view.results.is_empty());
+		assert_eq!(effects, vec![Effect::RefreshDisks]);
+
+		// Delivering mounted removable disks updates the open Eject mode immediately.
+		let (view, _) = state.step(InputEvent::DisksUpdated {
+			items: vec![
+				disk_record(
+					"SanDisk Extreme",
+					"/Volumes/SanDisk Extreme",
+					"External Drive",
+					&["External Drive", "外置硬盘", "USB"],
+				),
+				disk_record(
+					"Firefox",
+					"/Volumes/Firefox",
+					"Disk Image",
+					&["Disk Image", "磁盘镜像", "dmg"],
+				),
+			],
+			now_secs: 102,
+		});
+		assert_eq!(view.placeholder, "Search ejectable disks…");
+		assert_eq!(view.window_tier, WindowTier::Expanded);
+		assert_eq!(view.results.len(), 2);
+		assert!(view.results.iter().all(|r| r.badge.is_none()));
+		assert_eq!(view.results[0].kind, RowKind::Disk);
+
+		// Filtering in Eject mode does not re-emit RefreshDisks on every keystroke.
+		let (filtered, effects) = state.step(InputEvent::QueryChanged {
+			text: "dmg".into(),
+			now_secs: 103,
+		});
+		assert!(effects.is_empty());
+		assert_eq!(filtered.results.len(), 1);
+		assert_eq!(filtered.results[0].title, "Firefox");
+
+		// Action menu offers Eject Disk, Reveal in File Manager, and Copy Path.
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		let action_ids: Vec<&str> = menu_view
+			.action_menu
+			.items
+			.iter()
+			.map(|a| a.id.as_str())
+			.collect();
+		assert_eq!(
+			action_ids,
+			vec![ACTION_EJECT_DISK, ACTION_REVEAL_PATH, ACTION_COPY_PATH]
+		);
+
+		let (_, copy_effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_COPY_PATH.into(),
+			now_secs: 104,
+		});
+		assert_eq!(
+			copy_effects,
+			vec![
+				Effect::CopyText {
+					text: "/Volumes/Firefox".into(),
+				},
+				Effect::HidePanel,
+			]
+		);
+
+		// Re-open, enter Eject mode via prefix with query, and confirm ejection.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		let (view, enter_effects) = state.step(InputEvent::QueryChanged {
+			text: "e sandisk".into(),
+			now_secs: 106,
+		});
+		assert_eq!(view.mode, ModeId::Eject);
+		assert_eq!(view.query, "sandisk");
+		assert_eq!(enter_effects, vec![Effect::RefreshDisks]);
+		assert_eq!(view.results.len(), 1);
+		assert_eq!(view.results[0].title, "SanDisk Extreme");
+
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 107 });
+		assert!(!view.visible);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::EjectDisk {
+					mount_point: "/Volumes/SanDisk Extreme".into(),
+					bsd_name: Some("disk4s1".into()),
+				},
+				Effect::PersistFrecency,
+				Effect::HidePanel,
+			]
+		);
+		// Eject mode must never record its query into default-mode query history.
+		assert!(state.history().queries().is_empty());
+
+		// Backspace on empty input exits Eject mode cleanly back to Default.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 108,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::EnterMode {
+			mode: ModeId::Eject,
+			now_secs: 109,
+		});
+		let (back_view, _) = state.step(InputEvent::BackspaceOnEmpty);
+		assert_eq!(back_view.mode, ModeId::Default);
 	}
 }

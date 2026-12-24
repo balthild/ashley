@@ -173,6 +173,8 @@ pub enum ModeId {
 	FileSearch,
 	/// Offline dictionary lookup mode.
 	Dictionary,
+	/// Removable disk ejection mode.
+	Eject,
 }
 
 impl From<core::ModeId> for ModeId {
@@ -182,6 +184,7 @@ impl From<core::ModeId> for ModeId {
 			core::ModeId::Windows => Self::Windows,
 			core::ModeId::FileSearch => Self::FileSearch,
 			core::ModeId::Dictionary => Self::Dictionary,
+			core::ModeId::Eject => Self::Eject,
 		}
 	}
 }
@@ -193,6 +196,7 @@ impl From<ModeId> for core::ModeId {
 			ModeId::Windows => Self::Windows,
 			ModeId::FileSearch => Self::FileSearch,
 			ModeId::Dictionary => Self::Dictionary,
+			ModeId::Eject => Self::Eject,
 		}
 	}
 }
@@ -333,6 +337,8 @@ pub struct Config {
 	pub file_mode_prefix: String,
 	/// Prefix string that switches into dictionary mode.
 	pub dictionary_mode_prefix: String,
+	/// Prefix string that switches into disk ejection mode.
+	pub eject_mode_prefix: String,
 	/// Fuzzy-sound pinyin flags.
 	pub fuzzy_pinyin: FuzzyPinyinConfig,
 	/// Root directories searched in file mode.
@@ -358,6 +364,7 @@ impl From<core::Config> for Config {
 			window_mode_prefix: value.window_mode_prefix,
 			file_mode_prefix: value.file_mode_prefix,
 			dictionary_mode_prefix: value.dictionary_mode_prefix,
+			eject_mode_prefix: value.eject_mode_prefix,
 			fuzzy_pinyin: value.fuzzy_pinyin.into(),
 			search_paths: value.search_paths,
 			excluded_paths: value.excluded_paths,
@@ -381,6 +388,7 @@ impl From<Config> for core::Config {
 			window_mode_prefix: value.window_mode_prefix,
 			file_mode_prefix: value.file_mode_prefix,
 			dictionary_mode_prefix: value.dictionary_mode_prefix,
+			eject_mode_prefix: value.eject_mode_prefix,
 			fuzzy_pinyin: value.fuzzy_pinyin.into(),
 			search_paths: value.search_paths,
 			excluded_paths: value.excluded_paths,
@@ -595,6 +603,8 @@ pub enum ItemKind {
 	Command,
 	/// OS system settings pane or sub-section.
 	SystemSetting,
+	/// Removable disk, external drive, or mounted disk image.
+	Disk,
 }
 
 impl From<ItemKind> for core::ItemKind {
@@ -605,6 +615,7 @@ impl From<ItemKind> for core::ItemKind {
 			ItemKind::File => Self::File,
 			ItemKind::Command => Self::Command,
 			ItemKind::SystemSetting => Self::SystemSetting,
+			ItemKind::Disk => Self::Disk,
 		}
 	}
 }
@@ -617,6 +628,7 @@ impl From<core::ItemKind> for ItemKind {
 			core::ItemKind::File => Self::File,
 			core::ItemKind::Command => Self::Command,
 			core::ItemKind::SystemSetting => Self::SystemSetting,
+			core::ItemKind::Disk => Self::Disk,
 		}
 	}
 }
@@ -663,6 +675,19 @@ pub enum ItemPayload {
 		/// Filesystem bundle path (for example, a third-party `.prefPane`), when applicable.
 		path: Option<String>,
 	},
+	/// Removable disk, external drive, or mounted disk image metadata.
+	Disk {
+		/// Mounted filesystem path (for example, `"/Volumes/Backup"`).
+		mount_point: String,
+		/// Optional OS device identifier (for example, `"disk4s1"` on macOS).
+		bsd_name: Option<String>,
+		/// Optional whole-disk device identifier (for example, `"disk4"` on macOS).
+		whole_disk: Option<String>,
+		/// Human-readable device category label.
+		kind_label: String,
+		/// Volume capacity in bytes, when known.
+		size_bytes: Option<u64>,
+	},
 }
 
 impl From<ItemPayload> for core::ItemPayload {
@@ -691,6 +716,19 @@ impl From<ItemPayload> for core::ItemPayload {
 			},
 			ItemPayload::Command { command_id } => Self::Command { command_id },
 			ItemPayload::SystemSetting { url, path } => Self::SystemSetting { url, path },
+			ItemPayload::Disk {
+				mount_point,
+				bsd_name,
+				whole_disk,
+				kind_label,
+				size_bytes,
+			} => Self::Disk {
+				mount_point,
+				bsd_name,
+				whole_disk,
+				kind_label,
+				size_bytes,
+			},
 		}
 	}
 }
@@ -721,6 +759,19 @@ impl From<core::ItemPayload> for ItemPayload {
 			},
 			core::ItemPayload::Command { command_id } => Self::Command { command_id },
 			core::ItemPayload::SystemSetting { url, path } => Self::SystemSetting { url, path },
+			core::ItemPayload::Disk {
+				mount_point,
+				bsd_name,
+				whole_disk,
+				kind_label,
+				size_bytes,
+			} => Self::Disk {
+				mount_point,
+				bsd_name,
+				whole_disk,
+				kind_label,
+				size_bytes,
+			},
 		}
 	}
 }
@@ -924,6 +975,13 @@ pub enum InputEvent {
 		/// Optional error message.
 		error: Option<String>,
 	},
+	/// Platform adapter refreshed the list of mounted removable/ejectable disks.
+	DisksUpdated {
+		/// Currently mounted removable drives, external disks, and virtual disk images.
+		items: Vec<IndexRecord>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter refreshed the list of enabled OS keyboard input sources.
 	InputSourcesUpdated {
 		/// Selectable keyboard layouts and input methods reported by the OS.
@@ -1013,6 +1071,10 @@ impl From<InputEvent> for core::InputEvent {
 				entries: entries.into_iter().map(Into::into).collect(),
 				error,
 			},
+			InputEvent::DisksUpdated { items, now_secs } => Self::DisksUpdated {
+				items: items.into_iter().map(Into::into).collect(),
+				now_secs,
+			},
 			InputEvent::InputSourcesUpdated { sources } => Self::InputSourcesUpdated {
 				sources: sources.into_iter().map(Into::into).collect(),
 			},
@@ -1090,6 +1152,17 @@ pub enum Effect {
 		/// Maximum results requested.
 		limit: u32,
 	},
+	/// Eject a specific removable disk, external drive, or virtual disk image.
+	EjectDisk {
+		/// Mounted filesystem path (for example, `"/Volumes/Backup"`).
+		mount_point: String,
+		/// Optional OS device identifier (for example, `"disk4s1"` on macOS).
+		bsd_name: Option<String>,
+	},
+	/// Eject all currently mounted removable drives, external disks, and disk images.
+	EjectAllDisks,
+	/// Rescan currently mounted removable/ejectable disks.
+	RefreshDisks,
 	/// Rescan installed applications and open windows.
 	RefreshIndex,
 	/// Fetch and cache the latest currency exchange rates.
@@ -1154,6 +1227,15 @@ impl From<core::Effect> for Effect {
 				excluded_paths,
 				limit,
 			},
+			core::Effect::EjectDisk {
+				mount_point,
+				bsd_name,
+			} => Self::EjectDisk {
+				mount_point,
+				bsd_name,
+			},
+			core::Effect::EjectAllDisks => Self::EjectAllDisks,
+			core::Effect::RefreshDisks => Self::RefreshDisks,
 			core::Effect::RefreshIndex => Self::RefreshIndex,
 			core::Effect::FetchExchangeRates => Self::FetchExchangeRates,
 			core::Effect::HidePanel => Self::HidePanel,
@@ -1207,6 +1289,15 @@ impl From<Effect> for core::Effect {
 				excluded_paths,
 				limit,
 			},
+			Effect::EjectDisk {
+				mount_point,
+				bsd_name,
+			} => Self::EjectDisk {
+				mount_point,
+				bsd_name,
+			},
+			Effect::EjectAllDisks => Self::EjectAllDisks,
+			Effect::RefreshDisks => Self::RefreshDisks,
 			Effect::RefreshIndex => Self::RefreshIndex,
 			Effect::FetchExchangeRates => Self::FetchExchangeRates,
 			Effect::HidePanel => Self::HidePanel,
@@ -1278,6 +1369,8 @@ pub enum RowKind {
 	Command,
 	/// OS system settings pane or sub-section.
 	SystemSetting,
+	/// Removable disk, external drive, or mounted disk image.
+	Disk,
 	/// Dictionary entry.
 	DictionaryEntry,
 	/// Inline calculator evaluation result.
@@ -1292,6 +1385,7 @@ impl From<core::RowKind> for RowKind {
 			core::RowKind::File => Self::File,
 			core::RowKind::Command => Self::Command,
 			core::RowKind::SystemSetting => Self::SystemSetting,
+			core::RowKind::Disk => Self::Disk,
 			core::RowKind::DictionaryEntry => Self::DictionaryEntry,
 			core::RowKind::Calculator => Self::Calculator,
 		}

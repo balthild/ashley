@@ -100,6 +100,17 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   snapshot updates asynchronously once ready. Raising a window unminimises `AXMinimized`, sets
   `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning process via
   `_AXUIElementGetWindow` mapping.
+- **Removable disk discovery and ejection**: `ashley-platform::macos::disks` enumerates mounted
+  local browsable block volumes via `getfsstat` (`MNT_LOCAL` without `MNT_DONTBROWSE`, skipping
+  system paths, CoreSimulator runtimes, and hidden `/Volumes/.*` entries) and inspects both the
+  volume and its whole disk through `DiskArbitration` (`DADiskCopyDescription`). It includes
+  external drives (`DADeviceInternal == false`), removable media (USB flash drives and SD cards),
+  and virtual disk images (`Disk Image` / `Virtual Interface`), resolving native volume icons via
+  `NSWorkspace.shared.icon(forFile:)` without persistent disk caching. `LauncherController` keeps
+  the catalog fresh via `NSWorkspace` mount/unmount/rename notifications and `Effect::RefreshDisks`,
+  and executes `Effect::EjectDisk` / `Effect::EjectAllDisks` off the main thread via
+  `/usr/sbin/diskutil eject` (which resolves APFS containers back to their physical store or disk
+  image and deduplicates sibling volumes sharing a whole disk).
 
 ## System Dictionary
 

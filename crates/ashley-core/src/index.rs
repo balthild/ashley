@@ -23,6 +23,8 @@ pub enum ItemKind {
 	Command,
 	/// OS system settings pane or sub-section.
 	SystemSetting,
+	/// Removable disk, external drive, or mounted disk image.
+	Disk,
 }
 
 /// Kind-specific metadata carried by an [`IndexRecord`].
@@ -67,6 +69,19 @@ pub enum ItemPayload {
 		url: Option<String>,
 		/// Filesystem bundle path (for example, a third-party `.prefPane`), when applicable.
 		path: Option<String>,
+	},
+	/// Removable disk, external drive, or mounted disk image metadata.
+	Disk {
+		/// Mounted filesystem path (for example, `"/Volumes/Backup"`).
+		mount_point: String,
+		/// Optional OS device identifier (for example, `"disk4s1"` on macOS).
+		bsd_name: Option<String>,
+		/// Optional whole-disk device identifier (for example, `"disk4"` on macOS).
+		whole_disk: Option<String>,
+		/// Human-readable device category label (for example, `"External Drive"`, `"Disk Image"`).
+		kind_label: String,
+		/// Volume capacity in bytes when known.
+		size_bytes: Option<u64>,
 	},
 }
 
@@ -243,12 +258,14 @@ pub struct SearchHit {
 	pub matched_alias: Option<String>,
 }
 
-/// In-memory searchable index of applications, system settings, open windows, and built-in commands.
+/// In-memory searchable index of applications, system settings, open windows,
+/// removable disks, and built-in commands.
 #[derive(Debug, Default)]
 pub struct SearchIndex {
 	apps: Vec<CompiledRecord>,
 	system_settings: Vec<CompiledRecord>,
 	windows: Vec<CompiledRecord>,
+	disks: Vec<CompiledRecord>,
 	commands: Vec<CompiledRecord>,
 }
 
@@ -273,6 +290,16 @@ impl SearchIndex {
 	/// Replaces the live open-window list.
 	pub fn set_windows(&mut self, items: Vec<IndexRecord>) {
 		self.windows = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Replaces the live mounted removable-disk list.
+	pub fn set_disks(&mut self, items: Vec<IndexRecord>) {
+		self.disks = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Returns `true` when at least one removable/ejectable disk is currently indexed.
+	pub fn has_disks(&self) -> bool {
+		!self.disks.is_empty()
 	}
 
 	/// Removes cached windows whose `window_id` is absent from `live_window_ids`.
@@ -352,39 +379,28 @@ impl SearchIndex {
 		now_secs: u64,
 		limit: usize,
 	) -> Vec<SearchHit> {
-		if limit == 0 {
-			return Vec::new();
-		}
+		search_compiled_slice(
+			&self.windows,
+			query,
+			match_config,
+			frecency,
+			now_secs,
+			limit,
+		)
+	}
 
-		let trimmed = query.trim();
-		let mut hits = Vec::new();
-
-		if trimmed.is_empty() {
-			for entry in &self.windows {
-				hits.push(SearchHit {
-					record: entry.record.clone(),
-					score: frecency.score(&entry.record.id, now_secs),
-					title_spans: Vec::new(),
-					matched_alias: None,
-				});
-			}
-		} else {
-			let mut matcher = Matcher::new(match_config);
-			for entry in &self.windows {
-				if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
-					hits.push(hit);
-				}
-			}
-		}
-
-		hits.sort_by(|a, b| {
-			b.score
-				.cmp(&a.score)
-				.then_with(|| a.record.title.cmp(&b.record.title))
-				.then_with(|| a.record.id.cmp(&b.record.id))
-		});
-		hits.truncate(limit);
-		hits
+	/// Searches mounted removable disks for `query`, ranked by match score and frecency.
+	///
+	/// When `query` is empty, returns all removable disks ordered by frecency and title.
+	pub fn search_disks(
+		&self,
+		query: &str,
+		match_config: MatchConfig,
+		frecency: &FrecencyStore,
+		now_secs: u64,
+		limit: usize,
+	) -> Vec<SearchHit> {
+		search_compiled_slice(&self.disks, query, match_config, frecency, now_secs, limit)
 	}
 
 	/// Ranks an externally supplied list of file records for `query` using the path profile.
@@ -486,6 +502,49 @@ impl SearchIndex {
 	}
 }
 
+fn search_compiled_slice(
+	entries: &[CompiledRecord],
+	query: &str,
+	match_config: MatchConfig,
+	frecency: &FrecencyStore,
+	now_secs: u64,
+	limit: usize,
+) -> Vec<SearchHit> {
+	if limit == 0 {
+		return Vec::new();
+	}
+
+	let trimmed = query.trim();
+	let mut hits = Vec::new();
+
+	if trimmed.is_empty() {
+		for entry in entries {
+			hits.push(SearchHit {
+				record: entry.record.clone(),
+				score: frecency.score(&entry.record.id, now_secs),
+				title_spans: Vec::new(),
+				matched_alias: None,
+			});
+		}
+	} else {
+		let mut matcher = Matcher::new(match_config);
+		for entry in entries {
+			if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
+				hits.push(hit);
+			}
+		}
+	}
+
+	hits.sort_by(|a, b| {
+		b.score
+			.cmp(&a.score)
+			.then_with(|| a.record.title.cmp(&b.record.title))
+			.then_with(|| a.record.id.cmp(&b.record.id))
+	});
+	hits.truncate(limit);
+	hits
+}
+
 fn score_compiled_record(
 	matcher: &mut Matcher,
 	query: &str,
@@ -531,7 +590,8 @@ fn kind_tie_priority(kind: ItemKind) -> u8 {
 		ItemKind::App => 1,
 		ItemKind::SystemSetting => 2,
 		ItemKind::Command => 3,
-		ItemKind::File => 4,
+		ItemKind::Disk => 4,
+		ItemKind::File => 5,
 	}
 }
 
@@ -558,6 +618,23 @@ pub fn default_commands() -> Vec<IndexRecord> {
 			icon_key: "symbol:arrow.clockwise".into(),
 			payload: ItemPayload::Command {
 				command_id: "refresh_index".into(),
+			},
+		},
+		IndexRecord {
+			id: "cmd:eject-all-disks".into(),
+			kind: ItemKind::Command,
+			title: "Eject All Disks".into(),
+			subtitle: Some("Eject all external drives, USB disks, and disk images".into()),
+			aliases: vec![
+				"弹出所有磁盘".into(),
+				"弹出全部磁盘".into(),
+				"推出所有磁盘".into(),
+				"卸载所有磁盘".into(),
+				"Unmount All Disks".into(),
+			],
+			icon_key: "symbol:eject".into(),
+			payload: ItemPayload::Command {
+				command_id: "eject_all_disks".into(),
 			},
 		},
 	]

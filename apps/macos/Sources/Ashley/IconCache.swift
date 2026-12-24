@@ -9,6 +9,7 @@ final class IconCache {
 	static let shared = IconCache()
 
 	private let memoryCache = NSCache<NSString, NSImage>()
+	private var cachedVolumeKeys: Set<String> = []
 	private let diskCacheDirectory: URL
 	private let targetPixelSize: CGFloat = 64
 
@@ -25,7 +26,8 @@ final class IconCache {
 		try? fileManager.createDirectory(at: diskCacheDirectory, withIntermediateDirectories: true)
 	}
 
-	/// Returns an icon for `key` (`app:<path>`, `file:<path>`, `pid:<pid>`, or `symbol:<name>`).
+	/// Returns an icon for `key` (`app:<path>`, `file:<path>`, `volume:<path>`,
+	/// `pid:<pid>`, or `symbol:<name>`).
 	func icon(forKey key: String) -> NSImage {
 		if let cached = memoryCache.object(forKey: key as NSString) {
 			return cached
@@ -33,12 +35,24 @@ final class IconCache {
 
 		let image = loadImage(forKey: key)
 		memoryCache.setObject(image, forKey: key as NSString)
+		if key.hasPrefix("volume:") {
+			cachedVolumeKeys.insert(key)
+		}
 		return image
+	}
+
+	/// Clears cached volume icons when removable disks mount, unmount, or rename.
+	func invalidateVolumes() {
+		for key in cachedVolumeKeys {
+			memoryCache.removeObject(forKey: key as NSString)
+		}
+		cachedVolumeKeys.removeAll(keepingCapacity: true)
 	}
 
 	/// Clears the in-memory cache while preserving on-disk PNG thumbnails.
 	func clearMemory() {
 		memoryCache.removeAllObjects()
+		cachedVolumeKeys.removeAll(keepingCapacity: true)
 	}
 
 	private func loadImage(forKey key: String) -> NSImage {
@@ -52,6 +66,18 @@ final class IconCache {
 				return appIcon
 			}
 			return fallbackIcon()
+		}
+
+		if let path = key.stripPrefix("volume:") {
+			guard FileManager.default.fileExists(atPath: path) else {
+				return NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil)
+					?? fallbackIcon()
+			}
+			let raw = NSWorkspace.shared.icon(forFile: path)
+			return renderThumbnail(
+				raw,
+				size: NSSize(width: targetPixelSize, height: targetPixelSize)
+			)
 		}
 
 		if let path = key.stripPrefix("app:") ?? key.stripPrefix("file:") {

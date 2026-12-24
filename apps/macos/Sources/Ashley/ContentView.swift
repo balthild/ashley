@@ -128,6 +128,7 @@ struct ContentView: View {
 						modeTip(prefix: controller.config.windowModePrefix, label: "Windows")
 						modeTip(prefix: controller.config.fileModePrefix, label: "Files")
 						modeTip(prefix: controller.config.dictionaryModePrefix, label: "Dictionary")
+						modeTip(prefix: controller.config.ejectModePrefix, label: "Eject")
 						modeTip(prefix: "⌘,", label: "Settings")
 					}
 				}
@@ -211,6 +212,7 @@ struct ContentView: View {
 		case .windows: return "macwindow.on.rectangle"
 		case .fileSearch: return "doc.text.magnifyingglass"
 		case .dictionary: return "book.closed"
+		case .eject: return "eject"
 		}
 	}
 

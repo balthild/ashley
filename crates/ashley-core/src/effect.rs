@@ -65,6 +65,17 @@ pub enum Effect {
 		/// Maximum results requested.
 		limit: u32,
 	},
+	/// Eject a specific removable disk, external drive, or virtual disk image.
+	EjectDisk {
+		/// Mounted filesystem path (for example, `"/Volumes/Backup"`).
+		mount_point: String,
+		/// Optional OS device identifier (for example, `"disk4s1"` on macOS).
+		bsd_name: Option<String>,
+	},
+	/// Eject all currently mounted removable drives, external disks, and disk images.
+	EjectAllDisks,
+	/// Ask the platform layer to rescan mounted removable/ejectable disks.
+	RefreshDisks,
 	/// Ask the platform layer to rescan installed applications and open windows.
 	RefreshIndex,
 	/// Ask the platform layer to fetch and cache the latest currency exchange rates.
