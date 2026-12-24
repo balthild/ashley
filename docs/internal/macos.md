@@ -1,0 +1,142 @@
+# macOS Platform Internals
+
+OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `apps/macos` and
+`ashley-platform::macos`. Routine build commands live in [AGENTS.md](../../AGENTS.md).
+
+## Panel Windowing, Materials, and Liquid Glass
+
+- **Panel configuration**: `LauncherPanel` is an `NSPanel` with `[.titled, .fullSizeContentView,
+  .nonactivatingPanel]`, `canJoinAllSpaces | fullScreenAuxiliary | stationary` collection behavior,
+  `LSUIElement = true`, and a window level above `mainMenuWindow`, so summoning over fullscreen
+  Spaces never triggers a desktop switch. The title bar and standard window buttons are hidden so it
+  presents as a floating launcher card.
+- **Rim highlight, rounded clipping, and Liquid Glass**: `.titled`, `.fullSizeContentView`, and
+  `isOpaque = true` are required on macOS 15 to preserve the native rim highlight and let the window
+  clip a `.behindWindow` `NSVisualEffectView` (`popover` material, matching high-contrast floating
+  panels over dark backgrounds) to its own rounded corners. `.borderless` and `isOpaque = false`
+  drop the rim highlight, and `layer.cornerRadius` does not clip the behind-window material. On
+  macOS 26+, `LauncherPanel` checks `#available(macOS 26.0, *)` at runtime and embeds the
+  `NSHostingView` via `NSGlassEffectView.contentView` (with `isOpaque = false`, `backgroundColor =
+  .clear`) instead of `addSubview` so glass z-ordering stays intact. Because `.fullSizeContentView`
+  makes AppKit report the hidden title bar as a safe-area inset, `NSHostingView.safeAreaRegions`
+  must be cleared to `[]` on both OS versions, and `NSHostingView.sizingOptions` is cleared to `[]`
+  so SwiftUI constraints never resist dynamic panel height shrinks.
+- **Placement and resizing**: Summoning anchors the panel horizontally centred near the upper third
+  of the `NSScreen` containing `NSEvent.mouseLocation`. Resizing keeps the configured `panel_width`
+  fixed across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
+  `frame.maxY` and `frame.midX` fixed so the search bar stays put.
+- **Floating context action menu**: The `Cmd+K` context action menu runs in a child
+  `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
+  scrollable result area so it floats outside short panels without stretching `LauncherPanel`.
+  `windowDidResignKey` is deferred one runloop turn to handle key-window handoffs between the parent
+  and child panels cleanly.
+- **Outside-click dismissal and IME candidates**: Because `.nonactivatingPanel` in an inactive
+  `.accessory` app does not reliably receive `windowDidResignKey` when clicking another app
+  (especially the already-frontmost app or Desktop), `AppDelegate` pairs `windowDidResignKey` with
+  visible-only global/local mouse-down monitors and
+  `NSWorkspace.didActivateApplicationNotification`. The mouse monitor skips external floating
+  overlays (`kCGWindowLayer > 0`) while a search field has active IME marked text so clicking a
+  candidate window never dismisses the panel.
+
+## CJK IME, Input Sources, and Settings Window
+
+- **IME-safe search input**: Search inputs wrap AppKit `NSTextField` via `NSViewRepresentable`
+  rather than SwiftUI `TextField` so `control(_:textView:doCommandBy:)` and local key monitors
+  inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`, `Return`, `Escape`, or
+  `Backspace` on empty input.
+- **Input source switching**: When `panel_input_source` is configured, `ashley-core` records the
+  pre-open OS input source on `PanelShown` and emits `Effect::SelectInputSource`. The macOS shell
+  executes it synchronously on the main thread via Carbon TIS (`TISCreateInputSourceList`,
+  `TISCopyCurrentKeyboardInputSource`, `TISSelectInputSource`), which works reliably inside
+  `.nonactivatingPanel` where `NSTextInputContext.current()` may be absent. Because
+  `.nonactivatingPanel` leaves the previous application frontmost, `Effect::RestoreInputSource` is
+  emitted before `LaunchApp` / `FocusWindow` / `HidePanel` and restores the prior input source only
+  when the active source still matches the one Ashley applied, preserving any manual IME switch made
+  while the panel was open.
+- **Settings window lifecycle**: The settings window is instantiated only on
+  `Effect::OpenSettingsWindow`, rendered declaratively from `SettingsSchema` (populated with enabled
+  OS input sources via `InputSourcesUpdated`), and deallocated in `windowWillClose` so it uses zero
+  idle memory. Its `NSWindow` includes `.fullSizeContentView`, uses `toolbarStyle = .unified` with
+  an empty `NSToolbar`, and hosts `SettingsView` via `NSHostingController` (with minimum size
+  declared on the SwiftUI root). The sidebar stays permanently visible via
+  `NavigationSplitView(columnVisibility: .constant(.all))` and `.toolbar(removing: .sidebarToggle)`
+  (placed before `.navigationSplitViewColumnWidth` so width constraints are preserved), keeping the
+  full-height sidebar, split divider, and detail-pane title aligned in the unified titlebar. While
+  the settings window is open, the app temporarily switches its activation policy from `.accessory`
+  to `.regular` so Settings has a Dock icon, app switcher entry, and standard menu bar
+  (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit shortcuts), returning to `.accessory` once the window
+  closes.
+
+## Hotkey, App Discovery, and Window Switching
+
+- **Global hotkey**: Uses Carbon `RegisterEventHotKey`, which fires over fullscreen Spaces without
+  requiring Accessibility or Input Monitoring permissions.
+- **Bilingual app discovery**: Discovery reads `Info.plist`, modern
+  `Contents/Resources/InfoPlist.loctable` binary plists (used by system apps such as Finder and
+  Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8
+  `.strings`) across English and Chinese locales, storing all distinct names as aliases on one
+  record.
+- **Window switching**: Enumeration combines `CGWindowListCopyWindowInfo` (standard desktop layer
+  `0` across Spaces) with Accessibility `AXWindows` (`AXUIElement`) queried concurrently per process
+  (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout) when trusted, so
+  real window titles and minimised or off-Space windows are discovered without requiring Screen
+  Recording permission. On summon, `LauncherController` awaits the full refresh for up to a 45ms
+  budget before ordering `LauncherPanel` front so the first frame shows the current list without
+  background polling. If a busy app exceeds the budget, closed windows are synchronously pruned via
+  WindowServer (`CGWindowListCopyWindowInfo` across all layers) before display and the full AX
+  snapshot updates asynchronously once ready. Raising a window unminimises `AXMinimized`, sets
+  `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning process via
+  `_AXUIElementGetWindow` mapping.
+
+## System Dictionary
+
+`MacSystemDictionary` combines private `DictionaryServices` entry points
+(`DCSGetActiveDictionaries`, `DCSCopyActiveDictionaries`, `DCSCopyRecordsForSearchString`,
+`DCSRecordCopyData`, resolved via `dlsym` with fallback to public `DCSCopyTextDefinition`) and
+AppKit's public `NSSpellChecker` (`completions` and `guesses`).
+
+- Lookups rank candidates across four deduplicated tiers: exact match first, frequency-ordered Latin
+  completions from `NSSpellChecker`, bilingual trie prefix and phrase matches across active offline
+  dictionaries in Dictionary.app priority order (skipping network services), and spelling
+  suggestions when no exact match exists.
+- The macOS shell executes dictionary queries with zero debounce on a dedicated serial queue using
+  latest-request coalescing, warms active dictionary indices and AppleSpell on startup, and
+  suppresses `"No Definitions Found"` while a lookup is still in flight.
+
+## Packaging, Signing, and Deferred Keychain Helper
+
+- **UniFFI binding pipeline**: `Scripts/build-rust.sh` builds `apps/macos/build/lib/libashley_ffi.a`
+  and runs `uniffi-bindgen` (`0.32.2`, aligning with `NordSecurity/uniffi-bindgen-cs` for future
+  Windows C# bindings) against the first single-architecture slice to emit `ashley_ffiFFI.h`,
+  `module.modulemap`, and `ashley_ffi.swift` under `apps/macos/build/generated/`. `Package.swift`
+  declares `ashley_ffiFFI`, `AshleyFFI` (linking `libashley_ffi.a`), `AshleyBridge`, and the
+  `Ashley` executable target.
+- **Self-signed certificate and keychain quirks**: `Scripts/sign-app.sh` signs nested Mach-O
+  executables inside-out before signing the outer bundle. `Scripts/create-signing-cert.sh` generates
+  a 100-year self-signed RSA-2048 code-signing certificate whose Designated Requirement is
+  `identifier "com.balthild.ashley" and certificate root = H"<sha1>"` (independent of `cdhash`), so
+  macOS Accessibility TCC grants survive rebuilds without a paid Apple Developer account. When
+  `MACOS_SIGN_IDENTITY=auto`, `sign-app.sh` imports the `.p12` into a throwaway keychain, prepends
+  it to the user keychain search list (because `codesign --keychain` alone cannot find identities
+  outside the search list), extracts the SHA-1 hash with `security find-certificate -a -Z`
+  (self-signed certs do not appear under `find-identity -v`), and restores the original search list
+  in an `EXIT HUP INT TERM` trap.
+
+### Deferred: Keychain Helper
+
+Ashley does not store secrets in the macOS Login Keychain yet. If secret storage is added later
+without a paid Team ID, note that macOS binds a Keychain item's `partition_id` to `cdhash:` when no
+Team ID is present, causing re-prompts on every rebuild even under a self-signed certificate. The
+adapted design for this workspace is:
+
+- Keep a tiny standalone C helper under `apps/macos/tools/keychain-helper/main.c` compiled with
+  `-Wl,-no_uuid` (do not rewrite in Rust, since nightly `rustc` and `std` upgrades change the
+  `cdhash`).
+- Expose `packages.macos-keychain-helper` under `isDarwin` in `flake.nix` using
+  `pkgs.lib.fileset.toSource` restricted to `main.c` and `dontFixup = true`. Commit the built binary
+  and pin its unsigned `cdhash` so routine `nix flake update` runs do not silently drift it.
+- Authenticate callers via `audit_token_t`, parent/responsible PID binding, and the helper's own
+  signing certificate root (never reading a requirement from the sibling `.app` bundle).
+- Invoke the helper from `crates/ashley-platform/src/macos.rs` using `task_info(TASK_AUDIT_TOKEN)`
+  behind a cross-platform `SecretStore` trait (with Windows using DPAPI or Credential Manager),
+  keeping the Swift shell unaware of Keychain details.

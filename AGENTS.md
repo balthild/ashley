@@ -2,18 +2,8 @@
 
 Conventions for agents working in this repository. `ashley` is a cross-platform application launcher
 with a unified Rust state machine and thin native platform shells. Project knowledge (plan, settled
-decisions, architecture, pitfalls) lives in [docs/internal/todo.md](docs/internal/todo.md) and
-[docs/internal/architecture.md](docs/internal/architecture.md). Read them before changing anything,
-and point to them instead of duplicating them here.
-
-Core principles:
-
-- **Respect settled decisions**: Do not re-propose rejected alternatives recorded in
-  [docs/internal/todo.md](docs/internal/todo.md) without new evidence.
-- **Hard acceptance line**: `cargo clippy --all-targets`, `cargo fmt --all --check`, `cargo test
-  --workspace`, `dprint check`, and `make macos-app` must all pass cleanly. Run `make macos-sign`
-  (with `MACOS_SIGN_IDENTITY=-` in non-interactive environments) only when changing packaging,
-  signing scripts, `Info.plist`, entitlements, or nested bundle binaries.
+decisions, architecture, pitfalls) lives in [docs/internal/](docs/internal/). Read the relevant docs
+before changing anything, and point to them instead of duplicating them here.
 
 ## 1. The User Decides
 
@@ -23,6 +13,8 @@ Core principles:
 - Share interpretations and recommendations clearly labeled as suggestions. Final decisions belong
   to the user.
 - Voice disagreements plainly instead of silently complying, then follow the user's final decision.
+- **Respect settled decisions**: Do not re-propose rejected alternatives recorded in
+  [docs/internal/](docs/internal/) without new evidence.
 
 ## 2. Evidence
 
@@ -46,6 +38,16 @@ Core principles:
   fix stale descriptions in the same commit.
 - **Write only what is worth preserving**: constraints, design reasons, pitfalls, rejected
   approaches, and non-obvious facts. Skip cosmetic tweaks and routine bugs.
+
+Current files in `docs/internal/`:
+
+- [architecture.md](docs/internal/architecture.md): Core design constraints, state-machine and shell
+  boundary, interaction model, and pure Rust subsystems.
+- [macos.md](docs/internal/macos.md): macOS windowing, Liquid Glass, CJK IME, Accessibility
+  switching, system dictionary, signing quirks, and deferred Keychain helper design.
+- [decisions.md](docs/internal/decisions.md): Settled architectural decisions, rejected
+  alternatives, and explicit non-goals.
+- [todo.md](docs/internal/todo.md): Planned Windows support and deferred features.
 
 ## 4. Layout and Toolchain
 
@@ -90,6 +92,10 @@ Core principles:
 - **Static library frameworks**: `ashley-ffi` is a `staticlib` and runs no linker. When
   `ashley-platform` calls Apple frameworks (`CoreServices`, `ApplicationServices`), ensure
   `Package.swift` links them if autolinking does not pick up `#[link]` attributes.
+- **Verification**: `cargo clippy --all-targets`, `cargo fmt --all --check`, `cargo test
+  --workspace`, `dprint check`, and `make macos-app` must all pass cleanly. Run `make macos-sign`
+  (with `MACOS_SIGN_IDENTITY=-` in non-interactive environments) only when changing packaging,
+  signing scripts, `Info.plist`, entitlements, or nested bundle binaries.
 
 ## 6. Formatting and Commits
 
