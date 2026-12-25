@@ -40,13 +40,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
   runloop turn after `showOnCursorScreen` (or retain a lightweight click-only monitor gated on panel
   visibility) so monitor registration stays off the initial presentation frame.
 
-### Matching, State Machine, File Search, and Storage
-
-- **Compact JSON persistence (`crates/ashley-platform/src/storage.rs`)**: Serialize machine-managed
-  JSON files (`frecency.json`, `history.json`, `exchange_rates.json`) with compact
-  `serde_json::to_vec` instead of `to_string_pretty`, keeping pretty formatting exclusively for
-  user-edited `config.toml`.
-
 ## Windows Support
 
 - **`ashley-platform::windows`**:

@@ -150,9 +150,8 @@ pub fn load_frecency_from(path: &Path) -> Result<FrecencyStore, StorageError> {
 
 /// Atomically saves a JSON [`FrecencyStore`] to an explicit file path.
 pub fn save_frecency_to(path: &Path, frecency: &FrecencyStore) -> Result<(), StorageError> {
-	let body =
-		serde_json::to_string_pretty(frecency).map_err(|e| StorageError::Format(e.to_string()))?;
-	write_atomic(path, body.as_bytes())
+	let body = serde_json::to_vec(frecency).map_err(|e| StorageError::Format(e.to_string()))?;
+	write_atomic(path, &body)
 }
 
 /// Loads a JSON [`HistoryStore`] from an explicit file path.
@@ -166,9 +165,8 @@ pub fn load_history_from(path: &Path) -> Result<HistoryStore, StorageError> {
 
 /// Atomically saves a JSON [`HistoryStore`] to an explicit file path.
 pub fn save_history_to(path: &Path, history: &HistoryStore) -> Result<(), StorageError> {
-	let body =
-		serde_json::to_string_pretty(history).map_err(|e| StorageError::Format(e.to_string()))?;
-	write_atomic(path, body.as_bytes())
+	let body = serde_json::to_vec(history).map_err(|e| StorageError::Format(e.to_string()))?;
+	write_atomic(path, &body)
 }
 
 /// Loads a JSON [`ExchangeRates`] snapshot from an explicit file path.
@@ -184,9 +182,8 @@ pub fn load_exchange_rates_from(path: &Path) -> Result<Option<ExchangeRates>, St
 
 /// Atomically saves a JSON [`ExchangeRates`] snapshot to an explicit file path.
 pub fn save_exchange_rates_to(path: &Path, rates: &ExchangeRates) -> Result<(), StorageError> {
-	let body =
-		serde_json::to_string_pretty(rates).map_err(|e| StorageError::Format(e.to_string()))?;
-	write_atomic(path, body.as_bytes())
+	let body = serde_json::to_vec(rates).map_err(|e| StorageError::Format(e.to_string()))?;
+	write_atomic(path, &body)
 }
 
 /// Drops persisted recent files whose paths no longer exist on disk.
@@ -271,6 +268,7 @@ mod tests {
 		frec.record_use("app:com.apple.finder", 123_456);
 		frec.record_use_for_query("app:com.apple.finder", "fin", 123_500);
 		save_frecency_to(&frecency_path, &frec).unwrap();
+		assert!(!fs::read_to_string(&frecency_path).unwrap().contains('\n'));
 		let loaded = load_frecency_from(&frecency_path).unwrap();
 		assert_eq!(loaded, frec);
 
