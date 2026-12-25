@@ -221,6 +221,23 @@ impl LauncherState {
 		self.index.uncached_mru_window_ids()
 	}
 
+	/// Records the currently focused OS window without building a [`ViewState`] snapshot.
+	///
+	/// Intended for background focus tracking while the panel is hidden; if the
+	/// panel is currently visible in a window-listing mode outside an active
+	/// quick-switcher session, refreshes the visible entry list as well.
+	pub fn record_window_focus(&mut self, window_id: Option<u64>) -> bool {
+		let changed = self.index.record_window_focus(window_id);
+		if changed
+			&& self.visible
+			&& !self.window_switcher_session
+			&& matches!(self.mode, ModeId::Default | ModeId::Windows)
+		{
+			self.recompute_entries(self.last_now_secs);
+		}
+		changed
+	}
+
 	/// Produces the current [`ViewState`] snapshot without mutating state.
 	pub fn view_state(&self) -> ViewState {
 		let spec = self.mode.spec();
@@ -422,21 +439,21 @@ impl LauncherState {
 			InputEvent::AppsUpdated { items, now_secs } => {
 				self.last_now_secs = now_secs;
 				self.index.set_apps(items);
-				if self.mode == ModeId::Default {
+				if self.visible && self.mode == ModeId::Default {
 					self.recompute_entries(now_secs);
 				}
 			}
 			InputEvent::SystemSettingsUpdated { items, now_secs } => {
 				self.last_now_secs = now_secs;
 				self.index.set_system_settings(items);
-				if self.mode == ModeId::Default {
+				if self.visible && self.mode == ModeId::Default {
 					self.recompute_entries(now_secs);
 				}
 			}
 			InputEvent::WindowsUpdated { items, now_secs } => {
 				self.last_now_secs = now_secs;
 				self.index.set_windows(items);
-				if matches!(self.mode, ModeId::Default | ModeId::Windows) {
+				if self.visible && matches!(self.mode, ModeId::Default | ModeId::Windows) {
 					self.recompute_entries(now_secs);
 				}
 			}
@@ -446,6 +463,7 @@ impl LauncherState {
 			} => {
 				self.last_now_secs = now_secs;
 				if self.index.prune_windows(&mut live_window_ids)
+					&& self.visible
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(now_secs);
@@ -461,18 +479,14 @@ impl LauncherState {
 				if self
 					.index
 					.sync_windows_fast(&mut live_window_ids, candidate_windows, focus_update)
+					&& self.visible
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(now_secs);
 				}
 			}
 			InputEvent::WindowFocusChanged { window_id } => {
-				if self.index.record_window_focus(window_id)
-					&& !self.window_switcher_session
-					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
-				{
-					self.recompute_entries(self.last_now_secs);
-				}
+				self.record_window_focus(window_id);
 			}
 			InputEvent::WindowSwitcherStep { delta, now_secs } => {
 				self.last_now_secs = now_secs;
@@ -527,7 +541,7 @@ impl LauncherState {
 			InputEvent::DisksUpdated { items, now_secs } => {
 				self.last_now_secs = now_secs;
 				self.index.set_disks(items);
-				if self.mode == ModeId::Eject {
+				if self.visible && self.mode == ModeId::Eject {
 					self.recompute_entries(now_secs);
 				}
 			}
@@ -4531,6 +4545,41 @@ mod tests {
 				},
 				Effect::HidePanel,
 			]
+		);
+	}
+
+	#[test]
+	fn hidden_panel_background_updates_defer_recompute_until_shown() {
+		let mut state = LauncherState::default();
+		assert!(!state.view_state().visible);
+
+		// Background updates while hidden update index/MRU without materializing rows.
+		let (view, _) = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:1", "Editor", 1, 100),
+				window_record("win:2", "Browser", 2, 101),
+			],
+			now_secs: 100,
+		});
+		assert!(view.results.is_empty());
+
+		assert!(state.record_window_focus(Some(1)));
+		assert!(state.record_window_focus(Some(2)));
+		assert!(state.view_state().results.is_empty());
+		assert_eq!(state.focused_window_id(), Some(2));
+
+		// Summoning materializes the updated MRU window ordering immediately.
+		let (shown, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert_eq!(
+			shown
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:2", "win:1"]
 		);
 	}
 }

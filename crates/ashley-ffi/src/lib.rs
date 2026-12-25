@@ -116,6 +116,13 @@ impl LauncherSession {
 		state.uncached_mru_window_ids()
 	}
 
+	/// Records the currently focused OS window without constructing or
+	/// serializing a [`ViewState`] snapshot.
+	pub fn record_window_focus(&self, window_id: Option<u64>) {
+		let mut state = self.state.lock().expect("launcher state mutex poisoned");
+		state.record_window_focus(window_id);
+	}
+
 	/// Feeds one [`InputEvent`] into the state machine and returns the updated
 	/// [`ViewState`] plus any [`Effect`] commands to execute.
 	pub fn step(&self, event: InputEvent) -> StepOutput {
@@ -501,5 +508,10 @@ mod tests {
 				limit: 20,
 			}]
 		);
+
+		session.record_window_focus(Some(42));
+		assert_eq!(session.focused_window_id(), Some(42));
+		session.record_window_focus(None);
+		assert_eq!(session.focused_window_id(), None);
 	}
 }

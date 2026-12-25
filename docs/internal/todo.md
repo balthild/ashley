@@ -42,13 +42,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
 
 ### Matching, State Machine, File Search, and Storage
 
-- **Hidden-panel background updates (`crates/ashley-core/src/state.rs`, `crates/ashley-ffi`,
-  `LauncherController.swift`)**: Skip `recompute_entries()` in `LauncherState::step` while
-  `!self.visible` on background catalog and focus events (`WindowFocusChanged`, `AppsUpdated`,
-  `SystemSettingsUpdated`, `WindowsUpdated`, `DisksUpdated`), since `PanelShown` and
-  `WindowSwitcherStep` already recompute entries on summon. Expose a dedicated lightweight
-  `LauncherSession::record_window_focus` FFI method for hidden-panel focus tracking so background
-  window switches do not construct, serialize, and discard full `ViewState` snapshots over UniFFI.
 - **File search prefilter alignment (`crates/ashley-platform/src/files.rs`)**: Remove the full-path
   `path.to_string_lossy().to_lowercase()` subsequence fallback in `passes_prefilter`, which
   allocates lowercased full-path strings across up to `25,000` non-matching entries and fills the

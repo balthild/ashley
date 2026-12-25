@@ -979,7 +979,7 @@ final class LauncherController {
 		if viewState.visible {
 			dispatch(.windowFocusChanged(windowId: windowId))
 		} else {
-			_ = session.step(event: .windowFocusChanged(windowId: windowId))
+			session.recordWindowFocus(windowId: windowId)
 		}
 	}
 
