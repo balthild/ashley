@@ -249,8 +249,11 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 - **Window activation (`FocusWindow`)**: For external PIDs,
   `ashley-platform::macos::windows::focus_window` locates the target `AXUIElement` via
   `_AXUIElementGetWindow` (with synthetic ID fallback), applies the 200ms messaging timeout, clears
-  `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning application
-  `AXUIElement`, after which `LauncherController` records the focused window ID in MRU state.
+  `AXMinimized`, sets `AXMain`, attempts single-window fronting via dynamically loaded SkyLight
+  `_SLPSSetFrontProcessWithOptions` (`mode = 0x200`, `userGenerated`) so sibling windows of a
+  multi-window app stay behind other apps instead of rising as a group, performs `AXRaise`, and
+  falls back to setting `AXFrontmost` on the owning application `AXUIElement` if SkyLight fronting
+  is unavailable or fails. `LauncherController` then records the focused window ID in MRU state.
 
 ### Removable Disk Discovery and Ejection
 

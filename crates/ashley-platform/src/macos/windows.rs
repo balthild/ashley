@@ -59,7 +59,12 @@ const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 /// FourCharCode `'XPC!'` reported by `GetProcessInformation` for XPC service processes.
 const PROCESS_TYPE_XPC: u32 = u32::from_be_bytes(*b"XPC!");
 
-/// Carbon Process Serial Number used by `GetProcessForPID` and `GetProcessInformation`.
+/// SkyLight `_SLPSSetFrontProcessWithOptions` mode marking the switch as user-initiated
+/// while fronting only the specified window ID (leaving sibling windows in place).
+const SLPS_MODE_USER_GENERATED: u32 = 0x200;
+
+/// Carbon Process Serial Number used by `GetProcessForPID`, `GetProcessInformation`,
+/// and SkyLight's `_SLPSSetFrontProcessWithOptions`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct ProcessSerialNumber {
@@ -84,6 +89,9 @@ struct ProcessInfoRec {
 	process_active_time: u32,
 	process_app_ref: *mut c_void,
 }
+
+type SlpsSetFrontProcessWithOptionsFn =
+	unsafe extern "C" fn(*mut ProcessSerialNumber, CGWindowID, u32) -> i32;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -500,6 +508,50 @@ fn is_user_facing_xpc_path(path: &Path) -> bool {
 		.file_name()
 		.and_then(|name| name.to_str())
 		.is_some_and(|name| name.starts_with("qemu-system"))
+}
+
+fn slps_set_front_process_with_options() -> Option<SlpsSetFrontProcessWithOptionsFn> {
+	static FN_PTR: OnceLock<Option<SlpsSetFrontProcessWithOptionsFn>> = OnceLock::new();
+	*FN_PTR.get_or_init(|| unsafe {
+		let handle = libc::dlopen(
+			c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(),
+			libc::RTLD_LAZY,
+		);
+		if handle.is_null() {
+			return None;
+		}
+		let sym = libc::dlsym(handle, c"_SLPSSetFrontProcessWithOptions".as_ptr());
+		if sym.is_null() {
+			return None;
+		}
+		Some(std::mem::transmute::<
+			*mut c_void,
+			SlpsSetFrontProcessWithOptionsFn,
+		>(sym))
+	})
+}
+
+/// Attempts to front `pid` targeting only `window_id` via SkyLight's
+/// `_SLPSSetFrontProcessWithOptions`, avoiding raising sibling windows of the
+/// same application.
+fn front_single_window(pid: u32, window_id: u64) -> bool {
+	let Ok(pid_i32) = c_int::try_from(pid) else {
+		return false;
+	};
+	let Ok(cg_wid) = CGWindowID::try_from(window_id) else {
+		return false;
+	};
+	if cg_wid == 0 {
+		return false;
+	}
+	let Some(set_front) = slps_set_front_process_with_options() else {
+		return false;
+	};
+	let mut psn = ProcessSerialNumber::default();
+	if unsafe { GetProcessForPID(pid_i32, &mut psn) } != 0 {
+		return false;
+	}
+	unsafe { set_front(&mut psn, cg_wid, SLPS_MODE_USER_GENERATED) == 0 }
 }
 
 /// Enumerates open user windows on the current Space (plus minimized and
@@ -995,14 +1047,20 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 	let main_attr = CFString::from_str("AXMain");
 	let _ = unsafe { win_el.set_attribute_value(&main_attr, CFBoolean::new(true)) };
 
+	// Prefer SkyLight single-window fronting so switching to one window of a
+	// multi-window app does not raise its sibling windows above other apps.
+	let fronted_single = front_single_window(pid, window_id);
+
 	let raise_action = CFString::from_str("AXRaise");
 	let err = unsafe { win_el.perform_action(&raise_action) };
 	if err != AXError::Success {
 		return Err(WindowSwitchError::AccessibilityError(err.0));
 	}
 
-	let frontmost_attr = CFString::from_str("AXFrontmost");
-	let _ = unsafe { app_ax.set_attribute_value(&frontmost_attr, CFBoolean::new(true)) };
+	if !fronted_single {
+		let frontmost_attr = CFString::from_str("AXFrontmost");
+		let _ = unsafe { app_ax.set_attribute_value(&frontmost_attr, CFBoolean::new(true)) };
+	}
 
 	Ok(())
 }
