@@ -195,12 +195,13 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   and Space notifications plus a single dynamic `AXObserver` (`kAXFocusedWindowChangedNotification`
   and `kAXMainWindowChangedNotification`) attached only to the frontmost PID on a coalesced serial
   queue so typing and tab switches produce zero wakeups. `focused_window_id_for_pid` reads
-  `AXFocusedWindow` (filtering non-window roles, non-standard subroles, and negative desktop
-  `kCGWindowLayer` so Finder Desktop resolves to `None`) and falls back to the topmost on-screen
-  layer-0 `CGWindow` owner PID when Accessibility is untrusted. On summon, `LauncherController`
-  awaits full enumeration and focus calibration for up to 45ms, falling back to synchronous
-  `CGWindowList` closed-window pruning before display with async completion if a busy app exceeds
-  the budget.
+  `AXFocusedWindow` (rejecting non-window/non-sheet roles and negative desktop `kCGWindowLayer` so
+  Finder Desktop resolves to `None`, while resolving modal sheets, untitled/child dialogs, and
+  helper panels back to their parent `AXWindow` or `AXMainWindow` so `Cmd+Tab` skips the focused
+  host window) and falls back to the topmost on-screen layer-0 `CGWindow` owner PID when
+  Accessibility is untrusted. On summon, `LauncherController` awaits full enumeration and focus
+  calibration for up to 45ms, falling back to synchronous `CGWindowList` closed-window pruning
+  before display with async completion if a busy app exceeds the budget.
 - **Self-owned Settings window inclusion**: Ashley never queries its own PID over Accessibility IPC
   (avoiding self-IPC deadlocks, floating launcher panels, and AppKit's layer-0 Space menu-bar
   backdrop windows). Instead, the shell passes open allowlisted `SelfWindow` descriptors (currently

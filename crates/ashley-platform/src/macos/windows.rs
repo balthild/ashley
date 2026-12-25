@@ -299,6 +299,47 @@ pub fn focused_window_id_for_pid(pid: u32) -> Option<u64> {
 	top_onscreen_layer0_window_for_pid(pid, current_pid)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusedElementClassification {
+	/// Not a switchable user window and must not fall back to a host window
+	/// (for example, Finder's Desktop at negative `kCGWindowLayer`).
+	Reject,
+	/// Directly represents a standard top-level window.
+	DirectWindow,
+	/// Titled dialog or untyped window that is standalone only when not attached
+	/// to a parent `AXWindow` and present in `AXWindows`.
+	MaybeStandaloneDialog,
+	/// Modal sheet, popover, untitled dialog, or helper window at `layer >= 0`
+	/// that should resolve to its parent `AXWindow` or `AXMainWindow`.
+	ResolveHostWindow,
+}
+
+fn classify_focused_ax_element(
+	role: Option<&str>,
+	subrole: Option<&str>,
+	has_title: bool,
+	layer: Option<i64>,
+) -> FocusedElementClassification {
+	if layer.is_some_and(|l| l < 0) {
+		return FocusedElementClassification::Reject;
+	}
+	match role {
+		None | Some("AXWindow") => match subrole {
+			Some("AXStandardWindow") => FocusedElementClassification::DirectWindow,
+			None | Some("AXDialog" | "") => {
+				if has_title {
+					FocusedElementClassification::MaybeStandaloneDialog
+				} else {
+					FocusedElementClassification::ResolveHostWindow
+				}
+			}
+			Some(_) => FocusedElementClassification::ResolveHostWindow,
+		},
+		Some("AXSheet" | "AXDialog" | "AXPopover") => FocusedElementClassification::ResolveHostWindow,
+		Some(_) => FocusedElementClassification::Reject,
+	}
+}
+
 fn focused_ax_window_id(pid: u32) -> Option<u64> {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
 	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
@@ -308,36 +349,133 @@ fn focused_ax_window_id(pid: u32) -> Option<u64> {
 	let win_el = focused_val.downcast::<AXUIElement>().ok()?;
 	let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
 
-	let (role, subrole) = read_ax_focus_role_meta(&win_el);
+	let (role, subrole, ax_title) = read_ax_focus_window_meta(&win_el);
+	let mut cg_id: CGWindowID = 0;
+	let has_cg_id =
+		unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } == AXError::Success && cg_id != 0;
+	let cg_meta = if has_cg_id {
+		cg_window_meta(cg_id)
+	} else {
+		None
+	};
+	let layer = cg_meta.as_ref().and_then(|meta| meta.layer);
+	let has_title = resolve_window_title(
+		cg_meta.as_ref().and_then(|meta| meta.name.as_deref()),
+		ax_title,
+	)
+	.is_some();
+
+	match classify_focused_ax_element(role.as_deref(), subrole.as_deref(), has_title, layer) {
+		FocusedElementClassification::Reject => None,
+		FocusedElementClassification::DirectWindow => has_cg_id.then(|| u64::from(cg_id)),
+		FocusedElementClassification::MaybeStandaloneDialog => {
+			if let Some(parent_id) = resolve_parent_standard_window_id(&win_el) {
+				return Some(parent_id);
+			}
+			if has_cg_id && ax_windows_contains_id(&app_ax, u64::from(cg_id)) {
+				return Some(u64::from(cg_id));
+			}
+			resolve_main_window_id(&app_ax)
+		}
+		FocusedElementClassification::ResolveHostWindow => {
+			resolve_parent_standard_window_id(&win_el).or_else(|| resolve_main_window_id(&app_ax))
+		}
+	}
+}
+
+fn resolve_parent_standard_window_id(el: &AXUIElement) -> Option<u64> {
+	let parent_key = CFString::from_str("AXParent");
+	let mut current = ax_copy_attribute(el, &parent_key)
+		.ok()?
+		.downcast::<AXUIElement>()
+		.ok()?;
+
+	for _ in 0..4 {
+		let _ = unsafe { current.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+		let (role, subrole, _) = read_ax_focus_window_meta(&current);
+		if role.as_deref() == Some("AXApplication") {
+			return None;
+		}
+		if let Some(id) = standard_ax_window_id(&current, role.as_deref(), subrole.as_deref()) {
+			return Some(id);
+		}
+		let Ok(next_val) = ax_copy_attribute(&current, &parent_key) else {
+			return None;
+		};
+		let Ok(next_el) = next_val.downcast::<AXUIElement>() else {
+			return None;
+		};
+		current = next_el;
+	}
+	None
+}
+
+fn resolve_main_window_id(app_ax: &AXUIElement) -> Option<u64> {
+	let main_key = CFString::from_str("AXMainWindow");
+	let main_el = ax_copy_attribute(app_ax, &main_key)
+		.ok()?
+		.downcast::<AXUIElement>()
+		.ok()?;
+	let _ = unsafe { main_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+	let (role, subrole, _) = read_ax_focus_window_meta(&main_el);
+	standard_ax_window_id(&main_el, role.as_deref(), subrole.as_deref())
+}
+
+fn standard_ax_window_id(
+	win_el: &AXUIElement,
+	role: Option<&str>,
+	subrole: Option<&str>,
+) -> Option<u64> {
 	if let Some(role) = role
 		&& role != "AXWindow"
 	{
 		return None;
 	}
 	if let Some(subrole) = subrole
-		&& !matches!(subrole.as_str(), "AXStandardWindow" | "AXDialog" | "")
+		&& !matches!(subrole, "AXStandardWindow" | "AXDialog" | "")
 	{
 		return None;
 	}
-
 	let mut cg_id: CGWindowID = 0;
-	if unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } != AXError::Success || cg_id == 0 {
+	if unsafe { _AXUIElementGetWindow(win_el, &mut cg_id) } != AXError::Success || cg_id == 0 {
 		return None;
 	}
-
-	// Reject desktop-layer windows (negative `kCGWindowLayer`, such as Finder's
-	// Desktop) even if an OS version exposes them through `AXFocusedWindow`.
 	if window_layer(cg_id).is_some_and(|layer| layer < 0) {
 		return None;
 	}
-
 	Some(u64::from(cg_id))
 }
 
-fn read_ax_focus_role_meta(win_el: &AXUIElement) -> (Option<String>, Option<String>) {
+fn ax_windows_contains_id(app_ax: &AXUIElement, target_window_id: u64) -> bool {
+	let windows_key = CFString::from_str("AXWindows");
+	let Ok(windows_val) = ax_copy_attribute(app_ax, &windows_key) else {
+		return false;
+	};
+	let Ok(windows_array) = windows_val.downcast::<CFArray>() else {
+		return false;
+	};
+	for idx in 0..windows_array.count() {
+		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
+			continue;
+		};
+		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+		let mut cg_id: CGWindowID = 0;
+		if unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } == AXError::Success
+			&& u64::from(cg_id) == target_window_id
+		{
+			return true;
+		}
+	}
+	false
+}
+
+fn read_ax_focus_window_meta(
+	win_el: &AXUIElement,
+) -> (Option<String>, Option<String>, Option<String>) {
 	let role_key = CFString::from_str("AXRole");
 	let subrole_key = CFString::from_str("AXSubrole");
-	let keys = CFArray::from_objects(&[&*role_key, &*subrole_key]);
+	let title_key = CFString::from_str("AXTitle");
+	let keys = CFArray::from_objects(&[&*role_key, &*subrole_key, &*title_key]);
 
 	let mut raw: *const CFArray = ptr::null();
 	let err = unsafe {
@@ -352,10 +490,11 @@ fn read_ax_focus_role_meta(win_el: &AXUIElement) -> (Option<String>, Option<Stri
 	{
 		// SAFETY: `AXUIElementCopyMultipleAttributeValues` follows the CoreFoundation Copy rule.
 		let values = unsafe { CFRetained::from_raw(non_null) };
-		if values.count() == 2 {
+		if values.count() == 3 {
 			let role = cf_array_element::<CFString>(&values, 0).map(|s| s.to_string());
 			let subrole = cf_array_element::<CFString>(&values, 1).map(|s| s.to_string());
-			return (role, subrole);
+			let title = cf_array_element::<CFString>(&values, 2).map(|s| s.to_string());
+			return (role, subrole, title);
 		}
 	}
 
@@ -367,14 +506,31 @@ fn read_ax_focus_role_meta(win_el: &AXUIElement) -> (Option<String>, Option<Stri
 		.ok()
 		.and_then(|v| v.downcast::<CFString>().ok())
 		.map(|s| s.to_string());
-	(role, subrole)
+	let title = ax_copy_attribute(win_el, &title_key)
+		.ok()
+		.and_then(|v| v.downcast::<CFString>().ok())
+		.map(|s| s.to_string());
+	(role, subrole, title)
 }
 
-fn window_layer(window_id: CGWindowID) -> Option<i64> {
+struct CgWindowMeta {
+	layer: Option<i64>,
+	name: Option<String>,
+}
+
+fn cg_window_meta(window_id: CGWindowID) -> Option<CgWindowMeta> {
 	let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
 	let dict = cf_array_element::<CFDictionary>(&list, 0)?;
 	let key_layer: &CFString = unsafe { kCGWindowLayer };
-	cf_dict_i64(&dict, key_layer)
+	let key_name: &CFString = unsafe { kCGWindowName };
+	Some(CgWindowMeta {
+		layer: cf_dict_i64(&dict, key_layer),
+		name: cf_dict_string(&dict, key_name),
+	})
+}
+
+fn window_layer(window_id: CGWindowID) -> Option<i64> {
+	cg_window_meta(window_id).and_then(|meta| meta.layer)
 }
 
 fn top_onscreen_layer0_window_for_pid(pid: u32, exclude_pid: u32) -> Option<u64> {
@@ -1150,6 +1306,47 @@ mod tests {
 	fn focused_window_ignores_self_and_zero_pid() {
 		assert_eq!(focused_window_id_for_pid(0), None);
 		assert_eq!(focused_window_id_for_pid(std::process::id()), None);
+	}
+
+	#[test]
+	fn classifies_focused_ax_elements_for_sheets_dialogs_and_desktop() {
+		assert_eq!(
+			classify_focused_ax_element(Some("AXWindow"), Some("AXStandardWindow"), true, Some(0)),
+			FocusedElementClassification::DirectWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXSheet"), None, false, Some(0)),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXWindow"), Some("AXSheet"), true, Some(0)),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXWindow"), Some("AXDialog"), false, Some(0)),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXWindow"), Some("AXDialog"), true, Some(0)),
+			FocusedElementClassification::MaybeStandaloneDialog
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXWindow"), Some("AXFloatingWindow"), true, Some(3)),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(
+				Some("AXWindow"),
+				Some("AXStandardWindow"),
+				true,
+				Some(-2_147_483_623)
+			),
+			FocusedElementClassification::Reject
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXScrollArea"), None, false, Some(0)),
+			FocusedElementClassification::Reject
+		);
 	}
 
 	#[test]
