@@ -27,6 +27,7 @@ final class ActionMenuPanel: NSPanel {
 	private var currentLayoutKey: ActionMenuLayoutKey?
 	private var currentEstimatedListHeight: CGFloat = 0
 	private var measuredListHeight: CGFloat?
+	private var latestReportedMeasurement: (key: ActionMenuLayoutKey, height: CGFloat)?
 	private var pendingAsyncResizeHeight: CGFloat?
 
 	init(controller: LauncherController) {
@@ -100,7 +101,11 @@ final class ActionMenuPanel: NSPanel {
 		let nextKey = ActionMenuLayoutKey(menu: menu)
 		if nextKey != currentLayoutKey {
 			currentLayoutKey = nextKey
-			measuredListHeight = nil
+			if let latest = latestReportedMeasurement, latest.key == nextKey {
+				measuredListHeight = latest.height
+			} else {
+				measuredListHeight = nil
+			}
 			currentEstimatedListHeight = Self.estimatedListHeight(for: menu)
 		}
 
@@ -126,6 +131,9 @@ final class ActionMenuPanel: NSPanel {
 	/// Detaches and hides the floating action menu panel.
 	func dismiss(from parent: LauncherPanel) {
 		pendingAsyncResizeHeight = nil
+		currentLayoutKey = nil
+		measuredListHeight = nil
+		currentEstimatedListHeight = 0
 		if self.parent === parent {
 			parent.removeChildWindow(self)
 		}
@@ -139,6 +147,7 @@ final class ActionMenuPanel: NSPanel {
 	}
 
 	private func updateMeasuredListHeight(_ height: CGFloat, for key: ActionMenuLayoutKey) {
+		latestReportedMeasurement = (key: key, height: height)
 		guard key == currentLayoutKey else { return }
 		guard measuredListHeight != height else { return }
 		measuredListHeight = height

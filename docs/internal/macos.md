@@ -31,7 +31,14 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   a single `setFrame` anchored horizontally centred near the upper third of the `NSScreen`
   containing `NSEvent.mouseLocation`. Subsequent resizing keeps the configured `panel_width` fixed
   across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
-  `frame.maxY` and `frame.midX` fixed so the search bar stays put.
+  `frame.maxY` and `frame.midX` fixed so the search bar stays put. `ResultListView` uses `VStack`
+  for short lists (`<= 16` rows, covering every list below the 440 pt ceiling) and `LazyVStack`
+  above that threshold, because `LazyVStack` emits unstable intermediate heights during row
+  transitions. `ResultListMetrics` caches measured SwiftUI `Text` single-line heights rather than
+  raw `NSFont` metrics (which under-report SwiftUI `Text` by 1–2 pt at sizes such as default 15 pt).
+  `ContentView` gates expanded content on `view.visible`, and `LauncherPanel` / `ActionMenuPanel`
+  retain the latest reported `(key, height)` measurement so `.onGeometryChange` callbacks emitted
+  before `updateLayoutMetrics` runs are never lost.
 - **Non-blocking shell effects and icon cache**: Confirmation side effects avoid blocking
   `@MainActor` ahead of `Effect::HidePanel`: `Effect::CopyText` writes directly to
   `NSPasteboard.general`, app/file/URL/reveal actions use non-blocking `NSWorkspace.shared` APIs,

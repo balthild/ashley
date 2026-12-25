@@ -11,12 +11,13 @@ struct ContentView: View {
 
 	var body: some View {
 		let view = controller.viewState
+		let showExpandedContent = view.visible && view.windowTier == .expanded
 
 		VStack(spacing: 0) {
 			VStack(spacing: 0) {
 				searchBar(view: view)
 
-				if view.windowTier == .expanded {
+				if showExpandedContent {
 					Rectangle()
 						.fill(PanelPalette.divider)
 						.frame(height: 1)
@@ -28,7 +29,7 @@ struct ContentView: View {
 			.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 			.background(PanelPalette.backdropFill)
 
-			if view.windowTier == .expanded {
+			if showExpandedContent {
 				footerBar(view: view)
 			}
 		}

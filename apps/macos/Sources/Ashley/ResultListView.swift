@@ -2,32 +2,50 @@ import AppKit
 import AshleyBridge
 import SwiftUI
 
-/// Layout key identifying the set of rows and typography metrics currently
-/// rendered by `ResultListView` so cached height measurements stay aligned
-/// with the active result set without resetting on selection moves.
+/// Layout key identifying the rows and height-affecting typography metrics
+/// currently rendered by `ResultListView` so cached height measurements stay
+/// aligned with the active result set without resetting on selection moves.
 struct ListLayoutKey: Equatable, Sendable {
-	let rowIDs: [String]
+	struct RowSignature: Equatable, Sendable {
+		let id: String
+		let hasSubtitle: Bool
+		let hasIcon: Bool
+
+		init(row: ResultRow) {
+			self.id = row.id
+			self.hasSubtitle = row.subtitle.map { !$0.isEmpty } ?? false
+			self.hasIcon = row.iconKey.map { !$0.isEmpty } ?? false
+		}
+
+		func matches(_ row: ResultRow) -> Bool {
+			id == row.id
+				&& hasSubtitle == (row.subtitle.map { !$0.isEmpty } ?? false)
+				&& hasIcon == (row.iconKey.map { !$0.isEmpty } ?? false)
+		}
+	}
+
+	let rows: [RowSignature]
 	let density: UiDensity
 	let fontSize: UInt32
 	let rowPadding: UInt32
 
 	init(rows: [ResultRow], config: Config) {
-		self.rowIDs = rows.map(\.id)
+		self.rows = rows.map(RowSignature.init)
 		self.density = config.density
 		self.fontSize = config.fontSize
 		self.rowPadding = config.rowPadding
 	}
 
-	/// Compares against `rows` and `config` without allocating a temporary ID array.
+	/// Compares against `rows` and `config` without allocating a temporary array.
 	func matches(rows: [ResultRow], config: Config) -> Bool {
 		guard density == config.density,
 			fontSize == config.fontSize,
 			rowPadding == config.rowPadding,
-			rowIDs.count == rows.count
+			self.rows.count == rows.count
 		else {
 			return false
 		}
-		for index in rowIDs.indices where rowIDs[index] != rows[index].id {
+		for index in self.rows.indices where !self.rows[index].matches(rows[index]) {
 			return false
 		}
 		return true
@@ -36,10 +54,16 @@ struct ListLayoutKey: Equatable, Sendable {
 
 /// Shared row geometry metrics used by both `ResultListView` rendering and
 /// `LauncherPanel` height estimation.
+@MainActor
 enum ResultListMetrics {
 	static let rowSpacing: CGFloat = 2
 	static let listVerticalPadding: CGFloat = 6
+	/// Maximum row count laid out eagerly in a `VStack` so content-adaptive panels
+	/// measure exact height in a single pass without `LazyVStack` estimate jitter.
+	/// Covers every list short enough to fit below `LauncherPanel`'s height ceiling.
+	static let eagerLayoutRowLimit = 16
 	private static let referenceFontSize: CGFloat = 14
+	private static var lineHeightCache: [CGFloat: CGFloat] = [:]
 
 	static func verticalPadding(for config: Config) -> CGFloat {
 		let base = CGFloat(config.rowPadding)
@@ -137,8 +161,26 @@ enum ResultListMetrics {
 	}
 
 	private static func singleLineHeight(forSize size: CGFloat) -> CGFloat {
-		let font = NSFont.systemFont(ofSize: size, weight: .regular)
-		return ceil(font.ascender - font.descender + font.leading)
+		if let cached = lineHeightCache[size] {
+			return cached
+		}
+		// Measure SwiftUI's actual single-line `Text` height instead of raw `NSFont`
+		// metrics, which under-report by 1–2 pt at sizes such as default 15 pt.
+		let probe = NSHostingView(
+			rootView: Text("Ag")
+				.font(.system(size: size, weight: .regular))
+				.lineLimit(1)
+		)
+		let measured = ceil(probe.fittingSize.height)
+		let height: CGFloat
+		if measured > 0 {
+			height = measured
+		} else {
+			let font = NSFont.systemFont(ofSize: size, weight: .regular)
+			height = ceil(font.ascender - font.descender + font.leading)
+		}
+		lineHeightCache[size] = height
+		return height
 	}
 }
 
@@ -202,43 +244,16 @@ struct ResultListView: View {
 	var body: some View {
 		let currentLayoutKey = layoutKey
 		ScrollView(.vertical) {
-			LazyVStack(spacing: ResultListMetrics.rowSpacing) {
-				ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-					let isSelected = selectedIndex == UInt32(index)
-					let rowID = row.id
-					ResultRowCell(
-						row: row,
-						isSelected: isSelected,
-						isHovered: hoveredRowID == rowID,
-						fontSize: baseFontSize,
-						verticalPadding: verticalPadding,
-						iconVerticalPadding: iconVerticalPadding,
-						iconSize: iconSize
-					)
-					.id(rowID)
-					.contentShape(Rectangle())
-					.onHover { hovering in
-						if hovering {
-							hoveredRowID = rowID
-						} else if hoveredRowID == rowID {
-							hoveredRowID = nil
-						}
+			// Use `VStack` for short lists so adaptive height measurements do not suffer
+			// from `LazyVStack` estimate oscillation, keeping `LazyVStack` for long lists.
+			Group {
+				if rows.count <= ResultListMetrics.eagerLayoutRowLimit {
+					VStack(spacing: ResultListMetrics.rowSpacing) {
+						rowItems(layoutKey: currentLayoutKey)
 					}
-					.onTapGesture {
-						// Handle double-click inside a single tap gesture instead of pairing
-						// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
-						// selection by the system double-click interval.
-						handleRowClick(rowID: rowID, index: index, wasSelected: isSelected)
-					}
-					.onGeometryChange(for: MeasuredRowRange.self) { proxy in
-						let frame = proxy.frame(in: .named(Self.contentCoordinateSpace))
-						return MeasuredRowRange(
-							minY: frame.minY,
-							maxY: frame.maxY,
-							key: currentLayoutKey
-						)
-					} action: { measured in
-						recordRowRange(measured, for: rowID)
+				} else {
+					LazyVStack(spacing: ResultListMetrics.rowSpacing) {
+						rowItems(layoutKey: currentLayoutKey)
 					}
 				}
 			}
@@ -274,6 +289,48 @@ struct ResultListView: View {
 			guard selectedIndex == 0, firstID != nil else { return }
 			pendingScrollRowID = nil
 			scrollPosition.scrollTo(edge: .top)
+		}
+	}
+
+	@ViewBuilder
+	private func rowItems(layoutKey: ListLayoutKey) -> some View {
+		ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+			let isSelected = selectedIndex == UInt32(index)
+			let rowID = row.id
+			ResultRowCell(
+				row: row,
+				isSelected: isSelected,
+				isHovered: hoveredRowID == rowID,
+				fontSize: baseFontSize,
+				verticalPadding: verticalPadding,
+				iconVerticalPadding: iconVerticalPadding,
+				iconSize: iconSize
+			)
+			.id(rowID)
+			.contentShape(Rectangle())
+			.onHover { hovering in
+				if hovering {
+					hoveredRowID = rowID
+				} else if hoveredRowID == rowID {
+					hoveredRowID = nil
+				}
+			}
+			.onTapGesture {
+				// Handle double-click inside a single tap gesture instead of pairing
+				// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
+				// selection by the system double-click interval.
+				handleRowClick(rowID: rowID, index: index, wasSelected: isSelected)
+			}
+			.onGeometryChange(for: MeasuredRowRange.self) { proxy in
+				let frame = proxy.frame(in: .named(Self.contentCoordinateSpace))
+				return MeasuredRowRange(
+					minY: frame.minY,
+					maxY: frame.maxY,
+					key: layoutKey
+				)
+			} action: { measured in
+				recordRowRange(measured, for: rowID)
+			}
 		}
 	}
 

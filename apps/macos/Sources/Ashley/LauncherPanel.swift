@@ -27,6 +27,7 @@ final class LauncherPanel: NSPanel {
 	private var currentListLayoutKey: ListLayoutKey?
 	private var currentEstimatedListHeight: CGFloat = 0
 	private var measuredListHeight: CGFloat?
+	private var latestReportedListMeasurement: (key: ListLayoutKey, height: CGFloat)?
 
 	private var pendingAsyncResizeTarget: NSSize?
 
@@ -120,6 +121,10 @@ final class LauncherPanel: NSPanel {
 	func hidePanel() {
 		actionMenuPanel.dismiss(from: self)
 		footerMenuPanel.dismiss(from: self)
+		pendingAsyncResizeTarget = nil
+		currentListLayoutKey = nil
+		measuredListHeight = nil
+		currentEstimatedListHeight = 0
 		orderOut(nil)
 		// Discard uncommitted CJK IME marked text and end editing so stale composition
 		// cannot linger in `SearchField` or emit a late `queryChanged` after hide.
@@ -160,8 +165,16 @@ final class LauncherPanel: NSPanel {
 			&& !viewState.results.isEmpty
 		if needsMeasuredList {
 			if currentListLayoutKey?.matches(rows: viewState.results, config: config) != true {
-				currentListLayoutKey = ListLayoutKey(rows: viewState.results, config: config)
-				measuredListHeight = nil
+				let nextKey = ListLayoutKey(rows: viewState.results, config: config)
+				currentListLayoutKey = nextKey
+				// Reuse a measurement SwiftUI already emitted for `nextKey` before
+				// `updateLayoutMetrics` ran, since `.onGeometryChange` will not re-fire
+				// when its value is unchanged.
+				if let latest = latestReportedListMeasurement, latest.key == nextKey {
+					measuredListHeight = latest.height
+				} else {
+					measuredListHeight = nil
+				}
 				currentEstimatedListHeight = ResultListMetrics.estimatedHeight(
 					for: viewState.results,
 					config: config
@@ -212,6 +225,7 @@ final class LauncherPanel: NSPanel {
 
 	/// Refines panel height using the actual SwiftUI-measured list content height.
 	func updateMeasuredListHeight(_ height: CGFloat, for key: ListLayoutKey) {
+		latestReportedListMeasurement = (key: key, height: height)
 		guard key == currentListLayoutKey else { return }
 		guard measuredListHeight != height else { return }
 		measuredListHeight = height
