@@ -384,10 +384,10 @@ impl LauncherState {
 				self.close_action_menu();
 				self.execute_action(&action_id, now_secs, &mut effects);
 			}
-			InputEvent::OpenSettings => {
+			InputEvent::OpenSettings { group } => {
 				self.settings_open = true;
 				self.restore_input_source_if_needed(&mut effects);
-				effects.push(Effect::OpenSettingsWindow);
+				effects.push(Effect::OpenSettingsWindow { group });
 			}
 			InputEvent::CloseSettings => {
 				self.settings_open = false;
@@ -1157,7 +1157,7 @@ impl LauncherState {
 							"open_settings" => {
 								self.settings_open = true;
 								self.restore_input_source_if_needed(effects);
-								effects.push(Effect::OpenSettingsWindow);
+								effects.push(Effect::OpenSettingsWindow { group: None });
 								self.hide_after_confirm(effects);
 							}
 							"refresh_index" => {
@@ -2010,10 +2010,22 @@ mod tests {
 		);
 
 		// Open settings, apply valid update, then invalid update.
-		let (view, effects) = state.step(InputEvent::OpenSettings);
+		let (view, effects) = state.step(InputEvent::OpenSettings { group: None });
 		assert!(view.settings_open);
 		assert!(view.settings_schema.is_some());
-		assert_eq!(effects, vec![Effect::OpenSettingsWindow]);
+		assert_eq!(effects, vec![Effect::OpenSettingsWindow { group: None }]);
+
+		// Targeting a specific settings group forwards it through the open effect.
+		let (view, effects) = state.step(InputEvent::OpenSettings {
+			group: Some("about".into()),
+		});
+		assert!(view.settings_open);
+		assert_eq!(
+			effects,
+			vec![Effect::OpenSettingsWindow {
+				group: Some("about".into()),
+			}]
+		);
 
 		let (view, effects) = state.step(InputEvent::UpdateSetting {
 			key: "appearance.font_size".into(),

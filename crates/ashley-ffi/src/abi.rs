@@ -971,7 +971,10 @@ pub enum InputEvent {
 		now_secs: u64,
 	},
 	/// User opened the settings window.
-	OpenSettings,
+	OpenSettings {
+		/// Optional target settings group ID to focus (for example, `"about"`).
+		group: Option<String>,
+	},
 	/// User closed the settings window.
 	CloseSettings,
 	/// User edited a schema-driven setting field.
@@ -1095,7 +1098,7 @@ impl From<InputEvent> for core::InputEvent {
 				action_id,
 				now_secs,
 			},
-			InputEvent::OpenSettings => Self::OpenSettings,
+			InputEvent::OpenSettings { group } => Self::OpenSettings { group },
 			InputEvent::CloseSettings => Self::CloseSettings,
 			InputEvent::UpdateSetting { key, value } => Self::UpdateSetting {
 				key,
@@ -1259,7 +1262,10 @@ pub enum Effect {
 	/// Hide the floating launcher panel.
 	HidePanel,
 	/// Create and show the schema-driven settings window.
-	OpenSettingsWindow,
+	OpenSettingsWindow {
+		/// Optional target settings group ID to select (for example, `"about"`).
+		group: Option<String>,
+	},
 	/// Close and destroy the settings window.
 	CloseSettingsWindow,
 	/// Persist validated user configuration to disk.
@@ -1337,7 +1343,7 @@ impl From<core::Effect> for Effect {
 			core::Effect::RefreshIndex => Self::RefreshIndex,
 			core::Effect::FetchExchangeRates => Self::FetchExchangeRates,
 			core::Effect::HidePanel => Self::HidePanel,
-			core::Effect::OpenSettingsWindow => Self::OpenSettingsWindow,
+			core::Effect::OpenSettingsWindow { group } => Self::OpenSettingsWindow { group },
 			core::Effect::CloseSettingsWindow => Self::CloseSettingsWindow,
 			core::Effect::PersistConfig { config } => Self::PersistConfig {
 				config: config.into(),
@@ -1408,7 +1414,7 @@ impl From<Effect> for core::Effect {
 			Effect::RefreshIndex => Self::RefreshIndex,
 			Effect::FetchExchangeRates => Self::FetchExchangeRates,
 			Effect::HidePanel => Self::HidePanel,
-			Effect::OpenSettingsWindow => Self::OpenSettingsWindow,
+			Effect::OpenSettingsWindow { group } => Self::OpenSettingsWindow { group },
 			Effect::CloseSettingsWindow => Self::CloseSettingsWindow,
 			Effect::PersistConfig { config } => Self::PersistConfig {
 				config: config.into(),

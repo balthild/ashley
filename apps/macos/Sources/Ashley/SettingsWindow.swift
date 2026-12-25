@@ -1,6 +1,17 @@
 import AppKit
 import AshleyBridge
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+private final class SettingsNavigationModel {
+	var selectedGroupID: String?
+
+	init(selectedGroupID: String?) {
+		self.selectedGroupID = selectedGroupID
+	}
+}
 
 /// Native settings window controller created on open and destroyed on close.
 ///
@@ -9,10 +20,16 @@ import SwiftUI
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	private let controller: LauncherController
+	private let navigation: SettingsNavigationModel
 	private let onClose: () -> Void
 
-	init(controller: LauncherController, onClose: @escaping () -> Void) {
+	init(
+		controller: LauncherController,
+		initialGroupID: String?,
+		onClose: @escaping () -> Void
+	) {
 		self.controller = controller
+		self.navigation = SettingsNavigationModel(selectedGroupID: initialGroupID)
 		self.onClose = onClose
 
 		let window = SettingsWindow(
@@ -31,7 +48,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 		// `NavigationSplitView` requires `.fullSizeContentView` and `NSHostingController` so its
 		// full-height sidebar and tracking divider integrate cleanly into the unified titlebar.
 		window.contentViewController = NSHostingController(
-			rootView: SettingsView(controller: controller)
+			rootView: SettingsView(controller: controller, navigation: navigation)
 		)
 		window.setContentSize(NSSize(width: 640, height: 480))
 		window.center()
@@ -43,6 +60,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	@available(*, unavailable)
 	required init?(coder: NSCoder) {
 		fatalError("init(coder:) is not supported")
+	}
+
+	func selectGroup(_ groupID: String?) {
+		if let groupID {
+			navigation.selectedGroupID = groupID
+		} else if navigation.selectedGroupID == "about" {
+			navigation.selectedGroupID =
+				controller.viewState.settingsSchema?.groups.first?.id ?? "general"
+		}
 	}
 
 	func showAndActivate() {
@@ -117,14 +143,14 @@ private final class SettingsWindow: NSWindow {
 
 private struct SettingsView: View {
 	let controller: LauncherController
-	@State private var selectedGroupID: String?
+	@Bindable var navigation: SettingsNavigationModel
 
 	var body: some View {
 		let view = controller.viewState
 		Group {
 			if let schema = view.settingsSchema {
 				NavigationSplitView(columnVisibility: .constant(.all)) {
-					List(schema.groups, id: \.id, selection: $selectedGroupID) { group in
+					List(schema.groups, id: \.id, selection: $navigation.selectedGroupID) { group in
 						Label(group.title, systemImage: iconName(forGroup: group.id))
 							.tag(group.id)
 					}
@@ -149,25 +175,29 @@ private struct SettingsView: View {
 						}
 
 						if let group = activeGroup(in: schema) {
-							Form {
-								ForEach(group.sections, id: \.id) { section in
-									sectionView(for: section)
-								}
+							if group.id == "about" {
+								AboutSettingsView()
+							} else {
+								Form {
+									ForEach(group.sections, id: \.id) { section in
+										sectionView(for: section)
+									}
 
-								if group.id == "general" {
-									Section("Permissions") {
-										accessibilityRow
-										screenRecordingRow
+									if group.id == "general" {
+										Section("Permissions") {
+											accessibilityRow
+											screenRecordingRow
+										}
 									}
 								}
+								.formStyle(.grouped)
 							}
-							.formStyle(.grouped)
 						}
 					}
 				}
 				.onAppear {
-					if selectedGroupID == nil {
-						selectedGroupID = schema.groups.first?.id
+					if navigation.selectedGroupID == nil {
+						navigation.selectedGroupID = schema.groups.first?.id
 					}
 				}
 			} else {
@@ -279,7 +309,9 @@ private struct SettingsView: View {
 	}
 
 	private func activeGroup(in schema: SettingsSchema) -> SettingGroup? {
-		if let id = selectedGroupID, let match = schema.groups.first(where: { $0.id == id }) {
+		if let id = navigation.selectedGroupID,
+			let match = schema.groups.first(where: { $0.id == id })
+		{
 			return match
 		}
 		return schema.groups.first
@@ -291,7 +323,140 @@ private struct SettingsView: View {
 		case "appearance": return "paintbrush"
 		case "matching": return "character.book.closed"
 		case "files": return "folder"
+		case "about": return "info.circle"
 		default: return "slider.horizontal.3"
+		}
+	}
+}
+
+private struct AboutSettingsView: View {
+	private static let repositoryURL = URL(string: "https://github.com/balthild/ashley")!
+
+	private var versionLabel: String {
+		let shortVersion: String
+		if let bundled = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
+			as? String,
+			!bundled.isEmpty,
+			bundled != "0.0.0"
+		{
+			shortVersion = bundled
+		} else {
+			shortVersion = AshleyVersion.string
+		}
+
+		if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+			!build.isEmpty
+		{
+			return "Version \(shortVersion) (\(build))"
+		}
+		return "Version \(shortVersion)"
+	}
+
+	var body: some View {
+		Form {
+			Section {
+				VStack(spacing: 10) {
+					AboutAppIconView(size: 64)
+
+					VStack(spacing: 3) {
+						Text("Ashley")
+							.font(.system(size: 20, weight: .semibold))
+
+						Text(versionLabel)
+							.font(.system(size: 12))
+							.foregroundStyle(.secondary)
+							.textSelection(.enabled)
+					}
+
+					Text(
+						"A cross-platform application launcher with a unified Rust state machine and native platform shells."
+					)
+					.font(.system(size: 12))
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
+					.frame(maxWidth: 340)
+				}
+				.frame(maxWidth: .infinity)
+				.padding(.vertical, 12)
+			}
+
+			Section {
+				LabeledContent("License") {
+					Text("GNU GPLv3 or later")
+						.foregroundStyle(.secondary)
+				}
+
+				LabeledContent("Source Code") {
+					Link("github.com/balthild/ashley", destination: Self.repositoryURL)
+				}
+			}
+		}
+		.formStyle(.grouped)
+	}
+}
+
+private struct AboutAppIconView: View {
+	private static let bodyRatio: CGFloat = 824.0 / 1024.0
+	private static let cornerRadiusRatio: CGFloat = 185.4 / 824.0
+	private static let skyGradient = LinearGradient(
+		colors: [
+			Color(hue: 0.56, saturation: 0.50, brightness: 0.90),
+			Color(hue: 0.58, saturation: 0.74, brightness: 0.85),
+		],
+		startPoint: .top,
+		endPoint: .bottom
+	)
+	private static let rimHighlight = LinearGradient(
+		colors: [
+			Color.white.opacity(0.32),
+			Color.white.opacity(0.04),
+		],
+		startPoint: .top,
+		endPoint: .bottom
+	)
+
+	let size: CGFloat
+
+	private var hasCustomBundleIcon: Bool {
+		let key = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String
+		let nameKey = Bundle.main.object(forInfoDictionaryKey: "CFBundleIconName") as? String
+		return (key?.isEmpty == false) || (nameKey?.isEmpty == false)
+	}
+
+	var body: some View {
+		if hasCustomBundleIcon, let appIcon = NSApp.applicationIconImage {
+			Image(nsImage: appIcon)
+				.resizable()
+				.interpolation(.high)
+				.frame(width: size, height: size)
+		} else {
+			let bodySize = size * Self.bodyRatio
+			let cornerRadius = bodySize * Self.cornerRadiusRatio
+			let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+			ZStack {
+				shape
+					.fill(Self.skyGradient)
+					.shadow(
+						color: .black.opacity(0.22),
+						radius: max(0.5, size * (15.0 / 1024.0)),
+						x: 0,
+						y: max(0.35, size * (12.0 / 1024.0))
+					)
+					.overlay(shape.strokeBorder(Self.rimHighlight, lineWidth: 0.5))
+
+				Image(systemName: "magnifyingglass")
+					.font(.system(size: bodySize * 0.50, weight: .medium))
+					.foregroundStyle(.white)
+					.shadow(
+						color: .black.opacity(0.16),
+						radius: max(0.5, bodySize * 0.03),
+						x: 0,
+						y: max(0.25, bodySize * 0.02)
+					)
+			}
+			.frame(width: bodySize, height: bodySize)
+			.frame(width: size, height: size)
 		}
 	}
 }

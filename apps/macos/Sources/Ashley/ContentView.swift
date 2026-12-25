@@ -43,6 +43,11 @@ struct ContentView: View {
 				searchFocusToken += 1
 			}
 		}
+		.onChange(of: controller.footerMenuOpen) { _, isOpen in
+			if !isOpen {
+				searchFocusToken += 1
+			}
+		}
 	}
 
 	private func searchBar(view: ViewState) -> some View {
@@ -158,7 +163,15 @@ struct ContentView: View {
 				.fill(PanelPalette.divider)
 				.frame(height: 1)
 
-			HStack(spacing: 12) {
+			HStack(spacing: 8) {
+				FooterAppMenuButton(
+					isPanelVisible: view.visible,
+					isActive: controller.footerMenuOpen,
+					onActivate: {
+						controller.toggleFooterMenu()
+					}
+				)
+
 				if !controller.accessibilityTrusted {
 					Button {
 						controller.requestAccessibilityPermission()
@@ -190,8 +203,7 @@ struct ContentView: View {
 					}
 				}
 			}
-			.padding(.leading, 14)
-			.padding(.trailing, 8)
+			.padding(.horizontal, 8)
 			.frame(height: LauncherPanel.footerBarHeight)
 		}
 		.background(PanelPalette.footerFill)
@@ -222,6 +234,57 @@ struct ContentView: View {
 				.font(.system(size: 11.5))
 				.foregroundStyle(PanelPalette.secondaryText)
 		}
+	}
+}
+
+private struct FooterAppMenuButton: View {
+	let isPanelVisible: Bool
+	let isActive: Bool
+	let onActivate: () -> Void
+
+	@State private var isHovered = false
+
+	var body: some View {
+		Button(action: onActivate) {
+			Image(systemName: "ellipsis")
+				.font(.system(size: 13, weight: .medium))
+				.foregroundStyle(PanelPalette.icon)
+				.frame(width: 16, height: 16)
+		}
+		.buttonStyle(FooterIconButtonStyle(isHovered: isHovered, isActive: isActive))
+		.accessibilityLabel("Ashley Menu")
+		.onHover { hovering in
+			isHovered = hovering
+		}
+		.onChange(of: isPanelVisible) { _, visible in
+			if !visible {
+				isHovered = false
+			}
+		}
+	}
+}
+
+private struct FooterIconButtonStyle: ButtonStyle {
+	let isHovered: Bool
+	let isActive: Bool
+
+	func makeBody(configuration: Configuration) -> some View {
+		let fill: Color =
+			if configuration.isPressed || isActive {
+				PanelPalette.pressedFill
+			} else if isHovered {
+				PanelPalette.hoverFill
+			} else {
+				.clear
+			}
+
+		configuration.label
+			.padding(4)
+			.background(
+				RoundedRectangle(cornerRadius: 6, style: .continuous)
+					.fill(fill)
+			)
+			.contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 	}
 }
 

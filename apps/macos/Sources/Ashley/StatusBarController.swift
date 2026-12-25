@@ -81,7 +81,7 @@ final class StatusBarController: NSObject {
 	}
 
 	@objc private func handleSettings() {
-		controller.dispatch(.openSettings)
+		controller.openSettings(group: nil)
 	}
 
 	@objc private func handleQuit() {

@@ -92,7 +92,10 @@ pub enum Effect {
 	/// Hide the floating launcher panel.
 	HidePanel,
 	/// Create and display the schema-driven settings window.
-	OpenSettingsWindow,
+	OpenSettingsWindow {
+		/// Optional target settings group ID to select (for example, `"about"`).
+		group: Option<String>,
+	},
 	/// Close and destroy the settings window.
 	CloseSettingsWindow,
 	/// Persist updated user configuration to disk.

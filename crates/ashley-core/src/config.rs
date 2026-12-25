@@ -546,6 +546,11 @@ impl Config {
 						],
 					}],
 				},
+				SettingGroup {
+					id: "about".into(),
+					title: "About".into(),
+					sections: Vec::new(),
+				},
 			],
 		}
 	}
@@ -1058,5 +1063,14 @@ mod tests {
 		config.panel_width = 9999;
 		config.normalize();
 		assert_eq!(config.panel_width, MAX_PANEL_WIDTH);
+	}
+
+	#[test]
+	fn schema_includes_about_group_last() {
+		let schema = Config::default().schema();
+		let last = schema.groups.last().unwrap();
+		assert_eq!(last.id, "about");
+		assert_eq!(last.title, "About");
+		assert!(last.sections.is_empty());
 	}
 }

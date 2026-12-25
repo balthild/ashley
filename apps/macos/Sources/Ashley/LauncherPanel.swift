@@ -17,6 +17,7 @@ final class LauncherPanel: NSPanel {
 
 	private let controller: LauncherController
 	let actionMenuPanel: ActionMenuPanel
+	let footerMenuPanel: FooterMenuPanel
 	private var keyMonitor: Any?
 
 	private var currentPanelWidth: CGFloat
@@ -32,6 +33,9 @@ final class LauncherPanel: NSPanel {
 	init(controller: LauncherController) {
 		self.controller = controller
 		self.actionMenuPanel = ActionMenuPanel(controller: controller)
+		self.footerMenuPanel = FooterMenuPanel { [weak controller] item in
+			controller?.triggerFooterMenuItem(item)
+		}
 		let initialWidth = CGFloat(controller.config.panelWidth)
 		self.currentPanelWidth = initialWidth
 		let contentRect = NSRect(
@@ -105,15 +109,17 @@ final class LauncherPanel: NSPanel {
 	/// Removes the local keyboard monitor and hides any child panels before teardown.
 	func teardown() {
 		actionMenuPanel.dismiss(from: self)
+		footerMenuPanel.dismiss(from: self)
 		if let monitor = keyMonitor {
 			NSEvent.removeMonitor(monitor)
 			keyMonitor = nil
 		}
 	}
 
-	/// Hides both the child action menu panel and the launcher panel itself.
+	/// Hides both child menu panels and the launcher panel itself.
 	func hidePanel() {
 		actionMenuPanel.dismiss(from: self)
+		footerMenuPanel.dismiss(from: self)
 		orderOut(nil)
 		// Discard uncommitted CJK IME marked text and end editing so stale composition
 		// cannot linger in `SearchField` or emit a late `queryChanged` after hide.
@@ -182,6 +188,19 @@ final class LauncherPanel: NSPanel {
 		}
 	}
 
+	/// Shows or hides the floating bottom-left footer app menu panel.
+	func syncFooterMenu(open: Bool) {
+		if open && controller.viewState.visible && controller.viewState.windowTier == .expanded {
+			footerMenuPanel.present(attachedTo: self)
+		} else {
+			let wasMenuKey = footerMenuPanel.isKeyWindow
+			footerMenuPanel.dismiss(from: self)
+			if wasMenuKey && controller.viewState.visible {
+				makeKeyAndOrderFront(nil)
+			}
+		}
+	}
+
 	/// Updates the panel size for `viewState` and `config` while preserving the
 	/// top anchor and horizontal center, and synchronizes the floating child
 	/// `ActionMenuPanel` without stretching the launcher panel itself.
@@ -210,6 +229,7 @@ final class LauncherPanel: NSPanel {
 		next.origin.y = round(topY - newSize.height)
 		setFrame(next, display: true)
 		actionMenuPanel.reposition(relativeTo: self)
+		footerMenuPanel.reposition(relativeTo: self)
 	}
 
 	private func resolvedPanelSize() -> NSSize {
@@ -283,6 +303,9 @@ final class LauncherPanel: NSPanel {
 	private func installKeyMonitor() {
 		keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
 			guard let self else { return event }
+			if self.footerMenuPanel.isKeyWindow {
+				return self.handleFooterMenuKeyDown(event)
+			}
 			let activeWindow: NSWindow? =
 				if self.isKeyWindow {
 					self
@@ -311,7 +334,7 @@ final class LauncherPanel: NSPanel {
 				return nil
 			}
 			if flags == [.command], chars == "," {
-				self.controller.dispatch(.openSettings)
+				self.controller.openSettings(group: nil)
 				return nil
 			}
 			if flags == [.command], event.keyCode == 36 {
@@ -326,6 +349,38 @@ final class LauncherPanel: NSPanel {
 			}
 			return event
 		}
+	}
+
+	private func handleFooterMenuKeyDown(_ event: NSEvent) -> NSEvent? {
+		let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+		let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+		if event.keyCode == 53 {
+			controller.closeFooterMenu()
+			return nil
+		}
+		if event.keyCode == 125 || (flags == [.control] && chars == "n") {
+			footerMenuPanel.navigate(delta: 1)
+			return nil
+		}
+		if event.keyCode == 126 || (flags == [.control] && chars == "p") {
+			footerMenuPanel.navigate(delta: -1)
+			return nil
+		}
+		if event.keyCode == 36 || event.keyCode == 76 {
+			footerMenuPanel.confirmSelection()
+			return nil
+		}
+		if flags == [.command], chars == "," {
+			controller.triggerFooterMenuItem(.settings)
+			return nil
+		}
+		if flags == [.command], chars == "k" {
+			controller.closeFooterMenu()
+			controller.dispatch(.toggleActionMenu)
+			return nil
+		}
+		return event
 	}
 
 	private func triggerCopyShortcut() {

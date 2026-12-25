@@ -38,11 +38,12 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   and `Effect::FocusWindow` runs off `@MainActor`. `IconCache` resolves memory hits, `symbol:`, and
   `pid:` keys synchronously and moves filesystem `stat`, disk PNG cache I/O, CoreGraphics thumbnail
   rendering, and ImageIO PNG encoding off `@MainActor`.
-- **Floating context action menu**: The `Cmd+K` context action menu runs in a child
-  `ActionMenuPanel` (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the
-  scrollable result area so it floats outside short panels without stretching `LauncherPanel`.
-  `windowDidResignKey` is deferred one runloop turn to handle key-window handoffs between the parent
-  and child panels cleanly.
+- **Floating menu child panels**: The `Cmd+K` context action menu runs in a child `ActionMenuPanel`
+  (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the scrollable result
+  area, and the bottom-left footer app menu runs in a matching child `FooterMenuPanel` anchored to
+  the bottom-left above the footer bar, so both float outside short panels without stretching
+  `LauncherPanel`. `windowDidResignKey` is deferred one runloop turn to handle key-window handoffs
+  between the parent and child panels cleanly.
 - **Outside-click dismissal and IME candidates**: Because `.nonactivatingPanel` in an inactive
   `.accessory` app does not reliably receive `windowDidResignKey` when clicking another app
   (especially the already-frontmost app or Desktop), `AppDelegate` pairs `windowDidResignKey` with
@@ -56,13 +57,13 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   rather than the local monitor, so `handleGlobalMouseDown()` resolves the frontmost window under
   `NSEvent.mouseLocation` via `NSWindow.windowNumber(at:belowWindowWithWindowNumber:)` and
   `NSApp.window(withWindowNumber:)` and ignores clicks hitting `LauncherPanel`, `ActionMenuPanel`,
-  the status item, or child/popup windows. The mouse monitor also skips external floating overlays
-  (`kCGWindowLayer > 0`, inspected directly via CoreFoundation collections rather than bridged
-  dictionaries or `CGRect(dictionaryRepresentation:)`, which throws an Objective-C exception on
-  unexpected bounds field types) while a search field has active IME marked text so clicking a
-  candidate window never dismisses the panel. As a known caveat (tracked in [todo.md](todo.md)), any
-  third-party transparent click-through overlay with `alpha > 0` and `kCGWindowLayer > 0` under the
-  pointer can also match this check during active IME composition.
+  `FooterMenuPanel`, the status item, or child/popup windows. The mouse monitor also skips external
+  floating overlays (`kCGWindowLayer > 0`, inspected directly via CoreFoundation collections rather
+  than bridged dictionaries or `CGRect(dictionaryRepresentation:)`, which throws an Objective-C
+  exception on unexpected bounds field types) while a search field has active IME marked text so
+  clicking a candidate window never dismisses the panel. As a known caveat (tracked in
+  [todo.md](todo.md)), any third-party transparent click-through overlay with `alpha > 0` and
+  `kCGWindowLayer > 0` under the pointer can also match this check during active IME composition.
 
 ## CJK IME, Input Sources, and Settings Window
 

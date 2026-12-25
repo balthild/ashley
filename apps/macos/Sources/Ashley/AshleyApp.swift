@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		let panel = LauncherPanel(controller: controller)
 		panel.delegate = self
 		panel.actionMenuPanel.delegate = self
+		panel.footerMenuPanel.delegate = self
 		self.panel = panel
 
 		controller.isPanelOnActiveSpace = { [weak self] in
@@ -53,13 +54,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			self?.statusBarController?.updateHotkeyDisplay(newHotkey)
 		}
 
-		controller.onSettingsVisibilityChange = { [weak self] open in
-			guard let self else { return }
-			if open {
-				self.openSettingsWindow()
-			} else {
-				self.destroySettingsWindow()
-			}
+		controller.onFooterMenuVisibilityChange = { [weak self] open in
+			self?.panel?.syncFooterMenu(open: open)
+		}
+
+		controller.onSettingsOpen = { [weak self] group in
+			self?.openSettingsWindow(selecting: group)
+		}
+
+		controller.onSettingsClose = { [weak self] in
+			self?.destroySettingsWindow()
 		}
 
 		let manager = HotKeyManager { [weak self] in
@@ -95,18 +99,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	func windowDidResignKey(_ notification: Notification) {
 		guard let panel else { return }
 		let resigned = notification.object as? NSWindow
-		guard resigned === panel || resigned === panel.actionMenuPanel else { return }
+		guard
+			resigned === panel || resigned === panel.actionMenuPanel
+				|| resigned === panel.footerMenuPanel
+		else {
+			return
+		}
 
 		// Defer one runloop turn so key-window handoffs between `LauncherPanel` and
-		// its child `ActionMenuPanel` settle before checking key state.
+		// its child menu panels settle before checking key state.
 		DispatchQueue.main.async { [weak self] in
 			guard let self, let panel = self.panel else { return }
-			if panel.actionMenuPanel.isKeyWindow {
+			if panel.actionMenuPanel.isKeyWindow || panel.footerMenuPanel.isKeyWindow {
 				return
 			}
 			if panel.isKeyWindow {
 				if self.controller.viewState.actionMenu.open {
 					self.controller.dispatch(.cancel)
+				}
+				if self.controller.footerMenuOpen {
+					self.controller.closeFooterMenu()
 				}
 				return
 			}
@@ -224,7 +236,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		if targetWindow === panel {
 			if event.type == .leftMouseDown {
 				controller.noteMainPanelMouseDown(
-					actionMenuWasOpen: controller.viewState.actionMenu.open
+					actionMenuWasOpen: controller.viewState.actionMenu.open,
+					footerMenuWasOpen: controller.footerMenuOpen
 				)
 			}
 			return
@@ -237,7 +250,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	private func shouldKeepPanelOpen(for targetWindow: NSWindow, panel: LauncherPanel) -> Bool {
-		if targetWindow === panel || targetWindow === panel.actionMenuPanel {
+		if targetWindow === panel || targetWindow === panel.actionMenuPanel
+			|| targetWindow === panel.footerMenuPanel
+		{
 			return true
 		}
 		// Keep the panel open when clicking Ashley's menu bar icon so its Toggle item works.
@@ -247,6 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		// Preserve native right-click context menus and popups opened from the launcher.
 		if targetWindow.parent === panel
 			|| targetWindow.parent === panel.actionMenuPanel
+			|| targetWindow.parent === panel.footerMenuPanel
 			|| targetWindow.level.rawValue >= NSWindow.Level.popUpMenu.rawValue
 		{
 			return true
@@ -383,20 +399,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			// dismissal or termination when only the floating launcher panels are focused.
 			let keyWindow = NSApp.keyWindow
 			return settingsWindowController != nil && keyWindow !== panel
-				&& keyWindow !== panel?.actionMenuPanel
+				&& keyWindow !== panel?.actionMenuPanel && keyWindow !== panel?.footerMenuPanel
 		default:
 			return true
 		}
 	}
 
-	private func openSettingsWindow() {
+	private func openSettingsWindow(selecting group: String?) {
 		controller.refreshInputSources()
 		if let existing = settingsWindowController {
+			existing.selectGroup(group)
 			updateActivationPolicy()
 			existing.showAndActivate()
 			return
 		}
-		let windowController = SettingsWindowController(controller: controller) { [weak self] in
+		let windowController = SettingsWindowController(
+			controller: controller,
+			initialGroupID: group
+		) { [weak self] in
 			guard let self else { return }
 			self.settingsWindowController = nil
 			if self.controller.viewState.settingsOpen {

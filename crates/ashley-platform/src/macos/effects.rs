@@ -72,7 +72,7 @@ pub fn execute_effect(effect: &Effect) -> Result<(), EffectError> {
 		| Effect::RefreshIndex
 		| Effect::FetchExchangeRates
 		| Effect::HidePanel
-		| Effect::OpenSettingsWindow
+		| Effect::OpenSettingsWindow { .. }
 		| Effect::CloseSettingsWindow
 		| Effect::PersistConfig { .. }
 		| Effect::PersistFrecency

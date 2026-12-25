@@ -63,6 +63,7 @@ final class LauncherController {
 	private(set) var config: Config
 	private(set) var accessibilityTrusted: Bool
 	private(set) var screenRecordingGranted: Bool
+	private(set) var footerMenuOpen = false
 
 	private var fileSearchTask: Task<Void, Never>?
 	private var exchangeRatesTask: Task<Void, Never>?
@@ -75,13 +76,16 @@ final class LauncherController {
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
 	private var actionMenuWasOpenOnPanelMouseDown = false
+	private var footerMenuWasOpenOnPanelMouseDown = false
 
 	var isPanelOnActiveSpace: (() -> Bool)?
 	var onPanelVisibilityChange: ((Bool) -> Void)?
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
 	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
 	var onHotkeyChange: ((String) -> Void)?
-	var onSettingsVisibilityChange: ((Bool) -> Void)?
+	var onFooterMenuVisibilityChange: ((Bool) -> Void)?
+	var onSettingsOpen: ((String?) -> Void)?
+	var onSettingsClose: (() -> Void)?
 
 	init(session: LauncherSession = LauncherSession.openPersisted()) {
 		self.session = session
@@ -186,6 +190,7 @@ final class LauncherController {
 	/// Hides the launcher panel and updates Rust state.
 	func hidePanel() {
 		clearMainPanelMouseDownState()
+		closeFooterMenu()
 		cancelWindowRefreshAndPendingShow()
 		cancelAsyncQueries()
 		if viewState.visible {
@@ -244,22 +249,60 @@ final class LauncherController {
 		onMeasuredListHeightChange?(height, key)
 	}
 
-	/// Records whether the floating action menu was open when a mouse-down landed on
+	/// Records whether floating child menus were open when a mouse-down landed on
 	/// the main panel so clicking a footer button does not double-fire after
 	/// `windowDidResignKey` dismisses the menu.
-	func noteMainPanelMouseDown(actionMenuWasOpen: Bool) {
+	func noteMainPanelMouseDown(actionMenuWasOpen: Bool, footerMenuWasOpen: Bool) {
 		actionMenuWasOpenOnPanelMouseDown = actionMenuWasOpen
+		footerMenuWasOpenOnPanelMouseDown = footerMenuWasOpen
 	}
 
-	/// Resets per-click action-menu state after mouse-up finishes dispatching.
+	/// Resets per-click menu state after mouse-up finishes dispatching.
 	func clearMainPanelMouseDownState() {
 		actionMenuWasOpenOnPanelMouseDown = false
+		footerMenuWasOpenOnPanelMouseDown = false
+	}
+
+	/// Toggles the floating bottom-left footer app menu panel.
+	func toggleFooterMenu() {
+		let menuWasOpen = footerMenuWasOpenOnPanelMouseDown
+		footerMenuWasOpenOnPanelMouseDown = false
+		if menuWasOpen || footerMenuOpen {
+			closeFooterMenu()
+			return
+		}
+		if viewState.actionMenu.open {
+			dispatch(.cancel)
+		}
+		footerMenuOpen = true
+		onFooterMenuVisibilityChange?(true)
+	}
+
+	/// Closes the floating bottom-left footer app menu panel if open.
+	func closeFooterMenu() {
+		guard footerMenuOpen else { return }
+		footerMenuOpen = false
+		onFooterMenuVisibilityChange?(false)
+	}
+
+	/// Executes an item chosen from the floating bottom-left footer app menu.
+	func triggerFooterMenuItem(_ item: FooterMenuItem) {
+		closeFooterMenu()
+		switch item {
+		case .settings:
+			openSettings(group: nil, hideLauncher: true)
+		case .about:
+			openSettings(group: "about", hideLauncher: true)
+		case .quit:
+			NSApp.terminate(nil)
+		}
 	}
 
 	/// Dispatches the semantic action for a clicked footer button.
 	func activateFooterAction(_ action: FooterAction) {
 		let menuWasOpen = actionMenuWasOpenOnPanelMouseDown
 		actionMenuWasOpenOnPanelMouseDown = false
+		closeFooterMenu()
 		switch action {
 		case .triggerAction(let actionId):
 			dispatch(.triggerAction(actionId: actionId, nowSecs: Self.nowSecs()))
@@ -276,10 +319,17 @@ final class LauncherController {
 		}
 	}
 
+	/// Opens the settings window (optionally selecting a specific tab such as `"about"`).
+	func openSettings(group: String? = nil, hideLauncher: Bool = false) {
+		dispatch(.openSettings(group: group))
+		if hideLauncher {
+			hidePanel()
+		}
+	}
+
 	/// Sends one `InputEvent` to `LauncherSession` and executes all emitted `Effect`s.
 	func dispatch(_ event: InputEvent) {
 		let wasVisible = viewState.visible
-		let previousSettingsOpen = viewState.settingsOpen
 		let previousHotkey = config.hotkey
 
 		let output = session.step(event: event)
@@ -290,13 +340,14 @@ final class LauncherController {
 			}
 		}
 
+		if output.view.actionMenu.open || !output.view.visible || output.view.windowTier != .expanded {
+			closeFooterMenu()
+		}
+
 		// Defer initial sizing on hidden -> visible transitions to `onPanelVisibilityChange(true)`
 		// so sizing and cursor-screen positioning coalesce into a single `setFrame`.
 		if wasVisible && output.view.visible {
 			onPanelLayoutChange?(output.view, self.config)
-		}
-		if output.view.settingsOpen != previousSettingsOpen {
-			onSettingsVisibilityChange?(output.view.settingsOpen)
 		}
 		if self.config.hotkey != previousHotkey {
 			onHotkeyChange?(self.config.hotkey)
@@ -311,15 +362,16 @@ final class LauncherController {
 		switch effect {
 		case .hidePanel:
 			clearMainPanelMouseDownState()
+			closeFooterMenu()
 			cancelWindowRefreshAndPendingShow()
 			cancelAsyncQueries()
 			onPanelVisibilityChange?(false)
 
-		case .openSettingsWindow:
-			onSettingsVisibilityChange?(true)
+		case .openSettingsWindow(let group):
+			onSettingsOpen?(group)
 
 		case .closeSettingsWindow:
-			onSettingsVisibilityChange?(false)
+			onSettingsClose?()
 
 		case .refreshIndex:
 			refreshApps()

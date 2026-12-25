@@ -92,8 +92,11 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
-	/// User opened the settings window (for example, via `Cmd+,`).
-	OpenSettings,
+	/// User opened the settings window (for example, via `Cmd+,` or the footer menu).
+	OpenSettings {
+		/// Optional target settings group ID to focus (for example, `"about"`).
+		group: Option<String>,
+	},
 	/// User closed the settings window.
 	CloseSettings,
 	/// User changed a setting field rendered from [`crate::config::SettingsSchema`].
