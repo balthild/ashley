@@ -262,17 +262,26 @@ impl FrecencyStore {
 	/// bonus derived from exact matches or shared prefixes against queries
 	/// previously used to select `item_id`.
 	pub fn query_bonus(&self, item_id: &str, query: &str, now_secs: u64) -> u32 {
+		let normalized = normalize_frecency_query(query);
+		let q_chars = normalized.chars().count();
+		self.query_bonus_normalized(item_id, &normalized, q_chars, now_secs)
+	}
+
+	fn query_bonus_normalized(
+		&self,
+		item_id: &str,
+		normalized: &str,
+		q_chars: usize,
+		now_secs: u64,
+	) -> u32 {
 		let global = global_query_bonus(self.score(item_id, now_secs));
+		if normalized.is_empty() {
+			return global;
+		}
 		let Some(per_item) = self.query_entries.get(item_id) else {
 			return global;
 		};
 
-		let normalized = normalize_frecency_query(query);
-		if normalized.is_empty() {
-			return global;
-		}
-
-		let q_chars = normalized.chars().count();
 		let mut best_affinity = 0u32;
 
 		for (recorded_query, entry) in per_item {
@@ -280,7 +289,7 @@ impl FrecencyStore {
 			if raw == 0 {
 				continue;
 			}
-			if recorded_query == &normalized {
+			if recorded_query == normalized {
 				best_affinity = best_affinity.max(exact_affinity_bonus(raw));
 				continue;
 			}
@@ -288,7 +297,7 @@ impl FrecencyStore {
 			let rec_chars = recorded_query.chars().count();
 			let shorter = q_chars.min(rec_chars);
 			if shorter >= MIN_PREFIX_AFFINITY_CHARS
-				&& (recorded_query.starts_with(normalized.as_str())
+				&& (recorded_query.starts_with(normalized)
 					|| normalized.starts_with(recorded_query.as_str()))
 			{
 				let longer = q_chars.max(rec_chars) as u64;
@@ -402,14 +411,6 @@ impl CompiledRecord {
 		Self {
 			record,
 			alias_graphs,
-		}
-	}
-
-	fn alias_text(&self, alias_index: usize) -> &str {
-		if alias_index == 0 {
-			&self.record.title
-		} else {
-			&self.record.aliases[alias_index - 1]
 		}
 	}
 }
@@ -655,7 +656,9 @@ impl SearchIndex {
 		}
 
 		let mut matcher = Matcher::new(match_config);
-		let mut hits = Vec::new();
+		let normalized_query = normalize_frecency_query(trimmed);
+		let normalized_query_chars = normalized_query.chars().count();
+		let mut candidates = Vec::new();
 
 		for entry in self
 			.apps
@@ -663,20 +666,31 @@ impl SearchIndex {
 			.chain(&self.system_settings)
 			.chain(&self.commands)
 		{
-			if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
-				hits.push(hit);
+			if let Some(candidate) = score_compiled_record(
+				&mut matcher,
+				trimmed,
+				&normalized_query,
+				normalized_query_chars,
+				entry,
+				frecency,
+				now_secs,
+			) {
+				candidates.push(candidate);
 			}
 		}
 
-		hits.sort_by(|a, b| {
+		candidates.sort_by(|a, b| {
 			b.score
 				.cmp(&a.score)
 				.then_with(|| kind_tie_priority(a.record.kind).cmp(&kind_tie_priority(b.record.kind)))
 				.then_with(|| a.record.title.cmp(&b.record.title))
 				.then_with(|| a.record.id.cmp(&b.record.id))
 		});
-		hits.truncate(limit);
-		hits
+		candidates.truncate(limit);
+		candidates
+			.into_iter()
+			.map(ScoredCandidate::into_hit)
+			.collect()
 	}
 
 	/// Searches open windows for `query`, ranked by match score and frecency.
@@ -735,34 +749,48 @@ impl SearchIndex {
 		}
 		match_config.profile = MatchProfile::Path;
 		let trimmed = query.trim();
-		let mut matcher = Matcher::new(match_config);
-		let mut hits = Vec::new();
+		let mut candidates = Vec::new();
 
-		for record in files {
-			let compiled = CompiledRecord::compile(record.clone());
-			if trimmed.is_empty() {
-				hits.push(SearchHit {
+		if trimmed.is_empty() {
+			for record in files {
+				candidates.push(ScoredCandidate {
+					record,
 					score: frecency.score(&record.id, now_secs),
-					record: record.clone(),
 					title_spans: Vec::new(),
 					matched_alias: None,
 					alias_spans: Vec::new(),
 				});
-			} else if let Some(hit) =
-				score_compiled_record(&mut matcher, trimmed, &compiled, frecency, now_secs)
-			{
-				hits.push(hit);
+			}
+		} else {
+			let mut matcher = Matcher::new(match_config);
+			let normalized_query = normalize_frecency_query(trimmed);
+			let normalized_query_chars = normalized_query.chars().count();
+			for record in files {
+				if let Some(candidate) = score_uncompiled_record(
+					&mut matcher,
+					trimmed,
+					&normalized_query,
+					normalized_query_chars,
+					record,
+					frecency,
+					now_secs,
+				) {
+					candidates.push(candidate);
+				}
 			}
 		}
 
-		hits.sort_by(|a, b| {
+		candidates.sort_by(|a, b| {
 			b.score
 				.cmp(&a.score)
 				.then_with(|| a.record.title.cmp(&b.record.title))
 				.then_with(|| a.record.id.cmp(&b.record.id))
 		});
-		hits.truncate(limit);
-		hits
+		candidates.truncate(limit);
+		candidates
+			.into_iter()
+			.map(ScoredCandidate::into_hit)
+			.collect()
 	}
 
 	fn ordered_windows_for_empty_query(&self, limit: usize) -> Vec<SearchHit> {
@@ -821,7 +849,7 @@ impl SearchIndex {
 		};
 
 		if options.show_recent && hits.len() < limit {
-			let mut recent: Vec<SearchHit> = Vec::new();
+			let mut recent: Vec<(u32, &IndexRecord)> = Vec::new();
 			for entry in self
 				.apps
 				.iter()
@@ -830,27 +858,47 @@ impl SearchIndex {
 			{
 				let frec = frecency.score(&entry.record.id, now_secs);
 				if frec > 0 {
-					recent.push(SearchHit {
-						record: entry.record.clone(),
-						score: frec,
-						title_spans: Vec::new(),
-						matched_alias: None,
-						alias_spans: Vec::new(),
-					});
+					recent.push((frec, &entry.record));
 				}
 			}
 
 			recent.sort_by(|a, b| {
-				b.score
-					.cmp(&a.score)
-					.then_with(|| a.record.title.cmp(&b.record.title))
-					.then_with(|| a.record.id.cmp(&b.record.id))
+				b.0
+					.cmp(&a.0)
+					.then_with(|| a.1.title.cmp(&b.1.title))
+					.then_with(|| a.1.id.cmp(&b.1.id))
 			});
 			recent.truncate(limit - hits.len());
-			hits.extend(recent);
+			hits.extend(recent.into_iter().map(|(score, record)| SearchHit {
+				record: record.clone(),
+				score,
+				title_spans: Vec::new(),
+				matched_alias: None,
+				alias_spans: Vec::new(),
+			}));
 		}
 
 		hits
+	}
+}
+
+struct ScoredCandidate<'a> {
+	record: &'a IndexRecord,
+	score: u32,
+	title_spans: Vec<Range<usize>>,
+	matched_alias: Option<&'a str>,
+	alias_spans: Vec<Range<usize>>,
+}
+
+impl ScoredCandidate<'_> {
+	fn into_hit(self) -> SearchHit {
+		SearchHit {
+			record: self.record.clone(),
+			score: self.score,
+			title_spans: self.title_spans,
+			matched_alias: self.matched_alias.map(str::to_owned),
+			alias_spans: self.alias_spans,
+		}
 	}
 }
 
@@ -874,12 +922,12 @@ fn search_compiled_slice(
 	}
 
 	let trimmed = query.trim();
-	let mut hits = Vec::new();
+	let mut candidates = Vec::new();
 
 	if trimmed.is_empty() {
 		for entry in entries {
-			hits.push(SearchHit {
-				record: entry.record.clone(),
+			candidates.push(ScoredCandidate {
+				record: &entry.record,
 				score: frecency.score(&entry.record.id, now_secs),
 				title_spans: Vec::new(),
 				matched_alias: None,
@@ -888,38 +936,98 @@ fn search_compiled_slice(
 		}
 	} else {
 		let mut matcher = Matcher::new(match_config);
+		let normalized_query = normalize_frecency_query(trimmed);
+		let normalized_query_chars = normalized_query.chars().count();
 		for entry in entries {
-			if let Some(hit) = score_compiled_record(&mut matcher, trimmed, entry, frecency, now_secs) {
-				hits.push(hit);
+			if let Some(candidate) = score_compiled_record(
+				&mut matcher,
+				trimmed,
+				&normalized_query,
+				normalized_query_chars,
+				entry,
+				frecency,
+				now_secs,
+			) {
+				candidates.push(candidate);
 			}
 		}
 	}
 
-	hits.sort_by(|a, b| {
+	candidates.sort_by(|a, b| {
 		b.score
 			.cmp(&a.score)
 			.then_with(|| a.record.title.cmp(&b.record.title))
 			.then_with(|| a.record.id.cmp(&b.record.id))
 	});
-	hits.truncate(limit);
-	hits
+	candidates.truncate(limit);
+	candidates
+		.into_iter()
+		.map(ScoredCandidate::into_hit)
+		.collect()
 }
 
-fn score_compiled_record(
+fn score_compiled_record<'a>(
 	matcher: &mut Matcher,
 	query: &str,
-	compiled: &CompiledRecord,
+	normalized_query: &str,
+	normalized_query_chars: usize,
+	compiled: &'a CompiledRecord,
 	frecency: &FrecencyStore,
 	now_secs: u64,
-) -> Option<SearchHit> {
+) -> Option<ScoredCandidate<'a>> {
+	score_record_aliases(
+		&compiled.record,
+		normalized_query,
+		normalized_query_chars,
+		frecency,
+		now_secs,
+		|idx, text| matcher.match_compiled(query, text, &compiled.alias_graphs[idx]),
+	)
+}
+
+fn score_uncompiled_record<'a>(
+	matcher: &mut Matcher,
+	query: &str,
+	normalized_query: &str,
+	normalized_query_chars: usize,
+	record: &'a IndexRecord,
+	frecency: &FrecencyStore,
+	now_secs: u64,
+) -> Option<ScoredCandidate<'a>> {
+	score_record_aliases(
+		record,
+		normalized_query,
+		normalized_query_chars,
+		frecency,
+		now_secs,
+		|_idx, text| matcher.match_text(query, text),
+	)
+}
+
+fn score_record_aliases<'a, F>(
+	record: &'a IndexRecord,
+	normalized_query: &str,
+	normalized_query_chars: usize,
+	frecency: &FrecencyStore,
+	now_secs: u64,
+	mut match_alias: F,
+) -> Option<ScoredCandidate<'a>>
+where
+	F: FnMut(usize, &str) -> Option<ashley_match::MatchResult>,
+{
 	let mut title_spans: Option<Vec<Range<usize>>> = None;
 	let mut best_alias_idx: Option<usize> = None;
 	let mut best_score = 0u32;
 	let mut best_spans: Vec<Range<usize>> = Vec::new();
 
-	for (idx, graph) in compiled.alias_graphs.iter().enumerate() {
-		let text = compiled.alias_text(idx);
-		if let Some(matched) = matcher.match_compiled(query, text, graph) {
+	let total_aliases = 1 + record.aliases.len();
+	for idx in 0..total_aliases {
+		let text = if idx == 0 {
+			record.title.as_str()
+		} else {
+			record.aliases[idx - 1].as_str()
+		};
+		if let Some(matched) = match_alias(idx, text) {
 			let is_better = best_alias_idx.is_none() || matched.score > best_score;
 			if idx == 0 {
 				if is_better {
@@ -936,7 +1044,12 @@ fn score_compiled_record(
 	}
 
 	let alias_idx = best_alias_idx?;
-	let bonus = frecency.query_bonus(&compiled.record.id, query, now_secs);
+	let bonus = frecency.query_bonus_normalized(
+		&record.id,
+		normalized_query,
+		normalized_query_chars,
+		now_secs,
+	);
 
 	// Keep the highest score across title and aliases for ranking. When a secondary
 	// alias outscores the primary title, still highlight the primary title if both
@@ -944,18 +1057,18 @@ fn score_compiled_record(
 	let (title_spans, matched_alias, alias_spans) = if alias_idx == 0 {
 		(title_spans.unwrap_or_default(), None, Vec::new())
 	} else {
-		let alias_text = compiled.alias_text(alias_idx);
+		let alias_text = record.aliases[alias_idx - 1].as_str();
 		if let Some(spans) = title_spans
-			&& highlights_match_same_text(&compiled.record.title, &spans, alias_text, &best_spans)
+			&& highlights_match_same_text(&record.title, &spans, alias_text, &best_spans)
 		{
 			(spans, None, Vec::new())
 		} else {
-			(Vec::new(), Some(alias_text.to_owned()), best_spans)
+			(Vec::new(), Some(alias_text), best_spans)
 		}
 	};
 
-	Some(SearchHit {
-		record: compiled.record.clone(),
+	Some(ScoredCandidate {
+		record,
 		score: best_score.saturating_add(bonus),
 		title_spans,
 		matched_alias,

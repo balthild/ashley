@@ -50,15 +50,24 @@ pub struct AliasMatch {
 	pub spans: Vec<Range<usize>>,
 }
 
+struct CachedQuery {
+	trimmed: String,
+	pattern: Pattern,
+	normalized_pinyin: String,
+}
+
 /// Reusable bilingual fuzzy matcher.
 ///
-/// Holds reusable scratch buffers for `nucleo-matcher` so callers can score
-/// thousands of index records without per-item allocations.
+/// Holds reusable scratch buffers for `nucleo-matcher`, pinyin DP evaluation,
+/// and the compiled pattern for the active query so callers can score thousands
+/// of index records without per-item query reparsing or DP allocations.
 pub struct Matcher {
 	config: MatchConfig,
 	nucleo: NucleoMatcher,
 	utf32_buf: Vec<char>,
 	indices_buf: Vec<u32>,
+	dp_memo: Vec<MemoEntry>,
+	cached_query: Option<CachedQuery>,
 }
 
 impl Default for Matcher {
@@ -80,6 +89,8 @@ impl Matcher {
 			nucleo: NucleoMatcher::new(nucleo_config),
 			utf32_buf: Vec::new(),
 			indices_buf: Vec::new(),
+			dp_memo: Vec::new(),
+			cached_query: None,
 		}
 	}
 
@@ -106,9 +117,27 @@ impl Matcher {
 			});
 		}
 
-		let latin = self.score_latin(trimmed, candidate);
+		self.ensure_query_cached(trimmed);
+		let cached = self
+			.cached_query
+			.as_ref()
+			.expect("cached query initialized by ensure_query_cached");
+
+		let latin = score_latin(
+			&cached.pattern,
+			&cached.trimmed,
+			candidate,
+			&mut self.nucleo,
+			&mut self.utf32_buf,
+			&mut self.indices_buf,
+		);
 		let pinyin = if graph.has_han() {
-			score_pinyin_graph(trimmed, graph, &self.config.fuzzy_pinyin)
+			score_pinyin_graph(
+				&cached.normalized_pinyin,
+				graph,
+				&self.config.fuzzy_pinyin,
+				&mut self.dp_memo,
+			)
 		} else {
 			None
 		};
@@ -146,27 +175,51 @@ impl Matcher {
 		best
 	}
 
-	fn score_latin(&mut self, query: &str, candidate: &str) -> Option<MatchResult> {
-		let pattern = Pattern::parse(query, CaseMatching::Smart, Normalization::Smart);
-		self.utf32_buf.clear();
-		self.indices_buf.clear();
-
-		let haystack = Utf32Str::new(candidate, &mut self.utf32_buf);
-		let raw_score = pattern.indices(haystack, &mut self.nucleo, &mut self.indices_buf)?;
-
-		// Reward exact case-insensitive matches and tight coverage so short exact
-		// names outrank longer candidates containing the same prefix.
-		let mut score = raw_score;
-		if candidate.eq_ignore_ascii_case(query) {
-			score = score.saturating_add(BONUS_EXACT_MATCH);
+	fn ensure_query_cached(&mut self, trimmed: &str) {
+		if let Some(cached) = self.cached_query.as_mut() {
+			if cached.trimmed == trimmed {
+				return;
+			}
+			cached.trimmed.clear();
+			cached.trimmed.push_str(trimmed);
+			cached.pattern = Pattern::parse(trimmed, CaseMatching::Smart, Normalization::Smart);
+			cached.normalized_pinyin = normalize_query(trimmed);
+		} else {
+			self.cached_query = Some(CachedQuery {
+				trimmed: trimmed.to_owned(),
+				pattern: Pattern::parse(trimmed, CaseMatching::Smart, Normalization::Smart),
+				normalized_pinyin: normalize_query(trimmed),
+			});
 		}
-
-		self.indices_buf.sort_unstable();
-		self.indices_buf.dedup();
-		let spans = char_indices_to_byte_spans(candidate, &self.indices_buf);
-
-		Some(MatchResult { score, spans })
 	}
+}
+
+fn score_latin(
+	pattern: &Pattern,
+	query: &str,
+	candidate: &str,
+	nucleo: &mut NucleoMatcher,
+	utf32_buf: &mut Vec<char>,
+	indices_buf: &mut Vec<u32>,
+) -> Option<MatchResult> {
+	utf32_buf.clear();
+	indices_buf.clear();
+
+	let haystack = Utf32Str::new(candidate, utf32_buf);
+	let raw_score = pattern.indices(haystack, nucleo, indices_buf)?;
+
+	// Reward exact case-insensitive matches and tight coverage so short exact
+	// names outrank longer candidates containing the same prefix.
+	let mut score = raw_score;
+	if candidate.eq_ignore_ascii_case(query) {
+		score = score.saturating_add(BONUS_EXACT_MATCH);
+	}
+
+	indices_buf.sort_unstable();
+	indices_buf.dedup();
+	let spans = char_indices_to_byte_spans(candidate, indices_buf);
+
+	Some(MatchResult { score, spans })
 }
 
 // MARK: Scoring constants (calibrated to nucleo-matcher's SCORE_MATCH = 16 scale)
@@ -205,25 +258,26 @@ const STATE_CONSECUTIVE: usize = 1;
 const STATE_GAP_BASE: usize = 2;
 const NUM_DP_STATES: usize = STATE_GAP_BASE + MAX_CONSECUTIVE_INTERNAL_SKIPS + 1;
 
-/// DP cell storing the best score and exact backpointer for `(node_idx, query_byte, state)`.
+/// Compact 8-byte DP cell storing the best score and backpointer for
+/// `(node_idx, query_byte, state)`. Every non-terminal transition advances
+/// `node_idx` by exactly 1, so only `next_q` needs to be stored.
 #[derive(Debug, Clone, Copy)]
 struct MemoEntry {
 	/// Best score reachable from this state to the end of the query, or `i32::MIN` if impossible.
 	score: i32,
-	/// Next node index chosen by the optimal transition.
-	next_node: usize,
 	/// Next query byte offset chosen by the optimal transition.
-	next_q: usize,
+	next_q: u16,
 	/// Next DP state chosen by the optimal transition.
 	next_state: u8,
 	/// Whether the current node was matched by the optimal transition.
 	matched_here: bool,
 }
 
+const _: () = assert!(std::mem::size_of::<MemoEntry>() == 8);
+
 impl MemoEntry {
 	const UNCOMPUTED: Self = Self {
 		score: i32::MAX,
-		next_node: 0,
 		next_q: 0,
 		next_state: 0,
 		matched_here: false,
@@ -231,17 +285,20 @@ impl MemoEntry {
 
 	const IMPOSSIBLE: Self = Self {
 		score: i32::MIN,
-		next_node: 0,
 		next_q: 0,
 		next_state: 0,
 		matched_here: false,
 	};
 }
 
-/// Scores `query` against a Han or mixed [`TextGraph`] using memoized DP over
-/// `(node_idx, query_byte, dp_state)`.
-fn score_pinyin_graph(query: &str, graph: &TextGraph, fuzzy: &FuzzyPinyin) -> Option<MatchResult> {
-	let normalized = normalize_query(query);
+/// Scores a pre-normalized `query` against a Han or mixed [`TextGraph`] using
+/// memoized DP over `(node_idx, query_byte, dp_state)` with a reusable scratch table.
+fn score_pinyin_graph(
+	normalized: &str,
+	graph: &TextGraph,
+	fuzzy: &FuzzyPinyin,
+	memo: &mut Vec<MemoEntry>,
+) -> Option<MatchResult> {
 	if normalized.is_empty() {
 		return Some(MatchResult {
 			score: 0,
@@ -256,18 +313,25 @@ fn score_pinyin_graph(query: &str, graph: &TextGraph, fuzzy: &FuzzyPinyin) -> Op
 
 	let q_bytes = normalized.as_bytes();
 	let q_len = q_bytes.len();
+	if q_len > usize::from(u16::MAX) {
+		return None;
+	}
 	let n_nodes = nodes.len();
 	let q_stride = q_len + 1;
-	let mut memo = vec![MemoEntry::UNCOMPUTED; (n_nodes + 1) * q_stride * NUM_DP_STATES];
+	let table_len = (n_nodes + 1)
+		.checked_mul(q_stride)?
+		.checked_mul(NUM_DP_STATES)?;
+	memo.clear();
+	memo.resize(table_len, MemoEntry::UNCOMPUTED);
 
 	let ctx = DpContext {
 		nodes,
-		query: &normalized,
+		query: normalized,
 		fuzzy,
 		q_stride,
 	};
 
-	let best = solve_dp(&ctx, 0, 0, STATE_UNSTARTED, &mut memo);
+	let best = solve_dp(&ctx, 0, 0, STATE_UNSTARTED, memo);
 	if best.score <= 0 {
 		return None;
 	}
@@ -305,8 +369,8 @@ fn score_pinyin_graph(query: &str, graph: &TextGraph, fuzzy: &FuzzyPinyin) -> Op
 			matched_count += 1;
 		}
 
-		node_i = entry.next_node;
-		q_pos = entry.next_q;
+		node_i += 1;
+		q_pos = usize::from(entry.next_q);
 		state = usize::from(entry.next_state);
 	}
 
@@ -362,8 +426,7 @@ fn solve_dp(
 	if q_pos == q_len {
 		return MemoEntry {
 			score: 0,
-			next_node: node_i,
-			next_q: q_pos,
+			next_q: q_pos as u16,
 			next_state: state as u8,
 			matched_here: false,
 		};
@@ -413,8 +476,7 @@ fn solve_dp(
 			if candidate_score > best.score {
 				best = MemoEntry {
 					score: candidate_score,
-					next_node: node_i + 1,
-					next_q: q_pos,
+					next_q: q_pos as u16,
 					next_state: next_skip_state as u8,
 					matched_here: false,
 				};
@@ -457,8 +519,7 @@ fn solve_dp(
 			if total > best.score {
 				best = MemoEntry {
 					score: total,
-					next_node: node_i + 1,
-					next_q: q_pos + consumed,
+					next_q: (q_pos + consumed) as u16,
 					next_state: STATE_CONSECUTIVE as u8,
 					matched_here: true,
 				};
@@ -498,8 +559,7 @@ fn solve_dp(
 						if total > best.score {
 							best = MemoEntry {
 								score: total,
-								next_node: node_i + 1,
-								next_q: q_pos + step.consumed_bytes,
+								next_q: (q_pos + step.consumed_bytes) as u16,
 								next_state: STATE_CONSECUTIVE as u8,
 								matched_here: true,
 							};
@@ -707,5 +767,28 @@ mod tests {
 		let acronym = matcher.match_text("vsc", "Visual Studio Code").unwrap();
 		let scattered = matcher.match_text("vsc", "aversion_score").unwrap();
 		assert!(acronym.score > scattered.score);
+	}
+
+	#[test]
+	fn reusing_matcher_across_queries_and_dp_tables_matches_fresh_matcher() {
+		let mut shared = Matcher::default();
+		let cases = [
+			("wx", "微信"),
+			("wx", "企业微信"),
+			("weixin", "微信读书"),
+			("weixi", "微信"),
+			("vsc", "Visual Studio Code"),
+			("vsc", "VS Code 设置"),
+			("sz", "系统设置"),
+			("chongqing", "重庆"),
+		];
+		for (query, candidate) in cases {
+			let mut fresh = Matcher::default();
+			assert_eq!(
+				shared.match_text(query, candidate),
+				fresh.match_text(query, candidate),
+				"mismatch for query={query:?} candidate={candidate:?}"
+			);
+		}
 	}
 }

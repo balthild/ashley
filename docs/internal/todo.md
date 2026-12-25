@@ -42,20 +42,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
 
 ### Matching, State Machine, File Search, and Storage
 
-- **Per-query compilation and DP scratch reuse (`crates/ashley-match`, `crates/ashley-core`)**:
-  - Cache the compiled query state (`nucleo_matcher::pattern::Pattern` and normalized pinyin query)
-    inside `Matcher` so a single search parses the query once per keystroke rather than re-parsing
-    `Pattern::parse` and `normalize_query` across every candidate title and alias.
-  - Reuse a `Vec<MemoEntry>` scratch buffer on `Matcher` across pinyin DP evaluations instead of
-    allocating and freeing a fresh table per Han candidate, and narrow `MemoEntry`'s `next_node` and
-    `next_q` indices from `usize` to `u16` (with safe bounds fallback) to shrink each cell from 24
-    bytes to 8 bytes.
-  - Leave `TextGraph.nodes` empty (`Vec::new()`) when a candidate contains no Han characters
-    (`!has_han`, with an `O(1)` `text.is_ascii()` fast path), since `TextGraph::nodes()` is only
-    read when `has_han()` is true.
-  - Pre-normalize the frecency query once per search rather than inside `FrecencyStore::query_bonus`
-    per hit, and sort lightweight hit descriptors before truncating to `limit` so
-    `SearchIndex::search` only clones `IndexRecord` for the final top `limit` results.
 - **Hidden-panel background updates (`crates/ashley-core/src/state.rs`, `crates/ashley-ffi`,
   `LauncherController.swift`)**: Skip `recompute_entries()` in `LauncherState::step` while
   `!self.visible` on background catalog and focus events (`WindowFocusChanged`, `AppsUpdated`,

@@ -221,9 +221,19 @@ pub struct TextGraph {
 
 impl TextGraph {
 	/// Compiles a candidate string into a syllable graph.
+	///
+	/// Candidates without any Han characters skip node allocation and keep
+	/// [`Self::nodes`] empty, since the pinyin DP scorer only runs when
+	/// [`Self::has_han`] is `true`.
 	pub fn new(text: &str) -> Self {
+		if text.is_ascii() || !text.chars().any(char_has_han_pinyin) {
+			return Self {
+				nodes: Vec::new(),
+				has_han: false,
+			};
+		}
+
 		let mut nodes = Vec::with_capacity(text.chars().count());
-		let mut has_han = false;
 		let mut prev_char: Option<char> = None;
 
 		for (byte_start, ch) in text.char_indices() {
@@ -237,9 +247,6 @@ impl TextGraph {
 			};
 
 			let is_han = !syllables.is_empty();
-			if is_han {
-				has_han = true;
-			}
 
 			let is_boundary = match prev_char {
 				None => true,
@@ -272,10 +279,14 @@ impl TextGraph {
 			prev_char = Some(ch);
 		}
 
-		Self { nodes, has_han }
+		Self {
+			nodes,
+			has_han: true,
+		}
 	}
 
-	/// Returns the compiled character nodes in order.
+	/// Returns the compiled character nodes in order, or an empty slice when
+	/// [`Self::has_han`] is `false`.
 	pub fn nodes(&self) -> &[GraphNode] {
 		&self.nodes
 	}
@@ -284,6 +295,11 @@ impl TextGraph {
 	pub fn has_han(&self) -> bool {
 		self.has_han
 	}
+}
+
+fn char_has_han_pinyin(ch: char) -> bool {
+	!ch.is_ascii()
+		&& (ch.to_pinyin_multi().is_some() || POLYPHONE_OVERRIDES.iter().any(|&(c, _)| c == ch))
 }
 
 /// How a single syllable matched a prefix of the remaining ASCII query.
@@ -555,6 +571,15 @@ mod tests {
 			.map(|n| n.raw)
 			.collect();
 		assert_eq!(boundaries, vec!['V', 'C', '设']);
+	}
+
+	#[test]
+	fn graph_skips_node_allocation_when_no_han_characters_present() {
+		for text in ["", "Visual Studio Code", "Terminal — zsh", "Café 100 €"] {
+			let graph = TextGraph::new(text);
+			assert!(!graph.has_han());
+			assert!(graph.nodes().is_empty());
+		}
 	}
 
 	#[test]
