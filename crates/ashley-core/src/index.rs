@@ -549,14 +549,32 @@ impl SearchIndex {
 
 	/// Removes cached windows whose `window_id` is absent from `live_window_ids`.
 	///
-	/// Returns `true` when at least one cached window was removed.
-	pub fn prune_windows(&mut self, live_window_ids: &[u64]) -> bool {
-		let live: HashSet<u64> = live_window_ids.iter().copied().collect();
+	/// May reorder `live_window_ids` in place to binary-search without allocating
+	/// a `HashSet`. Returns `true` when at least one cached window was removed.
+	pub fn prune_windows(&mut self, live_window_ids: &mut [u64]) -> bool {
+		if self.windows.is_empty() {
+			return false;
+		}
 		let before = self.windows.len();
-		self.windows.retain(|entry| match &entry.record.payload {
-			ItemPayload::Window { window_id, .. } => live.contains(window_id),
-			_ => true,
-		});
+		if live_window_ids.is_empty() {
+			self
+				.windows
+				.retain(|entry| !matches!(entry.record.payload, ItemPayload::Window { .. }));
+			return self.windows.len() != before;
+		}
+
+		if self.windows.len() <= 8 || live_window_ids.len() <= 64 {
+			self.windows.retain(|entry| match &entry.record.payload {
+				ItemPayload::Window { window_id, .. } => live_window_ids.contains(window_id),
+				_ => true,
+			});
+		} else {
+			live_window_ids.sort_unstable();
+			self.windows.retain(|entry| match &entry.record.payload {
+				ItemPayload::Window { window_id, .. } => live_window_ids.binary_search(window_id).is_ok(),
+				_ => true,
+			});
+		}
 		self.windows.len() != before
 	}
 
@@ -567,26 +585,32 @@ impl SearchIndex {
 	/// windows from `candidate_windows` that are not yet cached, and applies `focus_update`.
 	pub fn sync_windows_fast(
 		&mut self,
-		live_window_ids: &[u64],
+		live_window_ids: &mut [u64],
 		candidate_windows: Vec<IndexRecord>,
 		focus_update: WindowFocusUpdate,
 	) -> bool {
 		let mut changed = self.prune_windows(live_window_ids);
 
-		let mut existing_ids: HashSet<u64> = self.windows.iter().filter_map(record_window_id).collect();
-		let mut newly_added = Vec::new();
-		for record in candidate_windows {
-			let ItemPayload::Window { window_id, .. } = record.payload else {
-				continue;
-			};
-			if existing_ids.insert(window_id) {
-				newly_added.push(CompiledRecord::compile(record));
+		if !candidate_windows.is_empty() {
+			let mut newly_added = Vec::new();
+			for record in candidate_windows {
+				let ItemPayload::Window { window_id, .. } = record.payload else {
+					continue;
+				};
+				let already_present = self
+					.windows
+					.iter()
+					.chain(newly_added.iter())
+					.any(|entry| record_window_id(entry) == Some(window_id));
+				if !already_present {
+					newly_added.push(CompiledRecord::compile(record));
+				}
 			}
-		}
-		if !newly_added.is_empty() {
-			newly_added.append(&mut self.windows);
-			self.windows = newly_added;
-			changed = true;
+			if !newly_added.is_empty() {
+				newly_added.append(&mut self.windows);
+				self.windows = newly_added;
+				changed = true;
+			}
 		}
 
 		match focus_update {
@@ -1580,5 +1604,46 @@ mod tests {
 			.map(|hit| hit.record.id)
 			.collect();
 		assert_eq!(after_close, vec!["win:20", "win:30"]);
+	}
+
+	#[test]
+	fn prune_windows_handles_small_and_large_live_sets() {
+		let mut index = SearchIndex::new();
+		// Empty index returns false without modifying anything.
+		assert!(!index.prune_windows(&mut [1, 2, 3]));
+
+		// Small scan path (<= 8 windows).
+		index.set_windows(vec![
+			sample_window(10, "A", "App"),
+			sample_window(20, "B", "App"),
+			sample_window(30, "C", "App"),
+		]);
+		assert!(index.prune_windows(&mut [30, 10]));
+		assert_eq!(
+			index
+				.windows
+				.iter()
+				.map(|e| e.record.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:10", "win:30"]
+		);
+		assert!(!index.prune_windows(&mut [30, 10]));
+
+		// Large sort + binary-search path (> 8 windows and > 64 live IDs).
+		let windows: Vec<IndexRecord> = (1..=12)
+			.map(|id| sample_window(id * 10, &format!("W{id}"), "App"))
+			.collect();
+		index.set_windows(windows);
+		let mut live: Vec<u64> = (1..=100).rev().map(|n| n * 20).collect();
+		assert!(index.prune_windows(&mut live));
+		let remaining: Vec<String> = index.windows.iter().map(|e| e.record.id.clone()).collect();
+		assert_eq!(
+			remaining,
+			vec!["win:20", "win:40", "win:60", "win:80", "win:100", "win:120"]
+		);
+
+		// Empty live set prunes all windows.
+		assert!(index.prune_windows(&mut []));
+		assert!(index.windows.is_empty());
 	}
 }

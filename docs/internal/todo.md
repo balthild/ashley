@@ -8,10 +8,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
 
 ### macOS Shell, Window Snapshot, and Discovery
 
-- **Allocation-free window pruning (`crates/ashley-core/src/index.rs`)**: Avoid allocating and
-  hashing all session `live_window_ids` into a `HashSet<u64>` inside `SearchIndex::prune_windows`
-  when pruning a small cached window list (sort `live_window_ids` in place and binary-search, or
-  scan directly for small counts).
 - **Typing layout invalidations, view caching, and panel resizing (`apps/macos/Sources/Ashley`)**:
   - Remove non-rendering `@State` writes (`scrollGeometry`, `measuredFramesKey`, `rowRanges`) and
     per-row `.onGeometryChange` (which embeds the whole-list `ListLayoutKey` and invalidates

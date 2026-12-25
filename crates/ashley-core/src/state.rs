@@ -441,18 +441,18 @@ impl LauncherState {
 				}
 			}
 			InputEvent::WindowsPruned {
-				live_window_ids,
+				mut live_window_ids,
 				now_secs,
 			} => {
 				self.last_now_secs = now_secs;
-				if self.index.prune_windows(&live_window_ids)
+				if self.index.prune_windows(&mut live_window_ids)
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(now_secs);
 				}
 			}
 			InputEvent::WindowsSynced {
-				live_window_ids,
+				mut live_window_ids,
 				candidate_windows,
 				focus_update,
 				now_secs,
@@ -460,7 +460,7 @@ impl LauncherState {
 				self.last_now_secs = now_secs;
 				if self
 					.index
-					.sync_windows_fast(&live_window_ids, candidate_windows, focus_update)
+					.sync_windows_fast(&mut live_window_ids, candidate_windows, focus_update)
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(now_secs);
