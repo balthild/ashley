@@ -894,7 +894,6 @@ private struct StringListTable: View {
 						switch row.content {
 						case .saved(let value):
 							Text(value)
-								.font(.system(size: 12, design: .monospaced))
 								.lineLimit(1)
 								.truncationMode(.middle)
 								.frame(maxWidth: .infinity, alignment: .leading)
@@ -903,7 +902,6 @@ private struct StringListTable: View {
 						case .draft(let id):
 							InlineTableTextField(
 								placeholder: "New entry…",
-								font: .monospacedSystemFont(ofSize: 12, weight: .regular),
 								accessibilityLabel: "New entry",
 								onCommit: { text in
 									commitDraft(id: id, text: text)
@@ -1330,7 +1328,7 @@ private final class AutoFocusingTextField: NSTextField {
 /// keystroke while committing on IME-safe Return or focus loss and cancelling on Escape.
 private struct InlineTableTextField: NSViewRepresentable {
 	var placeholder: String = ""
-	var font: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
+	var font: NSFont = .systemFont(ofSize: NSFont.systemFontSize)
 	var accessibilityLabel: String = ""
 	var onCommit: (String) -> Void
 	var onCancel: () -> Void
@@ -1375,7 +1373,7 @@ private struct InlineTableTextField: NSViewRepresentable {
 		context: Context
 	) -> CGSize? {
 		let intrinsicHeight = nsView.intrinsicContentSize.height
-		let height = intrinsicHeight > 0 ? intrinsicHeight : 15
+		let height = intrinsicHeight > 0 ? intrinsicHeight : 16
 		let width = proposal.replacingUnspecifiedDimensions(
 			by: CGSize(width: 240, height: height)
 		).width
