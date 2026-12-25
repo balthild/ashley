@@ -56,12 +56,43 @@ const QOS_CLASS_USER_INITIATED: isize = 0x19;
 /// Darwin `PROC_PIDPATHINFO_MAXSIZE` (`4 * MAXPATHLEN`).
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 
+/// FourCharCode `'XPC!'` reported by `GetProcessInformation` for XPC service processes.
+const PROCESS_TYPE_XPC: u32 = u32::from_be_bytes(*b"XPC!");
+
+/// Carbon Process Serial Number used by `GetProcessForPID` and `GetProcessInformation`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+struct ProcessSerialNumber {
+	high_long_of_psn: u32,
+	low_long_of_psn: u32,
+}
+
+/// 64-bit `ProcessInfoRec` from `<HIServices/Processes.h>` (`#pragma pack(push, 2)`).
+#[repr(C, packed(2))]
+struct ProcessInfoRec {
+	process_info_length: u32,
+	process_name: *mut u8,
+	process_number: ProcessSerialNumber,
+	process_type: u32,
+	process_signature: u32,
+	process_mode: u32,
+	process_location: *mut c_void,
+	process_size: u32,
+	process_free_mem: u32,
+	process_launcher: ProcessSerialNumber,
+	process_launch_date: u32,
+	process_active_time: u32,
+	process_app_ref: *mut c_void,
+}
+
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
 	// Standard macOS Accessibility SPI used by window managers to map an
 	// `AXUIElement` window back to its `CGWindowID`. Not exposed in Apple's
 	// public headers, so `objc2-application-services` does not generate it.
 	fn _AXUIElementGetWindow(element: &AXUIElement, window_id: *mut CGWindowID) -> AXError;
+	fn GetProcessForPID(pid: c_int, psn: *mut ProcessSerialNumber) -> i32;
+	fn GetProcessInformation(psn: *const ProcessSerialNumber, info: *mut ProcessInfoRec) -> i32;
 }
 
 unsafe extern "C" {
@@ -380,12 +411,100 @@ pub fn quick_window_snapshot(
 fn is_system_ui_owner(owner_name: &str) -> bool {
 	matches!(
 		owner_name,
-		"Window Server" | "Dock" | "Control Center" | "Notification Center" | "Spotlight"
+		"Window Server"
+			| "WindowManager"
+			| "Dock"
+			| "Control Center"
+			| "Notification Center"
+			| "Spotlight"
 	)
 }
 
-/// Enumerates open user windows across Spaces as [`IndexRecord`] items in
-/// WindowServer front-to-back z-order.
+fn is_excluded_helper_process(pid: u32, owner_name: &str) -> bool {
+	if is_system_ui_owner(owner_name) {
+		return true;
+	}
+
+	// Process type is immutable for a PID's lifetime; key cache entries by
+	// `(owner_name, excluded)` so macOS PID reuse never inherits a stale verdict.
+	static XPC_PROCESS_CACHE: OnceLock<Mutex<HashMap<u32, (String, bool)>>> = OnceLock::new();
+	let cache = XPC_PROCESS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+	if let Ok(guard) = cache.lock()
+		&& let Some((cached_owner, excluded)) = guard.get(&pid)
+		&& cached_owner == owner_name
+	{
+		return *excluded;
+	}
+
+	let excluded = classify_process_as_excluded_helper(pid);
+	if let Ok(mut guard) = cache.lock() {
+		if guard.len() >= 1024 {
+			guard.clear();
+		}
+		guard.insert(pid, (owner_name.to_owned(), excluded));
+	}
+	excluded
+}
+
+fn classify_process_as_excluded_helper(pid: u32) -> bool {
+	let Ok(pid_i32) = c_int::try_from(pid) else {
+		return false;
+	};
+	let mut psn = ProcessSerialNumber::default();
+	if unsafe { GetProcessForPID(pid_i32, &mut psn) } == 0 {
+		let mut info = ProcessInfoRec {
+			process_info_length: std::mem::size_of::<ProcessInfoRec>() as u32,
+			process_name: ptr::null_mut(),
+			process_number: ProcessSerialNumber::default(),
+			process_type: 0,
+			process_signature: 0,
+			process_mode: 0,
+			process_location: ptr::null_mut(),
+			process_size: 0,
+			process_free_mem: 0,
+			process_launcher: ProcessSerialNumber::default(),
+			process_launch_date: 0,
+			process_active_time: 0,
+			process_app_ref: ptr::null_mut(),
+		};
+		if unsafe { GetProcessInformation(&psn, &mut info) } == 0 {
+			let process_type = info.process_type;
+			if process_type == PROCESS_TYPE_XPC {
+				return !is_user_facing_xpc_exception(pid);
+			}
+			return false;
+		}
+	}
+
+	if let Some(exec_path) = process_executable_path(pid) {
+		let path_str = exec_path.to_string_lossy();
+		if (path_str.contains(".xpc/") || path_str.contains(".appex/"))
+			&& !is_user_facing_xpc_path(&exec_path)
+		{
+			return true;
+		}
+	}
+	false
+}
+
+fn is_user_facing_xpc_exception(pid: u32) -> bool {
+	process_executable_path(pid).is_some_and(|path| is_user_facing_xpc_path(&path))
+}
+
+fn is_user_facing_xpc_path(path: &Path) -> bool {
+	let path_str = path.to_string_lossy();
+	if path_str.contains("/Passwords.app/") {
+		return true;
+	}
+	path
+		.file_name()
+		.and_then(|name| name.to_str())
+		.is_some_and(|name| name.starts_with("qemu-system"))
+}
+
+/// Enumerates open user windows on the current Space (plus minimized and
+/// hidden-app windows) as [`IndexRecord`] items in WindowServer front-to-back
+/// z-order.
 ///
 /// Uses Accessibility (`AXWindows`) queried concurrently per process when
 /// trusted so minimised and off-Space windows are visible and helper windows
@@ -408,7 +527,8 @@ pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 	let cg_snapshot = collect_cg_windows(current_pid, &included_self_ids);
 
 	if is_accessibility_trusted() {
-		let (mut out, any_ax_ok) = collect_ax_windows_parallel(&cg_snapshot.pids, &cg_snapshot.titles);
+		let (mut out, any_ax_ok) =
+			collect_ax_windows_parallel(&cg_snapshot.pids, &cg_snapshot.titles, &cg_snapshot.props);
 		if any_ax_ok || cg_snapshot.pids.is_empty() {
 			out.extend(build_self_window_records(
 				current_pid,
@@ -892,6 +1012,22 @@ struct CgWindowEntry {
 	pid: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CgWindowProps {
+	layer: Option<i64>,
+	alpha: Option<f64>,
+}
+
+fn is_phantom_or_floating_cg_window(props: Option<CgWindowProps>) -> bool {
+	let Some(props) = props else {
+		return false;
+	};
+	if props.alpha.is_some_and(|alpha| alpha <= 0.0) {
+		return true;
+	}
+	props.layer.is_some_and(|layer| layer != 0)
+}
+
 struct CgWindowSnapshot {
 	/// Standard desktop windows (`layer == 0`) in front-to-back z-order for the non-AX fallback list.
 	entries: Vec<CgWindowEntry>,
@@ -902,6 +1038,9 @@ struct CgWindowSnapshot {
 	/// Native WindowServer titles across all layers keyed by `CGWindowID`, so
 	/// `AXDialog` windows on non-zero layers can still resolve `kCGWindowName`.
 	titles: HashMap<u64, String>,
+	/// Layer and alpha metadata keyed by `CGWindowID`, used to filter transparent
+	/// (`alpha == 0`) phantoms and non-zero-layer floating overlays during AX enumeration.
+	props: HashMap<u64, CgWindowProps>,
 	/// Front-to-back WindowServer order keyed by `CGWindowID`: `(layer != 0, cg_index)`.
 	z_order: HashMap<u64, (bool, usize)>,
 }
@@ -915,6 +1054,7 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			pids: Vec::new(),
 			pid_to_owner: HashMap::new(),
 			titles: HashMap::new(),
+			props: HashMap::new(),
 			z_order: HashMap::new(),
 		};
 	};
@@ -924,11 +1064,14 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 	let key_owner: &CFString = unsafe { kCGWindowOwnerName };
 	let key_name: &CFString = unsafe { kCGWindowName };
 	let key_number: &CFString = unsafe { kCGWindowNumber };
+	let key_alpha: &CFString = unsafe { kCGWindowAlpha };
 
 	let mut entries = Vec::new();
 	let mut pids = Vec::new();
 	let mut pid_to_owner: HashMap<u32, String> = HashMap::new();
+	let mut skipped_pids: HashSet<u32> = HashSet::new();
 	let mut titles = HashMap::new();
+	let mut props = HashMap::new();
 	let mut z_order = HashMap::new();
 	for idx in 0..list.count() {
 		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
@@ -943,6 +1086,7 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 		};
 		let wid_u64 = u64::from(window_id);
 		let layer = cf_dict_i64(&dict, key_layer);
+		let alpha = cf_dict_f64(&dict, key_alpha);
 
 		if pid == current_pid {
 			// Record z-order and metadata only for explicitly allowlisted self windows
@@ -971,6 +1115,9 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			continue;
 		}
 
+		props
+			.entry(wid_u64)
+			.or_insert(CgWindowProps { layer, alpha });
 		z_order
 			.entry(wid_u64)
 			.or_insert((layer != Some(0), idx as usize));
@@ -983,15 +1130,19 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			}
 		}
 
-		// Keep only standard desktop windows (`layer == 0`) for process seeding and fallback.
-		if layer != Some(0) {
+		// Keep only standard desktop windows (`layer == 0`, opaque) for process seeding and fallback.
+		if layer != Some(0) || alpha.is_some_and(|a| a <= 0.0) {
+			continue;
+		}
+		if skipped_pids.contains(&pid) {
 			continue;
 		}
 		if let std::collections::hash_map::Entry::Vacant(slot) = pid_to_owner.entry(pid) {
 			let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
 				continue;
 			};
-			if owner_name.trim().is_empty() {
+			if owner_name.trim().is_empty() || is_excluded_helper_process(pid, &owner_name) {
+				skipped_pids.insert(pid);
 				continue;
 			}
 			pids.push((pid, owner_name.clone()));
@@ -1005,6 +1156,7 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 		pids,
 		pid_to_owner,
 		titles,
+		props,
 		z_order,
 	}
 }
@@ -1017,6 +1169,7 @@ struct AxWorkerResults {
 struct AxParallelContext<'a> {
 	pids: &'a [(u32, String)],
 	cg_titles: &'a HashMap<u64, String>,
+	cg_props: &'a HashMap<u64, CgWindowProps>,
 	next_index: AtomicUsize,
 	results: Mutex<AxWorkerResults>,
 }
@@ -1034,7 +1187,14 @@ extern "C" fn ax_enumeration_worker(ctx_ptr: *mut c_void, _iter: usize) {
 			break;
 		};
 		let mut records = Vec::new();
-		if collect_ax_windows_for_pid(*pid, owner_name, &attrs, ctx.cg_titles, &mut records) {
+		if collect_ax_windows_for_pid(
+			*pid,
+			owner_name,
+			&attrs,
+			ctx.cg_titles,
+			ctx.cg_props,
+			&mut records,
+		) {
 			worker_ok = true;
 		}
 		if !records.is_empty() {
@@ -1051,6 +1211,7 @@ extern "C" fn ax_enumeration_worker(ctx_ptr: *mut c_void, _iter: usize) {
 fn collect_ax_windows_parallel(
 	pids: &[(u32, String)],
 	cg_titles: &HashMap<u64, String>,
+	cg_props: &HashMap<u64, CgWindowProps>,
 ) -> (Vec<IndexRecord>, bool) {
 	if pids.is_empty() {
 		return (Vec::new(), false);
@@ -1062,7 +1223,7 @@ fn collect_ax_windows_parallel(
 		let mut out = Vec::new();
 		let mut any_ok = false;
 		for (pid, owner_name) in pids {
-			any_ok |= collect_ax_windows_for_pid(*pid, owner_name, &attrs, cg_titles, &mut out);
+			any_ok |= collect_ax_windows_for_pid(*pid, owner_name, &attrs, cg_titles, cg_props, &mut out);
 		}
 		return (out, any_ok);
 	}
@@ -1070,6 +1231,7 @@ fn collect_ax_windows_parallel(
 	let ctx = AxParallelContext {
 		pids,
 		cg_titles,
+		cg_props,
 		next_index: AtomicUsize::new(0),
 		results: Mutex::new(AxWorkerResults {
 			chunks: Vec::with_capacity(pids.len()),
@@ -1128,6 +1290,7 @@ fn collect_ax_windows_for_pid(
 	owner_name: &str,
 	attrs: &AxWindowAttrs,
 	cg_titles: &HashMap<u64, String>,
+	cg_props: &HashMap<u64, CgWindowProps>,
 	out: &mut Vec<IndexRecord>,
 ) -> bool {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
@@ -1141,6 +1304,7 @@ fn collect_ax_windows_for_pid(
 	};
 
 	let mut app_aliases: Option<Vec<String>> = None;
+	let mut seen_ids = HashSet::new();
 
 	for idx in 0..windows_array.count() {
 		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
@@ -1158,6 +1322,15 @@ fn collect_ax_windows_for_pid(
 		}
 
 		let window_id = ax_window_id(&win_el, pid, idx as u32);
+		if !seen_ids.insert(window_id) {
+			continue;
+		}
+		// Reject transparent (`alpha == 0`) phantoms and non-zero-layer floating
+		// HUDs/toasts or desktop replacements that still advertise standard subroles.
+		if is_phantom_or_floating_cg_window(cg_props.get(&window_id).copied()) {
+			continue;
+		}
+
 		let Some(title) = resolve_window_title(cg_titles.get(&window_id).map(String::as_str), ax_title)
 		else {
 			continue;
@@ -1438,6 +1611,7 @@ mod tests {
 			pids: Vec::new(),
 			pid_to_owner: HashMap::from([(42, "Ashley".to_owned())]),
 			titles: HashMap::from([(200, "From WindowServer".to_owned())]),
+			props: HashMap::new(),
 			z_order: HashMap::from([(100, (false, 1)), (200, (false, 0))]),
 		};
 		let self_windows = vec![
@@ -1636,5 +1810,43 @@ mod tests {
 		let empty: CFRetained<CFArray<CFString>> = CFArray::from_objects(&[]);
 		assert!(cf_array_element::<CFString>(empty.as_opaque(), 0).is_none());
 		assert!(cf_array_element::<CFString>(empty.as_opaque(), -1).is_none());
+	}
+
+	#[test]
+	fn filters_transparent_and_non_zero_layer_cg_windows() {
+		assert!(!is_phantom_or_floating_cg_window(None));
+		assert!(!is_phantom_or_floating_cg_window(Some(CgWindowProps {
+			layer: Some(0),
+			alpha: Some(1.0),
+		})));
+		assert!(is_phantom_or_floating_cg_window(Some(CgWindowProps {
+			layer: Some(0),
+			alpha: Some(0.0),
+		})));
+		assert!(is_phantom_or_floating_cg_window(Some(CgWindowProps {
+			layer: Some(3),
+			alpha: Some(1.0),
+		})));
+		assert!(is_phantom_or_floating_cg_window(Some(CgWindowProps {
+			layer: Some(-2_147_483_623),
+			alpha: Some(1.0),
+		})));
+	}
+
+	#[test]
+	fn process_info_rec_matches_64bit_packed_layout_and_xpc_exceptions() {
+		assert_eq!(std::mem::size_of::<ProcessSerialNumber>(), 8);
+		assert_eq!(std::mem::size_of::<ProcessInfoRec>(), 72);
+		assert!(is_user_facing_xpc_path(Path::new(
+			"/System/Applications/Passwords.app/Contents/MacOS/Passwords"
+		)));
+		assert!(is_user_facing_xpc_path(Path::new(
+			"/Users/dev/Library/Android/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64"
+		)));
+		assert!(!is_user_facing_xpc_path(Path::new(
+			"/System/Library/PrivateFrameworks/TextInputUIMacHelper.framework/Versions/A/XPCServices/CursorUIViewService.xpc/Contents/MacOS/CursorUIViewService"
+		)));
+		// Live test process is not an XPC helper.
+		assert!(!classify_process_as_excluded_helper(std::process::id()));
 	}
 }

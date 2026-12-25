@@ -192,13 +192,31 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 ### Window Enumeration, Focus MRU, and Activation
 
-- **Hybrid CG + AX enumeration**: Combines `CGWindowListCopyWindowInfo` (layer-0 desktop discovery
-  across Spaces plus all-layer `kCGWindowName` titles and front-to-back z-order) with concurrent
-  per-process `AXWindows` queries via GCD `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads
-  and a 200ms per-element messaging timeout) when Accessibility is trusted, discovering minimized
-  and off-Space windows while filtering helper subroles. Because `kCGWindowOwnerName` follows the
-  active display locale, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath`
-  and caches bilingual names from `apps::inspect_app_bundle`.
+- **Hybrid CG + AX enumeration (current-Space scope)**: Combines `CGWindowListCopyWindowInfo`
+  (layer-0 opaque desktop discovery plus all-layer `kCGWindowName` titles, alpha/layer metadata, and
+  front-to-back z-order) with concurrent per-process `AXWindows` queries via GCD `dispatch_apply_f`
+  (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout) when Accessibility
+  is trusted. Process seeding skips system UI daemons (`Window Server`, `WindowManager`, `Dock`,
+  `Control Center`, `Notification Center`, `Spotlight`) and XPC service processes (`processType ==
+  'XPC!'` via `GetProcessInformation` with `#pragma pack(push, 2)` 64-bit `ProcessInfoRec`, cached
+  per `(pid, owner_name)`, with narrow user-facing exceptions for `Passwords.app` and Android
+  Emulator `qemu-system*`). Per-window filtering also deduplicates repeated `AXWindows` entries per
+  PID and rejects transparent (`alpha == 0`, such as Outlook reminder phantoms) or non-zero-layer
+  (`layer != 0`, such as floating HUDs/toasts or desktop replacements) CG entries that still carry
+  `AXStandardWindow` / `AXDialog` subroles. Because `kCGWindowOwnerName` follows the active display
+  locale, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches
+  bilingual names from `apps::inspect_app_bundle`.
+- **Current-Space scope and off-Space AppKit behavior (future reference)**: Ashley intentionally
+  switches within the current Space (plus minimized and `Cmd+H` hidden-app windows). Note for any
+  future cross-Space feature that AppKit's `-[NSApplication accessibilityWindowsAttribute]`
+  (`AXWindows`) filters non-minimized, non-hidden windows to the current managed Spaces plus
+  unmanaged Spaces, so `AXWindows` does **not** return active windows living on other desktop or
+  fullscreen Spaces. If cross-Space discovery is ever added, reading `[AXWindows, AXFocusedWindow,
+  AXMainWindow]` in one batched AX call recovers one off-Space key/main window per app for free
+  (AppKit reads `_keyWindow` / `_mainWindow` without a Space filter), while additional non-focused
+  off-Space windows require scanning `_AXUIElementCreateWithRemoteToken` (20-byte token `pid + 0 +
+  "coco" + elementId`) and gating on `AXRole == "AXWindow"` so child controls sharing the same
+  `CGWindowID` are skipped.
 - **Screen Recording window titles**: When optional Screen Recording permission
   (`CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under `General` ->
   `Permissions`) is granted, native `kCGWindowName` titles override `AXTitle` so Chromium browsers
