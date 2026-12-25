@@ -533,27 +533,32 @@ impl Config {
 				SettingGroup {
 					id: "files".into(),
 					title: "File Search".into(),
-					sections: vec![SettingSection {
-						id: "files".into(),
-						title: String::new(),
-						description: None,
-						fields: vec![
-							SettingField {
+					sections: vec![
+						SettingSection {
+							id: "search_paths".into(),
+							title: "Search Paths".into(),
+							description: Some("Directories searched when file mode is active.".into()),
+							fields: vec![SettingField {
 								key: "files.search_paths".into(),
 								label: "Search Paths".into(),
-								description: "Directories searched when file mode is active.".into(),
+								description: String::new(),
 								kind: SettingKind::StringList,
 								value: SettingValue::StringList(self.search_paths.clone()),
-							},
-							SettingField {
+							}],
+						},
+						SettingSection {
+							id: "excluded_paths".into(),
+							title: "Excluded Paths".into(),
+							description: Some("Folder names or paths skipped during file search.".into()),
+							fields: vec![SettingField {
 								key: "files.excluded_paths".into(),
 								label: "Excluded Paths".into(),
-								description: "Folder names or paths skipped during file search.".into(),
+								description: String::new(),
 								kind: SettingKind::StringList,
 								value: SettingValue::StringList(self.excluded_paths.clone()),
-							},
-						],
-					}],
+							}],
+						},
+					],
 				},
 				SettingGroup {
 					id: "about".into(),
@@ -1076,6 +1081,26 @@ mod tests {
 		config.panel_width = 9999;
 		config.normalize();
 		assert_eq!(config.panel_width, MAX_PANEL_WIDTH);
+	}
+
+	#[test]
+	fn file_search_schema_uses_separate_sections_for_each_list() {
+		let schema = Config::default().schema();
+		let files = schema.groups.iter().find(|g| g.id == "files").unwrap();
+		assert_eq!(
+			files
+				.sections
+				.iter()
+				.map(|s| s.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["search_paths", "excluded_paths"]
+		);
+		assert_eq!(files.sections[0].title, "Search Paths");
+		assert_eq!(files.sections[0].fields.len(), 1);
+		assert_eq!(files.sections[0].fields[0].key, "files.search_paths");
+		assert_eq!(files.sections[1].title, "Excluded Paths");
+		assert_eq!(files.sections[1].fields.len(), 1);
+		assert_eq!(files.sections[1].fields[0].key, "files.excluded_paths");
 	}
 
 	#[test]

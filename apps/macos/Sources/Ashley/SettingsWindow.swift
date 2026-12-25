@@ -92,13 +92,46 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 }
 
 /// Settings window that clears control focus when clicking outside editable
-/// text inputs or pressing Escape.
+/// text inputs or pressing Escape, and clears registered table selections on blur.
 private final class SettingsWindow: NSWindow {
+	private final class WeakTableFocusScope {
+		weak var value: TableFocusScope?
+
+		init(_ value: TableFocusScope) {
+			self.value = value
+		}
+	}
+
+	private var tableFocusScopes: [ObjectIdentifier: WeakTableFocusScope] = [:]
+
+	func registerTableFocusScope(_ scope: TableFocusScope) {
+		tableFocusScopes = tableFocusScopes.filter { $0.value.value != nil }
+		tableFocusScopes[ObjectIdentifier(scope)] = WeakTableFocusScope(scope)
+	}
+
 	override func sendEvent(_ event: NSEvent) {
 		if event.type == .leftMouseDown {
 			resignFocusIfClickingOutside(event)
 		}
 		super.sendEvent(event)
+	}
+
+	@discardableResult
+	override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+		let previous = firstResponder
+		let isKeyboardFocus = NSApp.currentEvent?.type == .keyDown
+		let didChange = super.makeFirstResponder(responder)
+		if didChange, previous !== firstResponder {
+			scheduleTableFocusSync(
+				enteredTableView: isKeyboardFocus ? (firstResponder as? NSTableView) : nil
+			)
+		}
+		return didChange
+	}
+
+	override func resignKey() {
+		super.resignKey()
+		scheduleTableFocusSync()
 	}
 
 	override func cancelOperation(_ sender: Any?) {
@@ -117,6 +150,11 @@ private final class SettingsWindow: NSWindow {
 			if Self.isInsideEditableTextInput(hitView) {
 				return
 			}
+			// Keep focus when clicking inside the active table or its own `+`/`−`
+			// buttons so clicking `−` can act on the selected row before blur.
+			if isClickInsideActiveTableScope(event, hitView: hitView) {
+				return
+			}
 			// Avoid redundant focus churn when clicking inside the already-focused sidebar.
 			if let tableView = firstResponder as? NSTableView, hitView.isDescendant(of: tableView) {
 				return
@@ -124,6 +162,37 @@ private final class SettingsWindow: NSWindow {
 		}
 
 		makeFirstResponder(nil)
+	}
+
+	private func isClickInsideActiveTableScope(_ event: NSEvent, hitView: NSView) -> Bool {
+		for entry in tableFocusScopes.values {
+			guard let scope = entry.value, scope.isFocused(in: self) else { continue }
+			if let tableView = scope.tableView, hitView.isDescendant(of: tableView) {
+				return true
+			}
+			if scope.containsActionButtonClick(event) {
+				return true
+			}
+		}
+		return false
+	}
+
+	private func scheduleTableFocusSync(enteredTableView: NSTableView? = nil) {
+		DispatchQueue.main.async { [weak self] in
+			guard let self else { return }
+			self.tableFocusScopes = self.tableFocusScopes.filter { $0.value.value != nil }
+			for entry in self.tableFocusScopes.values {
+				guard let scope = entry.value else { continue }
+				if !scope.isFocused(in: self) {
+					scope.onLoseFocus?()
+				} else if let enteredTableView,
+					scope.tableView === enteredTableView,
+					self.firstResponder === enteredTableView
+				{
+					scope.onGainKeyboardFocus?()
+				}
+			}
+		}
 	}
 
 	private static func isInsideEditableTextInput(_ view: NSView) -> Bool {
@@ -216,11 +285,11 @@ private struct SettingsView: View {
 
 		if !hasTitle && description == nil {
 			Section {
-				sectionFields(section.fields)
+				sectionContent(for: section)
 			}
 		} else {
 			Section {
-				sectionFields(section.fields)
+				sectionContent(for: section)
 			} header: {
 				VStack(alignment: .leading, spacing: 2) {
 					if hasTitle {
@@ -234,6 +303,27 @@ private struct SettingsView: View {
 					}
 				}
 			}
+		}
+	}
+
+	@ViewBuilder
+	private func sectionContent(for section: SettingSection) -> some View {
+		// Render a sole `StringList` field as a direct child of `Section` so macOS
+		// grouped forms give the `Table` full edge-to-edge card chrome.
+		if section.fields.count == 1,
+			let field = section.fields.first,
+			case (.stringList, .stringList(let values)) = (field.kind, field.value)
+		{
+			StringListTable(
+				values: values,
+				onUpdate: { newValues in
+					controller.dispatch(
+						.updateSetting(key: field.key, value: .stringList(values: newValues))
+					)
+				}
+			)
+		} else {
+			sectionFields(section.fields)
 		}
 	}
 
@@ -528,12 +618,13 @@ private struct SettingFieldRow: View {
 			)
 
 		case (.stringList, .stringList(let values)):
-			StringListSettingRow(
-				label: field.label,
-				description: field.description,
-				values: values,
-				onUpdate: { onUpdate(.stringList(values: $0)) }
-			)
+			VStack(alignment: .leading, spacing: 8) {
+				fieldTitle
+				StringListTable(
+					values: values,
+					onUpdate: { onUpdate(.stringList(values: $0)) }
+				)
+			}
 
 		default:
 			fieldTitle
@@ -690,73 +781,603 @@ private struct TextSettingRow: View {
 	}
 }
 
-private struct StringListSettingRow: View {
-	let label: String
-	let description: String
+// MARK: - String List Table
+
+private struct StringListTable: View {
 	let values: [String]
 	let onUpdate: ([String]) -> Void
 
-	@State private var newEntry = ""
+	@State private var selectedRowID: RowID?
+	@State private var lastSelectedIndex: Int?
+	@State private var draftID: UUID?
+	@State private var focusScope = TableFocusScope()
+
+	private enum RowID: Hashable {
+		case saved(Int)
+		case draft(UUID)
+	}
+
+	private struct TableRow: Identifiable {
+		let id: RowID
+		let content: Content
+
+		enum Content {
+			case saved(String)
+			case draft(UUID)
+		}
+	}
+
+	private var rows: [TableRow] {
+		var result = values.enumerated().map { index, value in
+			TableRow(id: .saved(index), content: .saved(value))
+		}
+		if let draftID {
+			result.append(TableRow(id: .draft(draftID), content: .draft(draftID)))
+		}
+		return result
+	}
+
+	private var tableSelection: Binding<RowID?> {
+		Binding(
+			get: { selectedRowID },
+			set: { newValue in
+				if case .saved(let index) = newValue {
+					selectedRowID = newValue
+					lastSelectedIndex = index
+				} else {
+					selectedRowID = nil
+				}
+			}
+		)
+	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 8) {
-			VStack(alignment: .leading, spacing: 2) {
-				Text(label)
-				if !description.isEmpty {
-					Text(description)
-						.font(.caption)
-						.foregroundStyle(.secondary)
-				}
-			}
-
-			ForEach(Array(values.enumerated()), id: \.offset) { index, item in
-				HStack {
-					Text(item)
-						.font(.system(size: 12, design: .monospaced))
-						.lineLimit(1)
-						.truncationMode(.middle)
-					Spacer()
-					Button(role: .destructive) {
-						var next = values
-						next.remove(at: index)
-						onUpdate(next)
-					} label: {
-						Image(systemName: "minus.circle")
-					}
-					.buttonStyle(.plain)
-					.foregroundStyle(.secondary)
-				}
-				.padding(.horizontal, 8)
-				.padding(.vertical, 4)
-				.background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
-			}
-
-			HStack(spacing: 6) {
-				PaddedTextField(
-					text: $newEntry,
-					placeholder: "New entry…",
-					accessibilityLabel: "New entry",
-					onSubmit: {
-						appendNewEntry()
-					}
+		Group {
+			if values.isEmpty && draftID == nil {
+				EmptyTable(
+					actions: TableActions(
+						addHelp: "Add entry",
+						removeHelp: "Remove selected entry",
+						onAdd: startAdding,
+						selection: .constant(nil),
+						onRemove: { _ in }
+					)
 				)
-				Button("Add") {
-					appendNewEntry()
+			} else {
+				Table(rows, selection: tableSelection) {
+					TableColumn("") { row in
+						switch row.content {
+						case .saved(let value):
+							Text(value)
+								.font(.system(size: 12, design: .monospaced))
+								.lineLimit(1)
+								.truncationMode(.middle)
+								.frame(maxWidth: .infinity, alignment: .leading)
+								.background(TableViewLocator(scope: focusScope))
+
+						case .draft(let id):
+							InlineTableTextField(
+								placeholder: "New entry…",
+								font: .monospacedSystemFont(ofSize: 12, weight: .regular),
+								accessibilityLabel: "New entry",
+								onCommit: { text in
+									commitDraft(id: id, text: text)
+								},
+								onCancel: {
+									cancelDraft(id: id)
+								}
+							)
+							.id(id)
+						}
+					}
 				}
-				.disabled(newEntry.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+				.tableColumnHeaders(.hidden)
+				.onDeleteCommand {
+					guard draftID == nil, let selectedRowID else { return }
+					removeRow(selectedRowID)
+				}
+				// Attached to the table rather than placed beside it in its own row: a form row
+				// has a minimum height, so a short row of buttons would sit in a box far taller
+				// than its content.
+				.safeAreaInset(edge: .bottom, spacing: 0) {
+					TableActions(
+						addHelp: "Add entry",
+						removeHelp: "Remove selected entry",
+						addDisabled: draftID != nil,
+						focusScope: focusScope,
+						onAdd: startAdding,
+						selection: tableSelection,
+						onRemove: removeRow
+					)
+				}
+			}
+		}
+		.onAppear {
+			focusScope.onLoseFocus = {
+				if selectedRowID != nil {
+					selectedRowID = nil
+				}
+			}
+			focusScope.onGainKeyboardFocus = {
+				selectDefaultRowOnKeyboardFocus()
+			}
+		}
+		.onChange(of: values.count) { _, _ in
+			if case .saved(let index) = selectedRowID, !values.indices.contains(index) {
+				selectedRowID = nil
+			}
+			if let lastSelectedIndex, !values.indices.contains(lastSelectedIndex) {
+				self.lastSelectedIndex = nil
 			}
 		}
 	}
 
-	private func appendNewEntry() {
-		let trimmed = newEntry.trimmingCharacters(in: .whitespacesAndNewlines)
+	private func selectDefaultRowOnKeyboardFocus() {
+		guard draftID == nil, selectedRowID == nil, !values.isEmpty else { return }
+		let targetIndex: Int
+		if let lastSelectedIndex, values.indices.contains(lastSelectedIndex) {
+			targetIndex = lastSelectedIndex
+		} else {
+			targetIndex = 0
+		}
+		selectedRowID = .saved(targetIndex)
+		lastSelectedIndex = targetIndex
+		focusScope.tableView?.scrollRowToVisible(targetIndex)
+	}
+
+	private func startAdding() {
+		guard draftID == nil else { return }
+		selectedRowID = nil
+		draftID = UUID()
+	}
+
+	private func commitDraft(id: UUID, text: String) {
+		guard draftID == id else { return }
+		draftID = nil
+		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return }
 		var next = values
 		if !next.contains(trimmed) {
 			next.append(trimmed)
 			onUpdate(next)
 		}
-		newEntry = ""
+	}
+
+	private func cancelDraft(id: UUID) {
+		guard draftID == id else { return }
+		draftID = nil
+	}
+
+	private func removeRow(_ id: RowID) {
+		guard case .saved(let index) = id, values.indices.contains(index) else { return }
+		var next = values
+		next.remove(at: index)
+		selectedRowID = nil
+		lastSelectedIndex = nil
+		onUpdate(next)
+	}
+}
+
+/// A one-row table standing in for a table with nothing in it.
+private struct EmptyTable: View {
+	let actions: TableActions<Never>
+
+	private struct Placeholder: Identifiable {
+		var id: Int { 0 }
+	}
+
+	var body: some View {
+		Table([Placeholder()]) {
+			TableColumn("") { _ in
+				Text("No Items")
+					.foregroundStyle(.secondary)
+					.frame(maxWidth: .infinity, alignment: .center)
+			}
+		}
+		.tableColumnHeaders(.hidden)
+		.safeAreaInset(edge: .bottom, spacing: 0) {
+			actions
+		}
+	}
+}
+
+/// Tracks a settings `Table`'s backing `NSTableView` and `+`/`−` buttons so
+/// `SettingsWindow` can clear row selection on blur while keeping selection alive
+/// across mouse clicks and keyboard `Tab` navigation into those buttons.
+@MainActor
+private final class TableFocusScope {
+	weak var tableView: NSTableView?
+	weak var addButton: NSView?
+	weak var removeButton: NSView?
+	var onLoseFocus: (() -> Void)?
+	var onGainKeyboardFocus: (() -> Void)?
+
+	func containsActionButtonClick(_ event: NSEvent) -> Bool {
+		for button in [addButton, removeButton].compactMap({ $0 }) {
+			guard button.window != nil else { continue }
+			let point = button.convert(event.locationInWindow, from: nil)
+			if button.bounds.contains(point) {
+				return true
+			}
+		}
+		return false
+	}
+
+	func isFocused(in window: NSWindow) -> Bool {
+		guard window.isKeyWindow, let responderView = window.firstResponder as? NSView else {
+			return false
+		}
+		if let tableView, responderView === tableView || responderView.isDescendant(of: tableView) {
+			return true
+		}
+		for button in [addButton, removeButton].compactMap({ $0 }) {
+			if responderView === button || responderView.isDescendant(of: button) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+/// Zero-sized bridge placed inside a `Table` cell to locate its enclosing `NSTableView`.
+private struct TableViewLocator: NSViewRepresentable {
+	let scope: TableFocusScope
+
+	final class LocatorView: NSView {
+		var scope: TableFocusScope?
+
+		override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+		override func viewDidMoveToSuperview() {
+			super.viewDidMoveToSuperview()
+			attach()
+		}
+
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			attach()
+		}
+
+		func attach() {
+			guard let scope else { return }
+			var current: NSView? = self
+			while let candidate = current {
+				if let tableView = candidate as? NSTableView {
+					scope.tableView = tableView
+					break
+				}
+				current = candidate.superview
+			}
+			if let settingsWindow = window as? SettingsWindow {
+				settingsWindow.registerTableFocusScope(scope)
+			}
+		}
+	}
+
+	func makeNSView(context: Context) -> LocatorView {
+		let view = LocatorView(frame: .zero)
+		view.scope = scope
+		return view
+	}
+
+	func updateNSView(_ nsView: LocatorView, context: Context) {
+		nsView.scope = scope
+		nsView.attach()
+	}
+}
+
+/// The strip of `+` and `−` buttons attached under a table via `safeAreaInset`.
+private struct TableActions<ID: Hashable>: View {
+	let addHelp: String
+	let removeHelp: String
+	var addDisabled: Bool = false
+	var focusScope: TableFocusScope? = nil
+	let onAdd: () -> Void
+	let selection: Binding<ID?>
+	let onRemove: (ID) -> Void
+
+	var body: some View {
+		HStack(spacing: 4) {
+			TableActionButton(
+				systemImage: "plus",
+				accessibilityLabel: "Add",
+				help: addHelp,
+				isEnabled: !addDisabled,
+				onAttach: { button in
+					guard let focusScope else { return }
+					focusScope.addButton = button
+					if let settingsWindow = button.window as? SettingsWindow {
+						settingsWindow.registerTableFocusScope(focusScope)
+					}
+				},
+				action: onAdd
+			)
+
+			Divider()
+				.frame(height: 16)
+
+			TableActionButton(
+				systemImage: "minus",
+				accessibilityLabel: "Remove",
+				help: removeHelp,
+				isEnabled: selection.wrappedValue != nil,
+				onAttach: { button in
+					guard let focusScope else { return }
+					focusScope.removeButton = button
+					if let settingsWindow = button.window as? SettingsWindow {
+						settingsWindow.registerTableFocusScope(focusScope)
+					}
+				},
+				action: {
+					guard let identifier = selection.wrappedValue else { return }
+					onRemove(identifier)
+				}
+			)
+
+			Spacer(minLength: 0)
+		}
+		.frame(height: 24)
+		.padding(.horizontal, 5)
+		.background(.primary.opacity(0.037))
+		.overlay(alignment: .top) {
+			// Continues the table header's bottom border, which AppKit draws one point tall
+			// in the label colour at roughly 6.5%.
+			Rectangle()
+				.fill(Color.primary.opacity(0.065))
+				.frame(height: 1)
+		}
+	}
+}
+
+/// Borderless AppKit button used in `TableActions` so keyboard `Tab` focus lands on a
+/// real `NSButton` responder tracked by `TableFocusScope`.
+private struct TableActionButton: NSViewRepresentable {
+	let systemImage: String
+	let accessibilityLabel: String
+	let help: String
+	let isEnabled: Bool
+	let onAttach: (NSButton) -> Void
+	let action: () -> Void
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(action: action)
+	}
+
+	func makeNSView(context: Context) -> TableActionNSButton {
+		let button = TableActionNSButton(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+		button.cell = TableActionNSButtonCell(textCell: "")
+		button.isBordered = false
+		button.imagePosition = .imageOnly
+		button.imageScaling = .scaleNone
+		button.focusRingType = .default
+		let symbolConfig = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+		let image = NSImage(
+			systemSymbolName: systemImage,
+			accessibilityDescription: accessibilityLabel
+		)?.withSymbolConfiguration(symbolConfig)
+		image?.isTemplate = true
+		button.image = image
+		button.toolTip = help
+		button.setAccessibilityLabel(accessibilityLabel)
+		button.isEnabled = isEnabled
+		button.target = context.coordinator
+		button.action = #selector(Coordinator.handleClick)
+		button.onMoveToWindow = onAttach
+		button.updateTint(highlighted: false)
+		return button
+	}
+
+	func updateNSView(_ nsView: TableActionNSButton, context: Context) {
+		context.coordinator.action = action
+		nsView.onMoveToWindow = onAttach
+		nsView.isEnabled = isEnabled
+		nsView.toolTip = help
+		onAttach(nsView)
+	}
+
+	func sizeThatFits(
+		_ proposal: ProposedViewSize,
+		nsView: TableActionNSButton,
+		context: Context
+	) -> CGSize? {
+		CGSize(width: 20, height: 20)
+	}
+
+	@MainActor
+	final class Coordinator: NSObject {
+		var action: () -> Void
+
+		init(action: @escaping () -> Void) {
+			self.action = action
+		}
+
+		@objc func handleClick() {
+			action()
+		}
+	}
+}
+
+private final class TableActionNSButtonCell: NSButtonCell {
+	override init(textCell string: String) {
+		super.init(textCell: string)
+		highlightsBy = []
+		showsStateBy = []
+	}
+
+	@available(*, unavailable)
+	required init(coder: NSCoder) {
+		fatalError("init(coder:) is not supported")
+	}
+
+	override var isHighlighted: Bool {
+		didSet {
+			(controlView as? TableActionNSButton)?.updateTint(highlighted: isHighlighted)
+		}
+	}
+}
+
+private final class TableActionNSButton: NSButton {
+	var onMoveToWindow: ((NSButton) -> Void)?
+
+	override var isEnabled: Bool {
+		didSet {
+			updateTint(highlighted: cell?.isHighlighted ?? false)
+		}
+	}
+
+	override var intrinsicContentSize: NSSize {
+		NSSize(width: 20, height: 20)
+	}
+
+	override var focusRingMaskBounds: NSRect {
+		bounds
+	}
+
+	override func drawFocusRingMask() {
+		NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 4, yRadius: 4).fill()
+	}
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		onMoveToWindow?(self)
+	}
+
+	func updateTint(highlighted: Bool) {
+		if !isEnabled {
+			contentTintColor = NSColor.secondaryLabelColor.withAlphaComponent(0.6)
+		} else if highlighted {
+			contentTintColor = NSColor.labelColor.withAlphaComponent(0.9)
+		} else {
+			contentTintColor = NSColor.labelColor.withAlphaComponent(0.7)
+		}
+	}
+}
+
+/// `NSTextField` subclass that focuses itself once after moving into a window.
+private final class AutoFocusingTextField: NSTextField {
+	private var didRequestInitialFocus = false
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		guard !didRequestInitialFocus, window != nil else { return }
+		didRequestInitialFocus = true
+		DispatchQueue.main.async { [weak self] in
+			guard let self, let window = self.window else { return }
+			self.scrollToVisible(self.bounds)
+			window.makeFirstResponder(self)
+		}
+	}
+}
+
+/// Inline AppKit text field mounted inside a new `Table` row.
+///
+/// Owns its draft text directly in AppKit to avoid re-evaluating the surrounding SwiftUI
+/// `Table` on every keystroke, committing on IME-safe Return or focus loss and cancelling
+/// on Escape.
+private struct InlineTableTextField: NSViewRepresentable {
+	var placeholder: String = ""
+	var font: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
+	var accessibilityLabel: String = ""
+	var insets: NSEdgeInsets = NSEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
+	var onCommit: (String) -> Void
+	var onCancel: () -> Void
+
+	func makeCoordinator() -> Coordinator {
+		Coordinator(self)
+	}
+
+	func makeNSView(context: Context) -> AutoFocusingTextField {
+		let field = AutoFocusingTextField(frame: .zero)
+		let cell = PaddedTextFieldCell(textCell: "")
+		cell.textInsets = insets
+		cell.isEditable = true
+		cell.isSelectable = true
+		cell.isBezeled = true
+		cell.bezelStyle = .squareBezel
+		cell.drawsBackground = true
+		cell.backgroundColor = .textBackgroundColor
+		cell.textColor = .controlTextColor
+		cell.usesSingleLineMode = true
+		cell.isScrollable = true
+		cell.wraps = false
+		cell.lineBreakMode = .byClipping
+		cell.focusRingType = .default
+		cell.font = font
+		cell.placeholderString = placeholder
+		cell.alignment = .left
+		field.cell = cell
+		field.bezelStyle = .squareBezel
+		field.font = font
+		field.alignment = .left
+		field.placeholderString = placeholder
+		field.delegate = context.coordinator
+		field.setAccessibilityLabel(accessibilityLabel.isEmpty ? placeholder : accessibilityLabel)
+		field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+		field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+		field.setContentHuggingPriority(.required, for: .vertical)
+		field.setContentCompressionResistancePriority(.required, for: .vertical)
+		return field
+	}
+
+	func updateNSView(_ nsView: AutoFocusingTextField, context: Context) {
+		context.coordinator.parent = self
+	}
+
+	func sizeThatFits(
+		_ proposal: ProposedViewSize,
+		nsView: AutoFocusingTextField,
+		context: Context
+	) -> CGSize? {
+		let height = max(20, nsView.intrinsicContentSize.height)
+		let width = proposal.replacingUnspecifiedDimensions(
+			by: CGSize(width: 240, height: height)
+		).width
+		return CGSize(width: width, height: height)
+	}
+
+	@MainActor
+	final class Coordinator: NSObject, NSTextFieldDelegate {
+		var parent: InlineTableTextField
+		private var didFinish = false
+
+		init(_ parent: InlineTableTextField) {
+			self.parent = parent
+		}
+
+		func controlTextDidEndEditing(_ notification: Notification) {
+			guard !didFinish, let field = notification.object as? NSTextField else { return }
+			didFinish = true
+			let value = (notification.userInfo?["NSFieldEditor"] as? NSText)?.string ?? field.stringValue
+			parent.onCommit(value)
+		}
+
+		func control(
+			_ control: NSControl,
+			textView: NSTextView,
+			doCommandBy commandSelector: Selector
+		) -> Bool {
+			if textView.hasMarkedText() {
+				return false
+			}
+			switch commandSelector {
+			case #selector(NSResponder.insertNewline(_:)),
+				#selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+				guard !didFinish else { return true }
+				didFinish = true
+				let value = textView.string
+				control.window?.makeFirstResponder(nil)
+				parent.onCommit(value)
+				return true
+			case #selector(NSResponder.cancelOperation(_:)):
+				guard !didFinish else { return true }
+				didFinish = true
+				control.window?.makeFirstResponder(nil)
+				parent.onCancel()
+				return true
+			default:
+				return false
+			}
+		}
 	}
 }
 
