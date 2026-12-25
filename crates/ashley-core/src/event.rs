@@ -135,6 +135,16 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter observed a change in the OS focused user window.
+	///
+	/// Passing `None` indicates focus moved away from any standard user window
+	/// (for example, to the macOS Finder Desktop or a windowless app), clearing
+	/// the active current-window marker without displacing prior MRU entries.
+	WindowFocusChanged {
+		/// OS window identifier of the newly focused standard window, or `None`
+		/// when no standard user window holds focus.
+		window_id: Option<u64>,
+	},
 	/// Platform adapter delivered file search results for a prior [`crate::effect::Effect::SearchFiles`].
 	FileSearchResults {
 		/// Monotonic request ID used to drop stale out-of-order responses.

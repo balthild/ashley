@@ -70,11 +70,15 @@ final class LauncherController {
 	private var refreshAppsTask: Task<Void, Never>?
 	private var refreshSystemSettingsTask: Task<Void, Never>?
 	private var refreshWindowsTask: Task<Void, Never>?
+	private var refreshFocusTask: Task<Void, Never>?
 	private var refreshDisksTask: Task<Void, Never>?
 	private var pendingShowTask: Task<Void, Never>?
 	private var workspaceVolumeObservers: [NSObjectProtocol] = []
+	private var windowFocusTracker: WindowFocusTracker?
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
+	private var pendingShowWindows: [IndexRecord]?
+	private var pendingShowFocus: UInt64??
 	private var actionMenuWasOpenOnPanelMouseDown = false
 	private var footerMenuWasOpenOnPanelMouseDown = false
 
@@ -107,6 +111,7 @@ final class LauncherController {
 	/// removable disks, and input sources, and pre-warms offline dictionary indices in the background.
 	func bootstrapIndex() {
 		installVolumeObservers()
+		startWindowFocusTracking()
 		refreshInputSources()
 		refreshApps()
 		refreshSystemSettings()
@@ -121,6 +126,10 @@ final class LauncherController {
 			NSWorkspace.shared.notificationCenter.removeObserver(observer)
 		}
 		workspaceVolumeObservers.removeAll()
+		windowFocusTracker?.stop()
+		windowFocusTracker = nil
+		refreshFocusTask?.cancel()
+		refreshFocusTask = nil
 		refreshDisksTask?.cancel()
 		refreshDisksTask = nil
 	}
@@ -151,16 +160,27 @@ final class LauncherController {
 
 		refreshPermissions()
 		let currentInputSource = platformCurrentInputSource()
+		let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+		let ownPid = ProcessInfo.processInfo.processIdentifier
 
 		windowRefreshGeneration &+= 1
 		let generation = windowRefreshGeneration
 		pendingShowGeneration = generation
+		pendingShowWindows = nil
+		pendingShowFocus = nil
 
 		refreshWindowsTask?.cancel()
+		refreshFocusTask?.cancel()
 		pendingShowTask?.cancel()
 
 		let fetchTask = Task.detached(priority: .userInitiated) {
 			platformEnumerateWindows()
+		}
+		let focusTask = Task.detached(priority: .userInitiated) { () -> UInt64? in
+			guard let frontmostPid, frontmostPid > 0, frontmostPid != ownPid else {
+				return nil
+			}
+			return platformFocusedWindowId(pid: UInt32(frontmostPid))
 		}
 
 		pendingShowTask = Task { @MainActor [weak self] in
@@ -168,9 +188,26 @@ final class LauncherController {
 			guard let self, !Task.isCancelled else { return }
 			self.presentPanel(
 				generation: generation,
-				currentInputSource: currentInputSource,
-				freshWindows: nil
+				currentInputSource: currentInputSource
 			)
+		}
+
+		refreshFocusTask = Task { @MainActor [weak self] in
+			let focusedWindowId = await focusTask.value
+			guard let self, !Task.isCancelled, self.windowRefreshGeneration == generation else {
+				return
+			}
+			if self.pendingShowGeneration == generation {
+				self.pendingShowFocus = .some(focusedWindowId)
+				if self.pendingShowWindows != nil {
+					self.presentPanel(
+						generation: generation,
+						currentInputSource: currentInputSource
+					)
+				}
+			} else {
+				self.recordWindowFocus(focusedWindowId)
+			}
 		}
 
 		refreshWindowsTask = Task { @MainActor [weak self] in
@@ -179,11 +216,13 @@ final class LauncherController {
 				return
 			}
 			if self.pendingShowGeneration == generation {
-				self.presentPanel(
-					generation: generation,
-					currentInputSource: currentInputSource,
-					freshWindows: items
-				)
+				self.pendingShowWindows = items
+				if self.pendingShowFocus != nil {
+					self.presentPanel(
+						generation: generation,
+						currentInputSource: currentInputSource
+					)
+				}
 			} else {
 				self.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
 			}
@@ -226,14 +265,19 @@ final class LauncherController {
 
 	/// Refreshes cached macOS permission flags used by the panel and Settings window.
 	func refreshPermissions() {
+		let wasTrusted = accessibilityTrusted
 		accessibilityTrusted = platformIsAccessibilityTrusted()
 		screenRecordingGranted = platformIsScreenRecordingGranted()
+		if !wasTrusted && accessibilityTrusted {
+			windowFocusTracker?.reattachIfNeeded()
+		}
 	}
 
 	/// Prompts macOS for Accessibility permission and refreshes trust state.
 	func requestAccessibilityPermission() {
 		accessibilityTrusted = platformRequestAccessibilityPermission()
 		if accessibilityTrusted {
+			windowFocusTracker?.reattachIfNeeded()
 			refreshWindows()
 		}
 	}
@@ -491,7 +535,7 @@ final class LauncherController {
 				}
 			}
 
-		case .focusWindow(_, let pid):
+		case .focusWindow(let windowId, let pid):
 			// Run Accessibility window-focus IPC off `@MainActor` so `Effect::HidePanel`
 			// orders the panel out immediately without waiting on target-app IPC.
 			Task { @MainActor [weak self] in
@@ -508,6 +552,8 @@ final class LauncherController {
 						self?.accessibilityTrusted = platformRequestAccessibilityPermission()
 					}
 					NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+				} else {
+					self?.recordWindowFocus(windowId)
 				}
 			}
 
@@ -658,15 +704,21 @@ final class LauncherController {
 
 	private func presentPanel(
 		generation: UInt64,
-		currentInputSource: String?,
-		freshWindows: [IndexRecord]?
+		currentInputSource: String?
 	) {
 		guard pendingShowGeneration == generation else { return }
+		let freshWindows = pendingShowWindows
+		let resolvedFocus = pendingShowFocus
 		pendingShowGeneration = nil
+		pendingShowWindows = nil
+		pendingShowFocus = nil
 		pendingShowTask?.cancel()
 		pendingShowTask = nil
 
 		let now = Self.nowSecs()
+		if case .some(let focusedWindowId) = resolvedFocus {
+			recordWindowFocus(focusedWindowId)
+		}
 		if let freshWindows {
 			dispatch(.windowsUpdated(items: freshWindows, nowSecs: now))
 		} else if let liveIds = platformLiveWindowIds() {
@@ -679,6 +731,23 @@ final class LauncherController {
 			)
 		)
 		onPanelVisibilityChange?(true)
+	}
+
+	private func startWindowFocusTracking() {
+		guard windowFocusTracker == nil else { return }
+		let tracker = WindowFocusTracker { [weak self] windowId in
+			self?.recordWindowFocus(windowId)
+		}
+		windowFocusTracker = tracker
+		tracker.start()
+	}
+
+	private func recordWindowFocus(_ windowId: UInt64?) {
+		if viewState.visible {
+			dispatch(.windowFocusChanged(windowId: windowId))
+		} else {
+			_ = session.step(event: .windowFocusChanged(windowId: windowId))
+		}
 	}
 
 	private func refreshWindows() {
@@ -731,8 +800,12 @@ final class LauncherController {
 		pendingShowTask?.cancel()
 		pendingShowTask = nil
 		pendingShowGeneration = nil
+		pendingShowWindows = nil
+		pendingShowFocus = nil
 		refreshWindowsTask?.cancel()
 		refreshWindowsTask = nil
+		refreshFocusTask?.cancel()
+		refreshFocusTask = nil
 		windowRefreshGeneration &+= 1
 	}
 

@@ -1013,6 +1013,12 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter observed a change in the OS focused user window.
+	WindowFocusChanged {
+		/// OS window identifier of the focused standard window, or `None` when
+		/// focus moved off standard user windows (for example, Finder Desktop).
+		window_id: Option<u64>,
+	},
 	/// Platform adapter returned file search results.
 	FileSearchResults {
 		/// Request ID from [`Effect::SearchFiles`].
@@ -1123,6 +1129,7 @@ impl From<InputEvent> for core::InputEvent {
 				live_window_ids,
 				now_secs,
 			},
+			InputEvent::WindowFocusChanged { window_id } => Self::WindowFocusChanged { window_id },
 			InputEvent::FileSearchResults {
 				request_id,
 				items,

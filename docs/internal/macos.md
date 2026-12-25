@@ -159,13 +159,24 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   entries fall back to `AXTitle`. Because `kCGWindowOwnerName` is localized to the active display
   language, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches
   bilingual names from `apps::inspect_app_bundle` so English and Chinese app names both match open
-  windows on any locale. On summon, `LauncherController` awaits the full refresh for up to a 45ms
-  budget before ordering `LauncherPanel` front so the first frame shows the current list without
-  background polling. If a busy app exceeds the budget, closed windows are synchronously pruned via
-  WindowServer (`CGWindowListCopyWindowInfo` across all layers) before display and the full AX
-  snapshot updates asynchronously once ready. Raising a window sets the 200ms per-element messaging
-  timeout, unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on
-  the owning process via `_AXUIElementGetWindow` mapping.
+  windows on any locale. Enumeration preserves WindowServer front-to-back z-order (layer-0 windows
+  before higher-layer dialogs) as the fallback order for windows not yet observed in focus history.
+  `WindowFocusTracker` tracks global focus MRU via `NSWorkspace.didActivateApplicationNotification`,
+  `activeSpaceDidChangeNotification`, and a single dynamic `AXObserver` attached only to the
+  frontmost process (`kAXFocusedWindowChangedNotification` and `kAXMainWindowChangedNotification`),
+  running all AX IPC off `@MainActor` on a coalesced serial queue so tab switches and typing produce
+  zero wakeups. `focused_window_id_for_pid` reads `AXFocusedWindow` (filtering non-window roles,
+  non-standard subroles, and negative desktop `kCGWindowLayer` so Finder Desktop resolves to `None`
+  while real Finder folder windows resolve normally) and falls back to matching the topmost
+  on-screen layer-0 `CGWindow` owner PID when Accessibility is untrusted. On summon,
+  `LauncherController` awaits both the full window refresh and a focused-window calibration for up
+  to a 45ms budget before ordering `LauncherPanel` front so the first frame shows the current list
+  and calibrated MRU order without background polling or whole-system `AXTitleChanged` observers. If
+  a busy app exceeds the budget, closed windows are synchronously pruned via WindowServer
+  (`CGWindowListCopyWindowInfo` across all layers) before display and any slower snapshot updates
+  asynchronously once ready. Raising a window sets the 200ms per-element messaging timeout,
+  unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning
+  process via `_AXUIElementGetWindow` mapping, then records the focused window ID upon success.
 - **Removable disk discovery and ejection**: `ashley-platform::macos::disks` enumerates mounted
   local browsable block volumes via `getfsstat` (`MNT_LOCAL` without `MNT_DONTBROWSE`, skipping
   system paths, CoreSimulator runtimes, and hidden `/Volumes/.*` entries) and inspects both the

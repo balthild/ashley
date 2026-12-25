@@ -198,6 +198,22 @@ pub fn platform_live_window_ids() -> Option<Vec<u64>> {
 	}
 }
 
+/// Returns the OS window identifier of the currently focused standard window
+/// owned by `pid`, or `None` when `pid` is Ashley itself or has no focused
+/// standard user window (such as the macOS Finder Desktop).
+#[uniffi::export]
+pub fn platform_focused_window_id(pid: u32) -> Option<u64> {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::windows::focused_window_id_for_pid(pid)
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		let _ = pid;
+		None
+	}
+}
+
 /// Searches configured filesystem roots for candidate file records.
 #[uniffi::export]
 pub fn platform_search_files(

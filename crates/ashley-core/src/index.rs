@@ -445,6 +445,9 @@ pub struct SearchHit {
 	pub alias_spans: Vec<Range<usize>>,
 }
 
+/// Maximum distinct window IDs retained in [`SearchIndex`]'s in-memory MRU focus list.
+const MAX_WINDOW_MRU_ENTRIES: usize = 256;
+
 /// In-memory searchable index of applications, system settings, open windows,
 /// removable disks, and built-in commands.
 #[derive(Debug, Default)]
@@ -452,6 +455,11 @@ pub struct SearchIndex {
 	apps: Vec<CompiledRecord>,
 	system_settings: Vec<CompiledRecord>,
 	windows: Vec<CompiledRecord>,
+	/// Observed window focus history ordered most-recently-focused first.
+	window_mru: Vec<u64>,
+	/// Currently focused OS window identifier, or `None` when no standard user
+	/// window holds focus (for example, the macOS Finder Desktop).
+	focused_window_id: Option<u64>,
 	disks: Vec<CompiledRecord>,
 	commands: Vec<CompiledRecord>,
 }
@@ -474,9 +482,38 @@ impl SearchIndex {
 		self.system_settings = items.into_iter().map(CompiledRecord::compile).collect();
 	}
 
-	/// Replaces the live open-window list.
+	/// Replaces the live open-window list, preserving the platform-supplied order
+	/// (such as front-to-back WindowServer z-order) as the fallback for windows
+	/// not yet observed in MRU focus history.
 	pub fn set_windows(&mut self, items: Vec<IndexRecord>) {
 		self.windows = items.into_iter().map(CompiledRecord::compile).collect();
+	}
+
+	/// Records the currently focused OS window (or `None` when focus moved off
+	/// standard user windows, such as onto the macOS Finder Desktop).
+	///
+	/// Returns `true` when either the active focused window or the MRU order changed.
+	pub fn record_window_focus(&mut self, window_id: Option<u64>) -> bool {
+		let mut changed = self.focused_window_id != window_id;
+		self.focused_window_id = window_id;
+		if let Some(wid) = window_id {
+			match self.window_mru.iter().position(|&id| id == wid) {
+				Some(0) => {}
+				Some(pos) => {
+					self.window_mru.remove(pos);
+					self.window_mru.insert(0, wid);
+					changed = true;
+				}
+				None => {
+					self.window_mru.insert(0, wid);
+					if self.window_mru.len() > MAX_WINDOW_MRU_ENTRIES {
+						self.window_mru.truncate(MAX_WINDOW_MRU_ENTRIES);
+					}
+					changed = true;
+				}
+			}
+		}
+		changed
 	}
 
 	/// Replaces the live mounted removable-disk list.
@@ -557,7 +594,8 @@ impl SearchIndex {
 
 	/// Searches open windows for `query`, ranked by match score and frecency.
 	///
-	/// When `query` is empty, returns all open windows ordered by frecency and title.
+	/// When `query` is empty, returns all open windows in pure observed focus MRU
+	/// order (with platform-supplied z-order as fallback for unobserved windows).
 	pub fn search_windows(
 		&self,
 		query: &str,
@@ -566,6 +604,12 @@ impl SearchIndex {
 		now_secs: u64,
 		limit: usize,
 	) -> Vec<SearchHit> {
+		if limit == 0 {
+			return Vec::new();
+		}
+		if query.trim().is_empty() {
+			return self.ordered_windows_for_empty_query(limit);
+		}
 		search_compiled_slice(
 			&self.windows,
 			query,
@@ -634,6 +678,43 @@ impl SearchIndex {
 		hits
 	}
 
+	fn ordered_windows_for_empty_query(&self, limit: usize) -> Vec<SearchHit> {
+		if limit == 0 || self.windows.is_empty() {
+			return Vec::new();
+		}
+
+		let mut ordered: Vec<(Option<usize>, usize, &CompiledRecord)> = self
+			.windows
+			.iter()
+			.enumerate()
+			.map(|(platform_idx, entry)| {
+				let mru_rank =
+					record_window_id(entry).and_then(|wid| self.window_mru.iter().position(|&id| id == wid));
+				(mru_rank, platform_idx, entry)
+			})
+			.collect();
+
+		ordered.sort_by_key(|(mru_rank, platform_idx, _)| {
+			(
+				mru_rank.is_none(),
+				mru_rank.unwrap_or(usize::MAX),
+				*platform_idx,
+			)
+		});
+
+		ordered
+			.into_iter()
+			.take(limit)
+			.map(|(_, _, entry)| SearchHit {
+				record: entry.record.clone(),
+				score: 0,
+				title_spans: Vec::new(),
+				matched_alias: None,
+				alias_spans: Vec::new(),
+			})
+			.collect()
+	}
+
 	fn empty_query_results(
 		&self,
 		frecency: &FrecencyStore,
@@ -645,23 +726,15 @@ impl SearchIndex {
 			return Vec::new();
 		}
 
-		let mut hits: Vec<SearchHit> = Vec::new();
+		// Open windows surface first on an empty prompt for instant window switching.
+		let mut hits = if options.show_windows {
+			self.ordered_windows_for_empty_query(limit)
+		} else {
+			Vec::new()
+		};
 
-		if options.show_windows {
-			for entry in &self.windows {
-				let frec = frecency.score(&entry.record.id, now_secs);
-				hits.push(SearchHit {
-					record: entry.record.clone(),
-					// Open windows surface first on an empty prompt for instant window switching.
-					score: 10_000u32.saturating_add(frec),
-					title_spans: Vec::new(),
-					matched_alias: None,
-					alias_spans: Vec::new(),
-				});
-			}
-		}
-
-		if options.show_recent {
+		if options.show_recent && hits.len() < limit {
+			let mut recent: Vec<SearchHit> = Vec::new();
 			for entry in self
 				.apps
 				.iter()
@@ -670,7 +743,7 @@ impl SearchIndex {
 			{
 				let frec = frecency.score(&entry.record.id, now_secs);
 				if frec > 0 {
-					hits.push(SearchHit {
+					recent.push(SearchHit {
 						record: entry.record.clone(),
 						score: frec,
 						title_spans: Vec::new(),
@@ -679,16 +752,25 @@ impl SearchIndex {
 					});
 				}
 			}
+
+			recent.sort_by(|a, b| {
+				b.score
+					.cmp(&a.score)
+					.then_with(|| a.record.title.cmp(&b.record.title))
+					.then_with(|| a.record.id.cmp(&b.record.id))
+			});
+			recent.truncate(limit - hits.len());
+			hits.extend(recent);
 		}
 
-		hits.sort_by(|a, b| {
-			b.score
-				.cmp(&a.score)
-				.then_with(|| a.record.title.cmp(&b.record.title))
-				.then_with(|| a.record.id.cmp(&b.record.id))
-		});
-		hits.truncate(limit);
 		hits
+	}
+}
+
+fn record_window_id(entry: &CompiledRecord) -> Option<u64> {
+	match &entry.record.payload {
+		ItemPayload::Window { window_id, .. } => Some(*window_id),
+		_ => None,
 	}
 }
 
@@ -1318,5 +1400,122 @@ mod tests {
 			EmptyQueryOptions::default(),
 		);
 		assert_eq!(set_hits[0].record.title, "System Settings");
+	}
+
+	fn sample_window(window_id: u64, title: &str, app_name: &str) -> IndexRecord {
+		IndexRecord {
+			id: format!("win:{window_id}"),
+			kind: ItemKind::Window,
+			title: title.to_owned(),
+			subtitle: Some(app_name.to_owned()),
+			aliases: vec![app_name.to_owned()],
+			icon_key: format!("pid:{window_id}"),
+			payload: ItemPayload::Window {
+				window_id,
+				app_name: app_name.to_owned(),
+				pid: window_id as u32,
+			},
+		}
+	}
+
+	#[test]
+	fn empty_window_order_uses_pure_mru_and_falls_back_to_z_order() {
+		let mut index = SearchIndex::new();
+		// Platform-supplied z-order: 3 (top), 4, 2, 1 (bottom).
+		index.set_windows(vec![
+			sample_window(3, "Zeta", "AppC"),
+			sample_window(4, "Alpha", "AppD"),
+			sample_window(2, "Beta", "AppB"),
+			sample_window(1, "Gamma", "AppA"),
+		]);
+
+		// Even heavy frecency on window 1 must not override MRU ordering on empty queries.
+		let mut frec = FrecencyStore::new();
+		for i in 0..50 {
+			frec.record_use("win:1", 1_000 + i);
+		}
+		frec.record_use("cmd:open-settings", 1_050);
+
+		// Focus sequence: 1 -> 2 -> 3 (currently in 3; 4 was never focused).
+		assert!(index.record_window_focus(Some(1)));
+		assert!(index.record_window_focus(Some(2)));
+		assert!(index.record_window_focus(Some(3)));
+		// Repeated notification for the same focused window is a no-op.
+		assert!(!index.record_window_focus(Some(3)));
+
+		// Both `search_windows("")` and default-mode empty query share pure MRU order:
+		// most recent (3), then 2, then 1, then unobserved z-order fallback (4).
+		let window_mode_ids: Vec<String> = index
+			.search_windows("", MatchConfig::default(), &frec, 1_100, 10)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(window_mode_ids, vec!["win:3", "win:2", "win:1", "win:4"]);
+
+		let default_mode_ids: Vec<String> = index
+			.search(
+				"",
+				MatchConfig::default(),
+				&frec,
+				1_100,
+				10,
+				EmptyQueryOptions::default(),
+			)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(
+			default_mode_ids,
+			vec!["win:3", "win:2", "win:1", "win:4", "cmd:open-settings"]
+		);
+
+		// Switching focus to Finder Desktop (`None`) preserves the MRU sequence.
+		assert!(index.record_window_focus(None));
+		let desktop_focus_ids: Vec<String> = index
+			.search_windows("", MatchConfig::default(), &frec, 1_100, 10)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(desktop_focus_ids, vec!["win:3", "win:2", "win:1", "win:4"]);
+
+		// Typed window search still uses match score + frecency rather than empty-query MRU.
+		let typed_ids: Vec<String> = index
+			.search_windows("app", MatchConfig::default(), &frec, 1_100, 10)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(typed_ids[0], "win:1");
+	}
+
+	#[test]
+	fn empty_window_order_handles_single_window_and_closed_current_window() {
+		let mut index = SearchIndex::new();
+		index.set_windows(vec![sample_window(10, "Only Window", "Terminal")]);
+		index.record_window_focus(Some(10));
+
+		let frec = FrecencyStore::new();
+		let single: Vec<String> = index
+			.search_windows("", MatchConfig::default(), &frec, 1_000, 10)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(single, vec!["win:10"]);
+
+		// If the focused window closes and is pruned before a new focus event arrives,
+		// the next most recent alive window moves directly to index 0.
+		index.set_windows(vec![
+			sample_window(20, "Second", "Safari"),
+			sample_window(30, "Third", "Mail"),
+		]);
+		index.record_window_focus(Some(30));
+		index.record_window_focus(Some(20));
+		index.record_window_focus(Some(10));
+		// Window 10 is absent from `self.windows`, so 20 should surface first and 30 second.
+		let after_close: Vec<String> = index
+			.search_windows("", MatchConfig::default(), &frec, 1_000, 10)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(after_close, vec!["win:20", "win:30"]);
 	}
 }

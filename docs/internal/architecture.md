@@ -58,22 +58,25 @@ ashley-dict  ──┴─────────────────┴─�
   system settings, commands (including `Eject All Disks`), and inline calculator expressions while
   excluding open windows and individual disks, whereas empty default input still surfaces open
   windows and recent items when enabled. Window switching mode lists and searches open windows
-  directly without a split detail pane, and eject mode lists and searches mounted removable drives,
-  external disks, and virtual disk images without a split detail pane (showing `"No ejectable
-  disks"` when none are mounted). `ViewState` emits the active mode pill, placeholder text, scoped
-  providers, and footer hints. `Escape` closes the context action menu when open and otherwise
-  dismisses the panel directly in any mode without clearing input first. `Backspace` on empty input
-  exits prefix modes. Default mode keeps a persisted MRU query history (recorded on confirm and on
-  panel dismissal via `Escape` or `PanelHidden`) for shell-style `Up`/`Down` recall on empty input.
-  Special prefix modes never write bare mode prefixes into default query history, though a
-  default-mode query whose text matches a prefix keyword is still recorded normally. File and
-  dictionary modes surface their own persisted recent items when their query is empty. In file mode,
-  queries starting with `~` or `/` switch from recursive file search (`Effect::SearchFiles`) to
-  direct filesystem path matching (`Effect::MatchFilePath` / `InputEvent::FilePathResults`):
-  existing directories (and symlinks to directories) list their contents, existing files show only
-  that file itself, nonexistent paths prefix-match entries in their parent directory, and `Tab`
-  (`InputEvent::CompleteSelection`) fills the selected entry's path into the input (preserving `~`
-  prefix style and appending `/` for directories).
+  directly without a split detail pane. Empty queries in both window switching mode and the default
+  mode's open-window section share pure MRU focus ordering (driven by
+  `InputEvent::WindowFocusChanged`, with platform-supplied z-order as fallback for unobserved
+  windows). Typed window queries continue ranking by match score plus frecency. Eject mode lists and
+  searches mounted removable drives, external disks, and virtual disk images without a split detail
+  pane (showing `"No ejectable disks"` when none are mounted). `ViewState` emits the active mode
+  pill, placeholder text, scoped providers, and footer hints. `Escape` closes the context action
+  menu when open and otherwise dismisses the panel directly in any mode without clearing input
+  first. `Backspace` on empty input exits prefix modes. Default mode keeps a persisted MRU query
+  history (recorded on confirm and on panel dismissal via `Escape` or `PanelHidden`) for shell-style
+  `Up`/`Down` recall on empty input. Special prefix modes never write bare mode prefixes into
+  default query history, though a default-mode query whose text matches a prefix keyword is still
+  recorded normally. File and dictionary modes surface their own persisted recent items when their
+  query is empty. In file mode, queries starting with `~` or `/` switch from recursive file search
+  (`Effect::SearchFiles`) to direct filesystem path matching (`Effect::MatchFilePath` /
+  `InputEvent::FilePathResults`): existing directories (and symlinks to directories) list their
+  contents, existing files show only that file itself, nonexistent paths prefix-match entries in
+  their parent directory, and `Tab` (`InputEvent::CompleteSelection`) fills the selected entry's
+  path into the input (preserving `~` prefix style and appending `/` for directories).
 - **Horizontal split detail pane**: When the active mode or selected item supplies detail content
   (such as structured dictionary entries or file metadata), `ViewState` enables a master-detail
   split. Shells render compact mode, an adaptive list height capped at the expanded ceiling, and

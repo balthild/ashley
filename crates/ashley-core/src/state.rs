@@ -436,6 +436,13 @@ impl LauncherState {
 					self.recompute_entries(now_secs);
 				}
 			}
+			InputEvent::WindowFocusChanged { window_id } => {
+				if self.index.record_window_focus(window_id)
+					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
+				{
+					self.recompute_entries(self.last_now_secs);
+				}
+			}
 			InputEvent::FileSearchResults {
 				request_id,
 				items,
@@ -4154,5 +4161,59 @@ mod tests {
 				..
 			}] if query == "readme"
 		));
+	}
+
+	#[test]
+	fn window_focus_changes_order_empty_default_and_window_mode_identically() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:1", "Editor", 1, 100),
+				window_record("win:2", "Browser", 2, 101),
+				window_record("win:3", "Terminal", 3, 102),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(1) });
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(2) });
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(3) });
+
+		let (default_view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		assert_eq!(
+			default_view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:3", "win:2", "win:1"]
+		);
+
+		let (window_view, _) = state.step(InputEvent::QueryChanged {
+			text: "w ".into(),
+			now_secs: 102,
+		});
+		assert_eq!(window_view.mode, ModeId::Windows);
+		assert_eq!(
+			window_view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:3", "win:2", "win:1"]
+		);
+
+		// Clearing focus (e.g. clicking Finder Desktop) preserves the MRU sequence.
+		let (desktop_view, _) = state.step(InputEvent::WindowFocusChanged { window_id: None });
+		assert_eq!(
+			desktop_view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:3", "win:2", "win:1"]
+		);
 	}
 }

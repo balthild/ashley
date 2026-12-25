@@ -7,7 +7,7 @@
 //! target window (`AXMain` + `AXRaise`), and bring its owning application
 //! frontmost (`AXFrontmost`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_int, c_void};
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
@@ -151,7 +151,8 @@ pub fn live_window_ids() -> Option<Vec<u64>> {
 	Some(ids)
 }
 
-/// Enumerates open user windows across Spaces as [`IndexRecord`] items.
+/// Enumerates open user windows across Spaces as [`IndexRecord`] items in
+/// WindowServer front-to-back z-order.
 ///
 /// Uses Accessibility (`AXWindows`) queried concurrently per process when
 /// trusted so minimised and off-Space windows are visible and helper windows
@@ -164,13 +165,9 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 	let cg_snapshot = collect_cg_windows(current_pid);
 
 	if is_accessibility_trusted() {
-		let pids: Vec<(u32, String)> = cg_snapshot
-			.pid_to_owner
-			.iter()
-			.map(|(&pid, owner)| (pid, owner.clone()))
-			.collect();
-		let (out, any_ax_ok) = collect_ax_windows_parallel(&pids, &cg_snapshot.titles);
-		if any_ax_ok || pids.is_empty() {
+		let (mut out, any_ax_ok) = collect_ax_windows_parallel(&cg_snapshot.pids, &cg_snapshot.titles);
+		if any_ax_ok || cg_snapshot.pids.is_empty() {
+			sort_windows_by_cg_z_order(&mut out, &cg_snapshot.z_order);
 			return out;
 		}
 	}
@@ -214,6 +211,147 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 		});
 	}
 	out
+}
+
+/// Returns the `CGWindowID` of the currently focused standard window owned by
+/// `pid`, or `None` when `pid` is Ashley itself or has no focused standard
+/// user window (for example, when focus is on the macOS Finder Desktop).
+pub fn focused_window_id_for_pid(pid: u32) -> Option<u64> {
+	let current_pid = std::process::id();
+	if pid == 0 || pid == current_pid {
+		return None;
+	}
+
+	if is_accessibility_trusted() {
+		return focused_ax_window_id(pid);
+	}
+
+	// Without Accessibility permission, infer focus only when the topmost
+	// on-screen standard window belongs to `pid` (avoiding misclassifying
+	// Finder Desktop clicks as focusing another app's visible window).
+	top_onscreen_layer0_window_for_pid(pid, current_pid)
+}
+
+fn focused_ax_window_id(pid: u32) -> Option<u64> {
+	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
+	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+
+	let focused_attr = CFString::from_str("AXFocusedWindow");
+	let focused_val = ax_copy_attribute(&app_ax, &focused_attr).ok()?;
+	let win_el = focused_val.downcast::<AXUIElement>().ok()?;
+	let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+
+	let (role, subrole) = read_ax_focus_role_meta(&win_el);
+	if let Some(role) = role
+		&& role != "AXWindow"
+	{
+		return None;
+	}
+	if let Some(subrole) = subrole
+		&& !matches!(subrole.as_str(), "AXStandardWindow" | "AXDialog" | "")
+	{
+		return None;
+	}
+
+	let mut cg_id: CGWindowID = 0;
+	if unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } != AXError::Success || cg_id == 0 {
+		return None;
+	}
+
+	// Reject desktop-layer windows (negative `kCGWindowLayer`, such as Finder's
+	// Desktop) even if an OS version exposes them through `AXFocusedWindow`.
+	if window_layer(cg_id).is_some_and(|layer| layer < 0) {
+		return None;
+	}
+
+	Some(u64::from(cg_id))
+}
+
+fn read_ax_focus_role_meta(win_el: &AXUIElement) -> (Option<String>, Option<String>) {
+	let role_key = CFString::from_str("AXRole");
+	let subrole_key = CFString::from_str("AXSubrole");
+	let keys = CFArray::from_objects(&[&*role_key, &*subrole_key]);
+
+	let mut raw: *const CFArray = ptr::null();
+	let err = unsafe {
+		win_el.copy_multiple_attribute_values(
+			keys.as_opaque(),
+			AXCopyMultipleAttributeOptions::empty(),
+			NonNull::from(&mut raw),
+		)
+	};
+	if err == AXError::Success
+		&& let Some(non_null) = NonNull::new(raw.cast_mut())
+	{
+		// SAFETY: `AXUIElementCopyMultipleAttributeValues` follows the CoreFoundation Copy rule.
+		let values = unsafe { CFRetained::from_raw(non_null) };
+		if values.count() == 2 {
+			let role = cf_array_element::<CFString>(&values, 0).map(|s| s.to_string());
+			let subrole = cf_array_element::<CFString>(&values, 1).map(|s| s.to_string());
+			return (role, subrole);
+		}
+	}
+
+	let role = ax_copy_attribute(win_el, &role_key)
+		.ok()
+		.and_then(|v| v.downcast::<CFString>().ok())
+		.map(|s| s.to_string());
+	let subrole = ax_copy_attribute(win_el, &subrole_key)
+		.ok()
+		.and_then(|v| v.downcast::<CFString>().ok())
+		.map(|s| s.to_string());
+	(role, subrole)
+}
+
+fn window_layer(window_id: CGWindowID) -> Option<i64> {
+	let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
+	let dict = cf_array_element::<CFDictionary>(&list, 0)?;
+	let key_layer: &CFString = unsafe { kCGWindowLayer };
+	cf_dict_i64(&dict, key_layer)
+}
+
+fn top_onscreen_layer0_window_for_pid(pid: u32, exclude_pid: u32) -> Option<u64> {
+	let options = CGWindowListOption::ExcludeDesktopElements | CGWindowListOption::OptionOnScreenOnly;
+	let list = CGWindowListCopyWindowInfo(options, kCGNullWindowID)?;
+
+	let key_layer: &CFString = unsafe { kCGWindowLayer };
+	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+	let key_number: &CFString = unsafe { kCGWindowNumber };
+
+	for idx in 0..list.count() {
+		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
+			continue;
+		};
+		if cf_dict_i64(&dict, key_layer) != Some(0) {
+			continue;
+		}
+		let Some(owner_pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
+			continue;
+		};
+		if owner_pid == exclude_pid {
+			continue;
+		}
+		if owner_pid != pid {
+			return None;
+		}
+		return cf_dict_i64(&dict, key_number)
+			.and_then(|v| u32::try_from(v).ok())
+			.map(u64::from);
+	}
+	None
+}
+
+fn sort_windows_by_cg_z_order(records: &mut [IndexRecord], z_order: &HashMap<u64, (bool, usize)>) {
+	records.sort_by_key(|record| {
+		let wid = match &record.payload {
+			ItemPayload::Window { window_id, .. } => Some(*window_id),
+			_ => None,
+		};
+		match wid.and_then(|id| z_order.get(&id).copied()) {
+			Some((is_non_zero_layer, cg_idx)) => (0u8, is_non_zero_layer, cg_idx),
+			None => (1u8, true, usize::MAX),
+		}
+	});
 }
 
 /// Raises, unminimises, and focuses a specific window owned by `pid`.
@@ -275,14 +413,17 @@ struct CgWindowEntry {
 }
 
 struct CgWindowSnapshot {
-	/// Standard desktop windows (`layer == 0`) used for the non-AX fallback list.
+	/// Standard desktop windows (`layer == 0`) in front-to-back z-order for the non-AX fallback list.
 	entries: Vec<CgWindowEntry>,
-	/// Unique PID -> localized `kCGWindowOwnerName` map for layer-0 processes,
-	/// extracted once per PID instead of once per window.
-	pid_to_owner: BTreeMap<u32, String>,
+	/// Unique `(pid, owner_name)` pairs ordered by first layer-0 z-order appearance.
+	pids: Vec<(u32, String)>,
+	/// PID -> localized `kCGWindowOwnerName` map for layer-0 processes.
+	pid_to_owner: HashMap<u32, String>,
 	/// Native WindowServer titles across all layers keyed by `CGWindowID`, so
 	/// `AXDialog` windows on non-zero layers can still resolve `kCGWindowName`.
 	titles: HashMap<u64, String>,
+	/// Front-to-back WindowServer order keyed by `CGWindowID`: `(layer != 0, cg_index)`.
+	z_order: HashMap<u64, (bool, usize)>,
 }
 
 fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
@@ -291,8 +432,10 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 	else {
 		return CgWindowSnapshot {
 			entries: Vec::new(),
-			pid_to_owner: BTreeMap::new(),
+			pids: Vec::new(),
+			pid_to_owner: HashMap::new(),
 			titles: HashMap::new(),
+			z_order: HashMap::new(),
 		};
 	};
 
@@ -303,8 +446,10 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 	let key_number: &CFString = unsafe { kCGWindowNumber };
 
 	let mut entries = Vec::new();
-	let mut pid_to_owner: BTreeMap<u32, String> = BTreeMap::new();
+	let mut pids = Vec::new();
+	let mut pid_to_owner: HashMap<u32, String> = HashMap::new();
 	let mut titles = HashMap::new();
+	let mut z_order = HashMap::new();
 	for idx in 0..list.count() {
 		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
 			continue;
@@ -320,6 +465,10 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 			continue;
 		};
 		let wid_u64 = u64::from(window_id);
+		let layer = cf_dict_i64(&dict, key_layer);
+		z_order
+			.entry(wid_u64)
+			.or_insert((layer != Some(0), idx as usize));
 		if !titles.contains_key(&wid_u64)
 			&& let Some(name) = cf_dict_string(&dict, key_name)
 		{
@@ -330,16 +479,17 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 		}
 
 		// Keep only standard desktop windows (`layer == 0`) for process seeding and fallback.
-		if cf_dict_i64(&dict, key_layer) != Some(0) {
+		if layer != Some(0) {
 			continue;
 		}
-		if let std::collections::btree_map::Entry::Vacant(slot) = pid_to_owner.entry(pid) {
+		if let std::collections::hash_map::Entry::Vacant(slot) = pid_to_owner.entry(pid) {
 			let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
 				continue;
 			};
 			if owner_name.trim().is_empty() {
 				continue;
 			}
+			pids.push((pid, owner_name.clone()));
 			slot.insert(owner_name);
 		}
 
@@ -347,8 +497,10 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 	}
 	CgWindowSnapshot {
 		entries,
+		pids,
 		pid_to_owner,
 		titles,
+		z_order,
 	}
 }
 
@@ -817,5 +969,41 @@ mod tests {
 			assert!(aliases.iter().any(|a| a.eq_ignore_ascii_case("Finder")));
 			assert!(aliases.iter().any(|a| a == "访达"));
 		}
+	}
+
+	#[test]
+	fn sorts_windows_by_cg_z_order_preferring_layer_zero_then_unmapped() {
+		let make_win = |window_id: u64, title: &str| IndexRecord {
+			id: format!("win:{window_id}"),
+			kind: ItemKind::Window,
+			title: title.to_owned(),
+			subtitle: Some("App".to_owned()),
+			aliases: Vec::new(),
+			icon_key: "pid:1".to_owned(),
+			payload: ItemPayload::Window {
+				window_id,
+				app_name: "App".to_owned(),
+				pid: 1,
+			},
+		};
+
+		let mut records = vec![
+			make_win(10, "Unmapped A"),
+			make_win(20, "Layer 0 Lower"),
+			make_win(30, "Dialog Higher Layer"),
+			make_win(40, "Layer 0 Top"),
+			make_win(50, "Unmapped B"),
+		];
+		let z_order = HashMap::from([(30, (true, 0)), (40, (false, 1)), (20, (false, 5))]);
+
+		sort_windows_by_cg_z_order(&mut records, &z_order);
+		let ids: Vec<&str> = records.iter().map(|r| r.id.as_str()).collect();
+		assert_eq!(ids, vec!["win:40", "win:20", "win:30", "win:10", "win:50"]);
+	}
+
+	#[test]
+	fn focused_window_ignores_self_and_zero_pid() {
+		assert_eq!(focused_window_id_for_pid(0), None);
+		assert_eq!(focused_window_id_for_pid(std::process::id()), None);
 	}
 }
