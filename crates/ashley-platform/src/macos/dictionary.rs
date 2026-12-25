@@ -481,7 +481,10 @@ unsafe fn resolve_symbol<F: Copy>(handle: *mut c_void, symbol: &CStr) -> Option<
 }
 
 fn cf_array_cf_type(array: &CFArray, idx: isize) -> Option<CFRetained<CFType>> {
-	// SAFETY: `idx` is bounded by `0..array.count()` and the array holds CFType objects.
+	if idx < 0 || idx >= array.count() {
+		return None;
+	}
+	// SAFETY: `idx` is checked against `0..array.count()` above and the array holds CFType objects.
 	let raw = unsafe { array.value_at_index(idx) };
 	let ptr = NonNull::new(raw.cast::<CFType>().cast_mut())?;
 	// SAFETY: `ptr` is a valid CFType pointer borrowed from `array`.

@@ -200,7 +200,10 @@ pub fn restore_input_source(
 }
 
 fn cf_array_cf_type(array: &CFArray, idx: isize) -> Option<CFRetained<CFType>> {
-	// SAFETY: `idx` is bounded by `0..array.count()` and TIS arrays hold CFType objects.
+	if idx < 0 || idx >= array.count() {
+		return None;
+	}
+	// SAFETY: `idx` is checked against `0..array.count()` above and TIS arrays hold CFType objects.
 	let raw = unsafe { array.value_at_index(idx) };
 	let ptr = NonNull::new(raw.cast::<CFType>().cast_mut())?;
 	Some(unsafe { CFRetained::retain(ptr) })

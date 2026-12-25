@@ -857,7 +857,10 @@ fn cf_array_element<T: objc2_core_foundation::ConcreteType>(
 	array: &CFArray,
 	idx: isize,
 ) -> Option<CFRetained<T>> {
-	// SAFETY: `idx` is bounded by `0..array.count()` at every call site; the array holds CFType objects.
+	if idx < 0 || idx >= array.count() {
+		return None;
+	}
+	// SAFETY: `idx` is checked against `0..array.count()` above; the array holds CFType objects.
 	let raw = unsafe { array.value_at_index(idx) };
 	let ptr = NonNull::new(raw.cast::<CFType>().cast_mut())?;
 	let retained = unsafe { CFRetained::retain(ptr) };
@@ -1005,5 +1008,13 @@ mod tests {
 	fn focused_window_ignores_self_and_zero_pid() {
 		assert_eq!(focused_window_id_for_pid(0), None);
 		assert_eq!(focused_window_id_for_pid(std::process::id()), None);
+	}
+
+	#[test]
+	fn window_layer_returns_none_for_missing_window_id() {
+		assert_eq!(window_layer(u32::MAX), None);
+		let empty: CFRetained<CFArray<CFString>> = CFArray::from_objects(&[]);
+		assert!(cf_array_element::<CFString>(empty.as_opaque(), 0).is_none());
+		assert!(cf_array_element::<CFString>(empty.as_opaque(), -1).is_none());
 	}
 }
