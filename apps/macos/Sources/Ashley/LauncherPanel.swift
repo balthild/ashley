@@ -172,7 +172,19 @@ final class LauncherPanel: NSPanel {
 			viewState.windowTier == .expanded && viewState.detailPane == nil
 			&& !viewState.results.isEmpty
 		if needsMeasuredList {
-			if currentListLayoutKey?.matches(rows: viewState.results, config: config) != true {
+			let chromeHeight =
+				Self.searchBarHeight + Self.chromeDividerHeight + Self.footerBarHeight
+			let minListHeight = ResultListMetrics.minimumPossibleHeight(
+				rowCount: viewState.results.count,
+				config: config
+			)
+			if chromeHeight + minListHeight >= Self.maxExpandedListHeight {
+				// Row count alone guarantees clamping to `maxExpandedListHeight`; skip
+				// allocating `ListLayoutKey` and scanning per-row estimated heights.
+				currentListLayoutKey = nil
+				measuredListHeight = nil
+				currentEstimatedListHeight = Self.maxExpandedListHeight - chromeHeight
+			} else if currentListLayoutKey?.matches(rows: viewState.results, config: config) != true {
 				let nextKey = ListLayoutKey(rows: viewState.results, config: config)
 				currentListLayoutKey = nextKey
 				// Reuse a measurement SwiftUI already emitted for `nextKey` before

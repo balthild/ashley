@@ -8,26 +8,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
 
 ### macOS Shell, Window Snapshot, and Discovery
 
-- **Typing layout invalidations, view caching, and panel resizing (`apps/macos/Sources/Ashley`)**:
-  - Remove non-rendering `@State` writes (`scrollGeometry`, `measuredFramesKey`, `rowRanges`) and
-    per-row `.onGeometryChange` (which embeds the whole-list `ListLayoutKey` and invalidates
-    `ResultListView.body` a second time after every keystroke layout pass) in `ResultListView.swift`
-    by targeting scroll offsets via `ResultListMetrics.estimatedRowRange` or storing imperative
-    scroll metrics in a non-`@Observable` reference box without per-row whole-list keys.
-  - Render plain SwiftUI `Text` directly in `highlightedText` when `spans`, `prefix`, and `suffix`
-    are empty instead of constructing a `Foundation.AttributedString`, and isolate row content from
-    `isSelected` and `isHovered` background fills so selection and hover moves do not rebuild text
-    and icon views across all visible rows.
-  - Cache the `"externaldrive"`, `"doc"`, and `"app"` placeholder `NSImage` assets as `static let`
-    constants in `IconCache.swift` instead of calling `NSImage(systemSymbolName:)` on misses, and
-    cache SF Symbol existence checks in `SymbolBadgeIconView` outside `body`.
-  - Track the last applied `(fontSize, placeholder)` in `SearchField.Coordinator` to skip redundant
-    `nsView.font` assignments and `NSAttributedString` allocations on keystrokes, and guard the
-    async `window.makeFirstResponder(nsView)` call on `nsView.currentEditor() == nil` so summon does
-    not tear down and recreate an already-active field editor.
-  - Short-circuit `ListLayoutKey` allocation and `ResultListMetrics.estimatedHeight` traversal in
-    `LauncherPanel.updateLayoutMetrics` when the row count already guarantees clamping to
-    `maxExpandedListHeight`.
 - **Outside-click global monitor setup (`apps/macos/Sources/Ashley/AshleyApp.swift`)**: Defer
   `startOutsideDismissMonitoring()` (`NSEvent.addGlobalMonitorForEvents`, which performs synchronous
   HIToolbox `SyncEventMonitorMask` / `SLSNewConnection` WindowServer IPC on `@MainActor`) until the

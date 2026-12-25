@@ -32,6 +32,8 @@ struct SearchField: NSViewRepresentable {
 		field.font = .systemFont(ofSize: fontSize, weight: .regular)
 		field.textColor = .labelColor
 		field.placeholderAttributedString = Self.attributedPlaceholder(placeholder, fontSize: fontSize)
+		context.coordinator.lastAppliedFontSize = fontSize
+		context.coordinator.lastAppliedPlaceholder = placeholder
 		field.lineBreakMode = .byTruncatingTail
 		field.usesSingleLineMode = true
 		field.cell?.isScrollable = true
@@ -41,10 +43,18 @@ struct SearchField: NSViewRepresentable {
 
 	func updateNSView(_ nsView: NSTextField, context: Context) {
 		context.coordinator.parent = self
-		nsView.font = .systemFont(ofSize: fontSize, weight: .regular)
-		let attributedPlaceholder = Self.attributedPlaceholder(placeholder, fontSize: fontSize)
-		if nsView.placeholderAttributedString != attributedPlaceholder {
-			nsView.placeholderAttributedString = attributedPlaceholder
+		if context.coordinator.lastAppliedFontSize != fontSize {
+			nsView.font = .systemFont(ofSize: fontSize, weight: .regular)
+		}
+		if context.coordinator.lastAppliedFontSize != fontSize
+			|| context.coordinator.lastAppliedPlaceholder != placeholder
+		{
+			nsView.placeholderAttributedString = Self.attributedPlaceholder(
+				placeholder,
+				fontSize: fontSize
+			)
+			context.coordinator.lastAppliedFontSize = fontSize
+			context.coordinator.lastAppliedPlaceholder = placeholder
 		}
 
 		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
@@ -65,8 +75,10 @@ struct SearchField: NSViewRepresentable {
 		if context.coordinator.lastFocusToken != focusToken {
 			context.coordinator.lastFocusToken = focusToken
 			DispatchQueue.main.async {
-				guard let window = nsView.window else { return }
-				window.makeFirstResponder(nsView)
+				guard let window = nsView.window, window.isVisible else { return }
+				if nsView.currentEditor() == nil {
+					window.makeFirstResponder(nsView)
+				}
 				if let editor = nsView.currentEditor() as? NSTextView {
 					let end = (nsView.stringValue as NSString).length
 					editor.selectedRange = NSRange(location: end, length: 0)
@@ -92,6 +104,8 @@ struct SearchField: NSViewRepresentable {
 	final class Coordinator: NSObject, NSTextFieldDelegate {
 		var parent: SearchField
 		var lastFocusToken: Int = -1
+		var lastAppliedFontSize: CGFloat?
+		var lastAppliedPlaceholder: String?
 
 		init(_ parent: SearchField) {
 			self.parent = parent

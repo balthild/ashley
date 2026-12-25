@@ -18,6 +18,14 @@ final class IconCache {
 
 	private static let thumbnailPoints: CGFloat = 64
 	private nonisolated static let thumbnailPixels: Int = 128
+	private static let appPlaceholderIcon: NSImage =
+		NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+	private static let volumePlaceholderIcon: NSImage =
+		NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil)
+		?? appPlaceholderIcon
+	private static let filePlaceholderIcon: NSImage =
+		NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
+		?? appPlaceholderIcon
 
 	private let memoryCache = NSCache<NSString, NSImage>()
 	private var cachedVolumeKeys: Set<String> = []
@@ -68,14 +76,12 @@ final class IconCache {
 	/// Lightweight SF Symbol placeholder shown while an uncached filesystem icon loads.
 	func placeholderIcon(forKey key: String) -> NSImage {
 		if key.hasPrefix("volume:") {
-			return NSImage(systemSymbolName: "externaldrive", accessibilityDescription: nil)
-				?? fallbackIcon()
+			return Self.volumePlaceholderIcon
 		}
 		if key.hasPrefix("file:") {
-			return NSImage(systemSymbolName: "doc", accessibilityDescription: nil)
-				?? fallbackIcon()
+			return Self.filePlaceholderIcon
 		}
-		return fallbackIcon()
+		return Self.appPlaceholderIcon
 	}
 
 	/// Asynchronously loads and caches an icon for `key`, deduplicating concurrent
@@ -155,7 +161,7 @@ final class IconCache {
 	}
 
 	private func fallbackIcon() -> NSImage {
-		NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
+		Self.appPlaceholderIcon
 	}
 
 	// MARK: Off-main-thread loading and encoding

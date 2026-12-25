@@ -89,6 +89,20 @@ enum ResultListMetrics {
 		return max(16, round(baseSize * scale))
 	}
 
+	/// Returns the minimum possible height of `rowCount` rows under `config`
+	/// (assuming no subtitles or icons) in `O(1)` time without scanning `rows`.
+	static func minimumPossibleHeight(rowCount: Int, config: Config) -> CGFloat {
+		guard rowCount > 0 else { return 0 }
+		let fontSize = CGFloat(config.fontSize)
+		let minRowHeight =
+			singleLineHeight(forSize: fontSize) + (verticalPadding(for: config) * 2)
+		return ceil(
+			(listVerticalPadding * 2)
+				+ (CGFloat(rowCount) * minRowHeight)
+				+ (CGFloat(rowCount - 1) * rowSpacing)
+		)
+	}
+
 	/// Estimates total `ResultListView` content height using AppKit font metrics
 	/// so `LauncherPanel` can size accurately before SwiftUI finishes layout.
 	static func estimatedHeight(for rows: [ResultRow], config: Config) -> CGFloat {
@@ -187,8 +201,6 @@ enum ResultListMetrics {
 /// Scrollable list of ranked `ResultRow` items with native icons, secondary
 /// metadata, matched bilingual alias indicators, and UTF-8 highlight spans.
 struct ResultListView: View {
-	private nonisolated static let contentCoordinateSpace = "resultListContent"
-
 	let rows: [ResultRow]
 	let selectedIndex: UInt32?
 	let config: Config
@@ -197,17 +209,7 @@ struct ResultListView: View {
 	let onContentHeightChange: (CGFloat, ListLayoutKey) -> Void
 
 	@State private var scrollPosition = ScrollPosition()
-	@State private var scrollGeometry = ScrollGeometry(
-		contentOffset: .zero,
-		contentSize: .zero,
-		contentInsets: EdgeInsets(),
-		containerSize: .zero
-	)
-	@State private var measuredFramesKey: ListLayoutKey?
-	@State private var rowRanges: [String: (minY: CGFloat, maxY: CGFloat)] = [:]
-	@State private var pendingScrollRowID: String?
-	@State private var lastClickedRowID: String?
-	@State private var lastClickUptime: TimeInterval = 0
+	@State private var metricsBox = ScrollMetricsBox()
 	@State private var hoveredRowID: String?
 
 	private var baseFontSize: CGFloat {
@@ -231,72 +233,75 @@ struct ResultListView: View {
 		let key: ListLayoutKey
 	}
 
-	private struct MeasuredRowRange: Equatable, Sendable {
-		let minY: CGFloat
-		let maxY: CGFloat
-		let key: ListLayoutKey
-	}
-
-	private var layoutKey: ListLayoutKey {
-		ListLayoutKey(rows: rows, config: config)
+	/// Non-`@Observable` reference box holding imperative scroll and click state
+	/// so geometry and double-click writes never invalidate `ResultListView.body`.
+	@MainActor
+	private final class ScrollMetricsBox {
+		var scrollGeometry = ScrollGeometry(
+			contentOffset: .zero,
+			contentSize: .zero,
+			contentInsets: EdgeInsets(),
+			containerSize: .zero
+		)
+		var lastClickedRowID: String?
+		var lastClickUptime: TimeInterval = 0
 	}
 
 	var body: some View {
-		let currentLayoutKey = layoutKey
+		let selectedRowID: String? = selectedIndex.flatMap { raw in
+			let idx = Int(raw)
+			return rows.indices.contains(idx) ? rows[idx].id : nil
+		}
+
 		ScrollView(.vertical) {
 			// Use `VStack` for short lists so adaptive height measurements do not suffer
-			// from `LazyVStack` estimate oscillation, keeping `LazyVStack` for long lists.
-			Group {
-				if rows.count <= ResultListMetrics.eagerLayoutRowLimit {
-					VStack(spacing: ResultListMetrics.rowSpacing) {
-						rowItems(layoutKey: currentLayoutKey)
-					}
-				} else {
-					LazyVStack(spacing: ResultListMetrics.rowSpacing) {
-						rowItems(layoutKey: currentLayoutKey)
-					}
+			// from `LazyVStack` estimate oscillation, keeping `LazyVStack` for long lists
+			// (which already clamp to `LauncherPanel`'s height ceiling).
+			if rows.count <= ResultListMetrics.eagerLayoutRowLimit {
+				let currentLayoutKey = ListLayoutKey(rows: rows, config: config)
+				VStack(spacing: ResultListMetrics.rowSpacing) {
+					rowItems(selectedRowID: selectedRowID)
 				}
-			}
-			.padding(.horizontal, 8)
-			.padding(.vertical, ResultListMetrics.listVerticalPadding)
-			.coordinateSpace(name: Self.contentCoordinateSpace)
-			.onGeometryChange(for: MeasuredHeight.self) { proxy in
-				MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
-			} action: { measured in
-				onContentHeightChange(measured.height, measured.key)
+				.padding(.horizontal, 8)
+				.padding(.vertical, ResultListMetrics.listVerticalPadding)
+				.onGeometryChange(for: MeasuredHeight.self) { proxy in
+					MeasuredHeight(height: ceil(proxy.size.height), key: currentLayoutKey)
+				} action: { measured in
+					onContentHeightChange(measured.height, measured.key)
+				}
+			} else {
+				LazyVStack(spacing: ResultListMetrics.rowSpacing) {
+					rowItems(selectedRowID: selectedRowID)
+				}
+				.padding(.horizontal, 8)
+				.padding(.vertical, ResultListMetrics.listVerticalPadding)
 			}
 		}
 		.scrollPosition($scrollPosition)
 		.scrollBounceBehavior(.basedOnSize)
 		.background(WindowDragBlocker())
 		.onScrollGeometryChange(for: ScrollGeometry.self, of: { $0 }) { _, newGeometry in
-			scrollGeometry = newGeometry
+			metricsBox.scrollGeometry = newGeometry
 		}
-		.onChange(of: currentLayoutKey) { _, newKey in
-			if measuredFramesKey != newKey {
-				measuredFramesKey = newKey
-				rowRanges.removeAll(keepingCapacity: true)
-			}
-			if let hoveredRowID, !rows.contains(where: { $0.id == hoveredRowID }) {
-				self.hoveredRowID = nil
-			}
+		.onChange(of: rows.count) { _, _ in
+			pruneStaleHover()
 		}
 		.onChange(of: selectedIndex) { _, newValue in
 			guard let idx = newValue.map(Int.init), rows.indices.contains(idx) else { return }
 			scrollRowIntoView(at: idx)
 		}
 		.onChange(of: rows.first?.id) { _, firstID in
+			pruneStaleHover()
 			guard selectedIndex == 0, firstID != nil else { return }
-			pendingScrollRowID = nil
 			scrollPosition.scrollTo(edge: .top)
 		}
 	}
 
 	@ViewBuilder
-	private func rowItems(layoutKey: ListLayoutKey) -> some View {
-		ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-			let isSelected = selectedIndex == UInt32(index)
+	private func rowItems(selectedRowID: String?) -> some View {
+		ForEach(rows, id: \.id) { row in
 			let rowID = row.id
+			let isSelected = rowID == selectedRowID
 			ResultRowCell(
 				row: row,
 				isSelected: isSelected,
@@ -306,7 +311,6 @@ struct ResultListView: View {
 				iconVerticalPadding: iconVerticalPadding,
 				iconSize: iconSize
 			)
-			.id(rowID)
 			.contentShape(Rectangle())
 			.onHover { hovering in
 				if hovering {
@@ -319,74 +323,46 @@ struct ResultListView: View {
 				// Handle double-click inside a single tap gesture instead of pairing
 				// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
 				// selection by the system double-click interval.
-				handleRowClick(rowID: rowID, index: index, wasSelected: isSelected)
-			}
-			.onGeometryChange(for: MeasuredRowRange.self) { proxy in
-				let frame = proxy.frame(in: .named(Self.contentCoordinateSpace))
-				return MeasuredRowRange(
-					minY: frame.minY,
-					maxY: frame.maxY,
-					key: layoutKey
-				)
-			} action: { measured in
-				recordRowRange(measured, for: rowID)
+				handleRowClick(rowID: rowID, wasSelected: isSelected)
 			}
 		}
 	}
 
-	private func handleRowClick(rowID: String, index: Int, wasSelected: Bool) {
+	private func pruneStaleHover() {
+		guard let hoveredRowID else { return }
+		if !rows.contains(where: { $0.id == hoveredRowID }) {
+			self.hoveredRowID = nil
+		}
+	}
+
+	private func handleRowClick(rowID: String, wasSelected: Bool) {
+		guard let index = rows.firstIndex(where: { $0.id == rowID }) else { return }
 		let now = ProcessInfo.processInfo.systemUptime
 		let isDoubleClick =
 			wasSelected
-			&& lastClickedRowID == rowID
-			&& (now - lastClickUptime) <= NSEvent.doubleClickInterval
+			&& metricsBox.lastClickedRowID == rowID
+			&& (now - metricsBox.lastClickUptime) <= NSEvent.doubleClickInterval
 		onSelect(UInt32(index))
 		if isDoubleClick {
-			lastClickedRowID = nil
+			metricsBox.lastClickedRowID = nil
 			onConfirm()
 		} else {
-			lastClickedRowID = rowID
-			lastClickUptime = now
-		}
-	}
-
-	private func recordRowRange(_ measured: MeasuredRowRange, for rowID: String) {
-		if measuredFramesKey != measured.key {
-			measuredFramesKey = measured.key
-			rowRanges.removeAll(keepingCapacity: true)
-		}
-		rowRanges[rowID] = (minY: measured.minY, maxY: measured.maxY)
-
-		// If keyboard navigation jumped to an unmaterialized row using estimated metrics,
-		// refine the scroll position once SwiftUI reports the row's actual frame.
-		if pendingScrollRowID == rowID,
-			let idx = selectedIndex.map(Int.init),
-			rows.indices.contains(idx),
-			rows[idx].id == rowID
-		{
-			pendingScrollRowID = nil
-			scrollRowIntoView(at: idx)
+			metricsBox.lastClickedRowID = rowID
+			metricsBox.lastClickUptime = now
 		}
 	}
 
 	private func scrollRowIntoView(at index: Int) {
-		let rowID = rows[index].id
+		let scrollGeometry = metricsBox.scrollGeometry
 		let containerHeight = scrollGeometry.containerSize.height
 		guard containerHeight > 0 else { return }
-
-		let measuredRange = measuredFramesKey == layoutKey ? rowRanges[rowID] : nil
-		let rowRange: (minY: CGFloat, maxY: CGFloat)
-		if let measuredRange {
-			rowRange = measuredRange
-			pendingScrollRowID = nil
-		} else if let estimated = ResultListMetrics.estimatedRowRange(
-			at: index,
-			in: rows,
-			config: config
-		) {
-			rowRange = estimated
-			pendingScrollRowID = rowID
-		} else {
+		guard
+			let rowRange = ResultListMetrics.estimatedRowRange(
+				at: index,
+				in: rows,
+				config: config
+			)
+		else {
 			return
 		}
 
@@ -426,6 +402,51 @@ private struct ResultRowCell: View {
 	let iconVerticalPadding: CGFloat
 	let iconSize: CGFloat
 
+	var body: some View {
+		ResultRowContent(
+			row: row,
+			isSelected: isSelected,
+			fontSize: fontSize,
+			verticalPadding: verticalPadding,
+			iconVerticalPadding: iconVerticalPadding,
+			iconSize: iconSize
+		)
+		.equatable()
+		.background(
+			RoundedRectangle(cornerRadius: 8, style: .continuous)
+				.fill(
+					isSelected
+						? PanelPalette.selectionFill
+						: (isHovered ? PanelPalette.hoverFill : Color.clear)
+				)
+		)
+	}
+}
+
+private struct ResultRowContent: View, Equatable {
+	let row: ResultRow
+	let isSelected: Bool
+	let fontSize: CGFloat
+	let verticalPadding: CGFloat
+	let iconVerticalPadding: CGFloat
+	let iconSize: CGFloat
+
+	nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+		guard lhs.fontSize == rhs.fontSize,
+			lhs.verticalPadding == rhs.verticalPadding,
+			lhs.iconVerticalPadding == rhs.iconVerticalPadding,
+			lhs.iconSize == rhs.iconSize,
+			lhs.row == rhs.row
+		else {
+			return false
+		}
+		// Selection only alters content styling when a matched alias or badge is displayed.
+		let selectionAffectsContent =
+			(lhs.row.matchedAlias.map { !$0.isEmpty } ?? false)
+			|| (lhs.row.badge.map { !$0.isEmpty } ?? false)
+		return !selectionAffectsContent || lhs.isSelected == rhs.isSelected
+	}
+
 	private var resolvedIconKey: String? {
 		guard let key = row.iconKey, !key.isEmpty else { return nil }
 		return key
@@ -435,37 +456,34 @@ private struct ResultRowCell: View {
 		HStack(spacing: 8) {
 			if let iconKey = resolvedIconKey {
 				RowIconView(kind: row.kind, iconKey: iconKey, size: iconSize)
+					.equatable()
 					.padding(.vertical, iconVerticalPadding)
 			}
 
 			VStack(alignment: .leading, spacing: 2) {
 				HStack(alignment: .firstTextBaseline, spacing: 6) {
-					Text(
-						highlightedText(
-							row.title,
-							spans: row.highlights,
-							fontSize: fontSize,
-							baseColor: PanelPalette.primaryText,
-							highlightColor: PanelPalette.primaryAccent
-						)
+					highlightedTextView(
+						row.title,
+						spans: row.highlights,
+						fontSize: fontSize,
+						baseColor: PanelPalette.primaryText,
+						highlightColor: PanelPalette.primaryAccent
 					)
 					.lineLimit(1)
 					.truncationMode(.tail)
 					.layoutPriority(1)
 
 					if let alias = row.matchedAlias, !alias.isEmpty {
-						Text(
-							highlightedText(
-								alias,
-								spans: row.aliasHighlights,
-								fontSize: fontSize,
-								baseColor: isSelected ? PanelPalette.secondaryText : PanelPalette.tertiaryText,
-								highlightColor: isSelected
-									? PanelPalette.secondaryAccent
-									: PanelPalette.tertiaryAccent,
-								prefix: "（",
-								suffix: "）"
-							)
+						highlightedTextView(
+							alias,
+							spans: row.aliasHighlights,
+							fontSize: fontSize,
+							baseColor: isSelected ? PanelPalette.secondaryText : PanelPalette.tertiaryText,
+							highlightColor: isSelected
+								? PanelPalette.secondaryAccent
+								: PanelPalette.tertiaryAccent,
+							prefix: "（",
+							suffix: "）"
 						)
 						.lineLimit(1)
 						.truncationMode(.tail)
@@ -501,18 +519,10 @@ private struct ResultRowCell: View {
 		.frame(maxWidth: .infinity, alignment: .leading)
 		.padding(.leading, resolvedIconKey == nil ? 10 : 7)
 		.padding(.trailing, 10)
-		.background(
-			RoundedRectangle(cornerRadius: 8, style: .continuous)
-				.fill(
-					isSelected
-						? PanelPalette.selectionFill
-						: (isHovered ? PanelPalette.hoverFill : Color.clear)
-				)
-		)
 	}
 }
 
-private struct RowIconView: View {
+private struct RowIconView: View, Equatable {
 	let kind: RowKind
 	let iconKey: String
 	let size: CGFloat
@@ -554,17 +564,24 @@ private struct SymbolBadgeIconView: View {
 		endPoint: .bottom
 	)
 
+	private static var symbolAvailabilityCache: [String: Bool] = [:]
+
 	let symbolName: String
 	let fallbackSymbol: String
 	let size: CGFloat
 
-	private var resolvedSymbolName: String {
-		if !symbolName.isEmpty,
-			NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil
-		{
-			return symbolName
+	private static func resolveSymbolName(_ symbolName: String, fallback: String) -> String {
+		guard !symbolName.isEmpty else { return fallback }
+		if let available = symbolAvailabilityCache[symbolName] {
+			return available ? symbolName : fallback
 		}
-		return fallbackSymbol
+		let available = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil
+		symbolAvailabilityCache[symbolName] = available
+		return available ? symbolName : fallback
+	}
+
+	private var resolvedSymbolName: String {
+		Self.resolveSymbolName(symbolName, fallback: fallbackSymbol)
 	}
 
 	var body: some View {
@@ -598,6 +615,36 @@ private struct SymbolBadgeIconView: View {
 		.frame(width: bodySize, height: bodySize)
 		.frame(width: size, height: size)
 	}
+}
+
+/// Renders plain SwiftUI `Text` directly when there are no highlight spans,
+/// falling back to `AttributedString` only when styling matched UTF-8 byte spans.
+private func highlightedTextView(
+	_ text: String,
+	spans: [HighlightSpan],
+	fontSize: CGFloat,
+	baseColor: Color,
+	highlightColor: Color,
+	prefix: String = "",
+	suffix: String = ""
+) -> Text {
+	if spans.isEmpty {
+		let display = (prefix.isEmpty && suffix.isEmpty) ? text : "\(prefix)\(text)\(suffix)"
+		return Text(display)
+			.font(.system(size: fontSize, weight: .regular))
+			.foregroundStyle(baseColor)
+	}
+	return Text(
+		highlightedText(
+			text,
+			spans: spans,
+			fontSize: fontSize,
+			baseColor: baseColor,
+			highlightColor: highlightColor,
+			prefix: prefix,
+			suffix: suffix
+		)
+	)
 }
 
 /// Converts UTF-8 byte `HighlightSpan`s from Rust into a styled `AttributedString`.
