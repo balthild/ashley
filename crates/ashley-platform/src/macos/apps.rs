@@ -897,8 +897,7 @@ fn collect_localized_entries(
 		};
 		if name.eq_ignore_ascii_case("InfoPlist.loctable") {
 			has_loctable = true;
-		} else if name.len() > 6 && name[name.len() - 6..].eq_ignore_ascii_case(".lproj") {
-			let stem = &name[..name.len() - 6];
+		} else if let Some(stem) = strip_lproj_suffix(name) {
 			let key = normalize_locale_key(stem);
 			if locale_query.wanted_keys.contains(&key) {
 				lproj_dirs.push((stem.to_owned(), entry.path()));
@@ -993,6 +992,15 @@ fn collect_localized_entries(
 	}
 
 	out
+}
+
+fn strip_lproj_suffix(name: &str) -> Option<&str> {
+	let bytes = name.as_bytes();
+	if bytes.len() > 6 && bytes[bytes.len() - 6..].eq_ignore_ascii_case(b".lproj") {
+		Some(&name[..name.len() - 6])
+	} else {
+		None
+	}
 }
 
 pub(crate) fn plist_string(dict: &plist::Dictionary, key: &str) -> Option<String> {
@@ -1807,6 +1815,46 @@ mod tests {
 			"unexpected core records: {core_records:?}"
 		);
 		assert_eq!(core_records[0].id, "app:com.example.keychain");
+
+		let _ = fs::remove_dir_all(sandbox);
+	}
+
+	#[test]
+	fn lproj_scan_handles_multibyte_utf8_resource_filenames_without_panicking() {
+		assert_eq!(strip_lproj_suffix("zh-Hans.lproj"), Some("zh-Hans"));
+		assert_eq!(strip_lproj_suffix("EN.LPROJ"), Some("EN"));
+		assert_eq!(strip_lproj_suffix(".lproj"), None);
+		assert_eq!(strip_lproj_suffix("应用图标.icns"), None);
+		assert_eq!(strip_lproj_suffix("中文a.icns"), None);
+		assert_eq!(strip_lproj_suffix("设置.png"), None);
+
+		let nonce = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.expect("system clock after epoch")
+			.as_nanos();
+		let sandbox = std::env::temp_dir().join(format!(
+			"ashley_utf8_resources_test_{}_{}",
+			std::process::id(),
+			nonce
+		));
+		let bundle = sandbox.join("Sample.app");
+		write_minimal_bundle(&bundle, "com.example.utf8res", "Sample");
+		let resources = bundle.join("Contents/Resources");
+		fs::create_dir_all(resources.join("zh-Hans.lproj")).unwrap();
+		fs::write(resources.join("应用图标.icns"), b"").unwrap();
+		fs::write(resources.join("中文a.icns"), b"").unwrap();
+		fs::write(resources.join("设置.png"), b"").unwrap();
+		fs::write(
+			resources.join("zh-Hans.lproj/InfoPlist.strings"),
+			"\"CFBundleDisplayName\" = \"示例\";\n",
+		)
+		.unwrap();
+
+		let record =
+			inspect_app_bundle_for_languages(&bundle, &["zh-Hans-CN".to_owned()], false).unwrap();
+		assert_eq!(record.title, "示例");
+
+		let _ = discover_apps();
 
 		let _ = fs::remove_dir_all(sandbox);
 	}
