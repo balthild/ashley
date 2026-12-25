@@ -85,6 +85,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			self?.destroySettingsWindow()
 		}
 
+		controller.openSelfWindowsProvider = { [weak self] in
+			self?.openSelfWindows() ?? []
+		}
+
+		controller.focusedSelfWindowIdProvider = { [weak self] in
+			self?.focusedSelfWindowId()
+		}
+
+		controller.onFocusSelfWindow = { [weak self] windowId in
+			self?.focusSelfWindow(windowId: windowId) ?? false
+		}
+
 		#if DEBUG
 			controller.onRestartToRelease = { [weak self] targetURL in
 				self?.restartToRelease(at: targetURL)
@@ -126,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		hotKeyManager?.unregister()
 		cmdTabInterceptor?.stop()
 		panel?.teardown()
-		destroySettingsWindow()
+		destroySettingsWindow(refreshWindows: false)
 	}
 
 	func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
@@ -446,12 +458,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		}
 	}
 
+	private func openSelfWindows() -> [SelfWindow] {
+		guard let window = settingsWindowController?.window, window.windowNumber > 0 else {
+			return []
+		}
+		return [
+			SelfWindow(
+				windowId: UInt64(window.windowNumber),
+				title: window.title
+			)
+		]
+	}
+
+	private func focusedSelfWindowId() -> UInt64? {
+		guard let window = settingsWindowController?.window,
+			window.windowNumber > 0,
+			window.isVisible,
+			!window.isMiniaturized,
+			!NSApp.isHidden,
+			window.isOnActiveSpace
+		else {
+			return nil
+		}
+		return UInt64(window.windowNumber)
+	}
+
+	private func focusSelfWindow(windowId: UInt64) -> Bool {
+		guard let settings = settingsWindowController,
+			let window = settings.window,
+			window.windowNumber > 0,
+			UInt64(window.windowNumber) == windowId
+		else {
+			return false
+		}
+		settings.showAndActivate()
+		return true
+	}
+
 	private func openSettingsWindow(selecting group: String?) {
 		controller.refreshInputSources()
 		if let existing = settingsWindowController {
 			existing.selectGroup(group)
 			updateActivationPolicy()
 			existing.showAndActivate()
+			controller.handleSelfWindowStateChanged(refreshList: false)
 			return
 		}
 		let windowController = SettingsWindowController(
@@ -463,6 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			if self.controller.viewState.settingsOpen {
 				self.controller.dispatch(.closeSettings)
 			}
+			self.controller.handleSelfWindowStateChanged(refreshList: true)
 			// Defer returning to `.accessory` until after AppKit finishes ordering out
 			// the closing window in `windowWillClose`.
 			DispatchQueue.main.async { [weak self] in
@@ -473,6 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		let switchedPolicy = NSApp.activationPolicy() != .regular
 		updateActivationPolicy()
 		windowController.showAndActivate()
+		controller.handleSelfWindowStateChanged(refreshList: true)
 		if switchedPolicy {
 			// WindowServer applies `.accessory` -> `.regular` asynchronously, so re-activating
 			// on the next runloop turn brings the Settings window to the front reliably.
@@ -482,10 +534,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		}
 	}
 
-	private func destroySettingsWindow() {
+	private func destroySettingsWindow(refreshWindows: Bool = true) {
 		guard let existing = settingsWindowController else { return }
 		settingsWindowController = nil
 		existing.close()
+		if refreshWindows {
+			controller.handleSelfWindowStateChanged(refreshList: true)
+		}
 		DispatchQueue.main.async { [weak self] in
 			self?.updateActivationPolicy()
 		}

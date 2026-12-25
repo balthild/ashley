@@ -826,6 +826,26 @@ impl From<core::IndexRecord> for IndexRecord {
 	}
 }
 
+/// Standard user window owned by Ashley itself (such as the Settings window)
+/// that should be included in window switching while floating launcher panels
+/// remain excluded.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SelfWindow {
+	/// OS window identifier (`NSWindow.windowNumber` / `CGWindowID` on macOS).
+	pub window_id: u64,
+	/// Current window title.
+	pub title: String,
+}
+
+impl From<SelfWindow> for ashley_platform::SelfWindow {
+	fn from(value: SelfWindow) -> Self {
+		Self {
+			window_id: value.window_id,
+			title: value.title,
+		}
+	}
+}
+
 /// Cached currency exchange-rate snapshot normalized to a base currency.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct ExchangeRates {

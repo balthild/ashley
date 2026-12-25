@@ -201,11 +201,19 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   awaits full enumeration and focus calibration for up to 45ms, falling back to synchronous
   `CGWindowList` closed-window pruning before display with async completion if a busy app exceeds
   the budget.
-- **Window activation (`FocusWindow`)**: `ashley-platform::macos::windows::focus_window` locates the
-  target `AXUIElement` via `_AXUIElementGetWindow` (with synthetic ID fallback), applies the 200ms
-  messaging timeout, clears `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost`
-  on the owning application `AXUIElement`, after which `LauncherController` records the focused
-  window ID in MRU state.
+- **Self-owned Settings window inclusion**: Ashley never queries its own PID over Accessibility IPC
+  (avoiding self-IPC deadlocks, floating launcher panels, and AppKit's layer-0 Space menu-bar
+  backdrop windows). Instead, the shell passes open allowlisted `SelfWindow` descriptors (currently
+  `SettingsWindow`) to `platform_enumerate_windows`, appends their IDs during `windowsPruned`,
+  tracks `SettingsWindow` focus directly on `@MainActor` via `WindowFocusTracker` and
+  `SettingsWindowController`, and handles self-PID `Effect::FocusWindow` on `@MainActor` (deferred
+  one runloop turn via `WindowFocusExecutor` so `Effect::HidePanel` orders `LauncherPanel` out first
+  and shares the generation counter with external AX switches).
+- **Window activation (`FocusWindow`)**: For external PIDs,
+  `ashley-platform::macos::windows::focus_window` locates the target `AXUIElement` via
+  `_AXUIElementGetWindow` (with synthetic ID fallback), applies the 200ms messaging timeout, clears
+  `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning application
+  `AXUIElement`, after which `LauncherController` records the focused window ID in MRU state.
 
 ### Removable Disk Discovery and Ejection
 

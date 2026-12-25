@@ -66,6 +66,7 @@ final class WindowFocusTracker {
 		label: "com.balthild.ashley.window-focus",
 		qos: .userInitiated
 	)
+	private let focusedSelfWindowId: () -> UInt64?
 	private let onFocusedWindowChange: (UInt64?) -> Void
 
 	private var workspaceObservers: [NSObjectProtocol] = []
@@ -74,7 +75,11 @@ final class WindowFocusTracker {
 	private var queryGeneration: UInt64 = 0
 	private var started = false
 
-	init(onFocusedWindowChange: @escaping (UInt64?) -> Void) {
+	init(
+		focusedSelfWindowId: @escaping () -> UInt64?,
+		onFocusedWindowChange: @escaping (UInt64?) -> Void
+	) {
+		self.focusedSelfWindowId = focusedSelfWindowId
 		self.onFocusedWindowChange = onFocusedWindowChange
 	}
 
@@ -131,6 +136,23 @@ final class WindowFocusTracker {
 		let currentPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 		attachAXObserverIfTrusted(for: currentPid)
 		refreshFocusedWindow(for: currentPid)
+	}
+
+	/// Re-evaluates focus for Ashley's own standard windows (such as Settings)
+	/// when they open, focus, minimize, deminiaturize, or close.
+	func refreshSelfWindowFocus() {
+		guard started else { return }
+		let currentPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+		if currentPid == ownPid {
+			detachAXObserver()
+			refreshFocusedWindow(for: ownPid)
+		} else if let selfWindowId = focusedSelfWindowId(), NSApp.isActive {
+			// During `.accessory` -> `.regular` promotion, `NSApp` can become active
+			// one runloop turn before `NSWorkspace.frontmostApplication` updates.
+			queryGeneration &+= 1
+			detachAXObserver()
+			onFocusedWindowChange(selfWindowId)
+		}
 	}
 
 	fileprivate func handleAXFocusNotification(for pid: pid_t) {
@@ -221,8 +243,13 @@ final class WindowFocusTracker {
 		queryGeneration &+= 1
 		let generation = queryGeneration
 
-		guard let pid, pid > 0, pid != ownPid else {
+		guard let pid, pid > 0 else {
 			onFocusedWindowChange(nil)
+			return
+		}
+
+		if pid == ownPid {
+			onFocusedWindowChange(focusedSelfWindowId())
 			return
 		}
 

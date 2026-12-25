@@ -72,6 +72,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	}
 
 	func showAndActivate() {
+		if NSApp.isHidden {
+			NSApp.unhide(nil)
+		}
 		if let window {
 			if window.isMiniaturized {
 				window.deminiaturize(nil)
@@ -84,6 +87,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 	func windowDidBecomeKey(_ notification: Notification) {
 		controller.refreshPermissions()
 		controller.refreshInputSources()
+		controller.handleSelfWindowStateChanged(refreshList: false)
+	}
+
+	func windowDidBecomeMain(_ notification: Notification) {
+		controller.handleSelfWindowStateChanged(refreshList: false)
+	}
+
+	func windowDidMiniaturize(_ notification: Notification) {
+		controller.handleSelfWindowStateChanged(refreshList: false)
+	}
+
+	func windowDidDeminiaturize(_ notification: Notification) {
+		controller.handleSelfWindowStateChanged(refreshList: false)
 	}
 
 	func windowWillClose(_ notification: Notification) {

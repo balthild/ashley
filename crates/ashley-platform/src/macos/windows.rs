@@ -30,6 +30,7 @@ use objc2_core_graphics::{
 	kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 
+use crate::SelfWindow;
 use crate::macos::apps::inspect_app_bundle;
 
 /// Upper bound on concurrent Accessibility worker iterations during window enumeration.
@@ -160,13 +161,28 @@ pub fn live_window_ids() -> Option<Vec<u64>> {
 /// (available when Screen Recording permission is granted, matching Mission
 /// Control without Chromium accessibility suffixes) and falls back to `AXTitle`,
 /// degrading to `CGWindowListCopyWindowInfo` alone when Accessibility is untrusted.
-pub fn enumerate_windows() -> Vec<IndexRecord> {
+///
+/// Ashley's own process is never queried via self-AX IPC (avoiding deadlocks and
+/// internal helper windows). Any standard self-owned windows explicitly listed in
+/// `self_windows` (such as the Settings window) are merged in their WindowServer
+/// z-order while floating launcher panels remain excluded.
+pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 	let current_pid = std::process::id();
-	let cg_snapshot = collect_cg_windows(current_pid);
+	let included_self_ids: HashSet<u64> = self_windows
+		.iter()
+		.map(|win| win.window_id)
+		.filter(|&id| id != 0)
+		.collect();
+	let cg_snapshot = collect_cg_windows(current_pid, &included_self_ids);
 
 	if is_accessibility_trusted() {
 		let (mut out, any_ax_ok) = collect_ax_windows_parallel(&cg_snapshot.pids, &cg_snapshot.titles);
 		if any_ax_ok || cg_snapshot.pids.is_empty() {
+			out.extend(build_self_window_records(
+				current_pid,
+				self_windows,
+				&cg_snapshot,
+			));
 			sort_windows_by_cg_z_order(&mut out, &cg_snapshot.z_order);
 			return out;
 		}
@@ -176,7 +192,7 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 	let mut seen = HashSet::new();
 	let mut pid_aliases: HashMap<u32, Vec<String>> = HashMap::new();
 	let mut out = Vec::new();
-	for entry in cg_snapshot.entries {
+	for entry in &cg_snapshot.entries {
 		let Some(owner_name) = cg_snapshot.pid_to_owner.get(&entry.pid) else {
 			continue;
 		};
@@ -207,6 +223,57 @@ pub fn enumerate_windows() -> Vec<IndexRecord> {
 				window_id: u64::from(entry.window_id),
 				app_name: owner_name.clone(),
 				pid: entry.pid,
+			},
+		});
+	}
+	out.extend(build_self_window_records(
+		current_pid,
+		self_windows,
+		&cg_snapshot,
+	));
+	sort_windows_by_cg_z_order(&mut out, &cg_snapshot.z_order);
+	out
+}
+
+fn build_self_window_records(
+	current_pid: u32,
+	self_windows: &[SelfWindow],
+	cg_snapshot: &CgWindowSnapshot,
+) -> Vec<IndexRecord> {
+	if self_windows.is_empty() {
+		return Vec::new();
+	}
+
+	let owner_name = cg_snapshot
+		.pid_to_owner
+		.get(&current_pid)
+		.cloned()
+		.unwrap_or_else(|| "Ashley".to_owned());
+	let extra_aliases = bilingual_aliases_for_pid(current_pid);
+	let mut seen = HashSet::with_capacity(self_windows.len());
+	let mut out = Vec::with_capacity(self_windows.len());
+
+	for win in self_windows {
+		if win.window_id == 0 || !seen.insert(win.window_id) {
+			continue;
+		}
+		let title = resolve_window_title(
+			Some(win.title.as_str()),
+			cg_snapshot.titles.get(&win.window_id).cloned(),
+		)
+		.unwrap_or_else(|| owner_name.clone());
+		let aliases = build_window_aliases(&title, &owner_name, &extra_aliases);
+		out.push(IndexRecord {
+			id: format!("win:{}", win.window_id),
+			kind: ItemKind::Window,
+			title,
+			subtitle: Some(owner_name.clone()),
+			aliases,
+			icon_key: format!("pid:{current_pid}"),
+			payload: ItemPayload::Window {
+				window_id: win.window_id,
+				app_name: owner_name.clone(),
+				pid: current_pid,
 			},
 		});
 	}
@@ -426,7 +493,7 @@ struct CgWindowSnapshot {
 	z_order: HashMap<u64, (bool, usize)>,
 }
 
-fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
+fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgWindowSnapshot {
 	let Some(list) =
 		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
 	else {
@@ -458,14 +525,39 @@ fn collect_cg_windows(exclude_pid: u32) -> CgWindowSnapshot {
 		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
-		if pid == exclude_pid {
-			continue;
-		}
 		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
 		let wid_u64 = u64::from(window_id);
 		let layer = cf_dict_i64(&dict, key_layer);
+
+		if pid == current_pid {
+			// Record z-order and metadata only for explicitly allowlisted self windows
+			// (excluding floating launcher panels and AppKit Space menu-bar helper windows),
+			// and never seed `current_pid` into cross-process AX enumeration.
+			if !included_self_ids.contains(&wid_u64) {
+				continue;
+			}
+			z_order
+				.entry(wid_u64)
+				.or_insert((layer != Some(0), idx as usize));
+			if !titles.contains_key(&wid_u64)
+				&& let Some(name) = cf_dict_string(&dict, key_name)
+			{
+				let trimmed = name.trim();
+				if !trimmed.is_empty() {
+					titles.insert(wid_u64, trimmed.to_owned());
+				}
+			}
+			if !pid_to_owner.contains_key(&pid)
+				&& let Some(owner_name) = cf_dict_string(&dict, key_owner)
+				&& !owner_name.trim().is_empty()
+			{
+				pid_to_owner.insert(pid, owner_name);
+			}
+			continue;
+		}
+
 		z_order
 			.entry(wid_u64)
 			.or_insert((layer != Some(0), idx as usize));
@@ -894,12 +986,62 @@ mod tests {
 	#[test]
 	fn enumerates_windows_without_panicking() {
 		let _trusted = is_accessibility_trusted();
-		let windows = enumerate_windows();
+		let windows = enumerate_windows(&[]);
 		for win in windows {
 			assert_eq!(win.kind, ItemKind::Window);
 			assert!(!win.title.is_empty());
 			assert!(matches!(win.payload, ItemPayload::Window { .. }));
 		}
+	}
+
+	#[test]
+	fn builds_and_deduplicates_self_window_records() {
+		let snapshot = CgWindowSnapshot {
+			entries: Vec::new(),
+			pids: Vec::new(),
+			pid_to_owner: HashMap::from([(42, "Ashley".to_owned())]),
+			titles: HashMap::from([(200, "From WindowServer".to_owned())]),
+			z_order: HashMap::from([(100, (false, 1)), (200, (false, 0))]),
+		};
+		let self_windows = vec![
+			SelfWindow {
+				window_id: 0,
+				title: "Ignored".to_owned(),
+			},
+			SelfWindow {
+				window_id: 100,
+				title: "  Ashley Settings  ".to_owned(),
+			},
+			SelfWindow {
+				window_id: 100,
+				title: "Duplicate".to_owned(),
+			},
+			SelfWindow {
+				window_id: 200,
+				title: "   ".to_owned(),
+			},
+		];
+
+		let mut records = build_self_window_records(42, &self_windows, &snapshot);
+		sort_windows_by_cg_z_order(&mut records, &snapshot.z_order);
+
+		assert_eq!(records.len(), 2);
+		assert_eq!(records[0].id, "win:200");
+		assert_eq!(records[0].title, "From WindowServer");
+		assert_eq!(records[0].subtitle.as_deref(), Some("Ashley"));
+		assert_eq!(records[0].icon_key, "pid:42");
+		assert_eq!(
+			records[0].payload,
+			ItemPayload::Window {
+				window_id: 200,
+				app_name: "Ashley".to_owned(),
+				pid: 42,
+			}
+		);
+
+		assert_eq!(records[1].id, "win:100");
+		assert_eq!(records[1].title, "Ashley Settings");
+		assert_eq!(records[1].subtitle.as_deref(), Some("Ashley"));
 	}
 
 	#[test]

@@ -75,6 +75,20 @@ private final class WindowFocusExecutor: Sendable {
 			}
 		}
 	}
+
+	func executeOnMain(_ action: @escaping @MainActor () -> Void) {
+		let requestId = latestRequestId.withLock { current -> UInt64 in
+			let next = current &+ 1
+			current = next
+			return next
+		}
+		DispatchQueue.main.async { [latestRequestId] in
+			MainActor.assumeIsolated {
+				guard latestRequestId.withLock({ $0 == requestId }) else { return }
+				action()
+			}
+		}
+	}
 }
 
 /// Thin `@MainActor` coordinator bridging `LauncherSession` (Rust state machine)
@@ -134,6 +148,9 @@ final class LauncherController {
 	var onFooterMenuVisibilityChange: ((Bool) -> Void)?
 	var onSettingsOpen: ((String?) -> Void)?
 	var onSettingsClose: (() -> Void)?
+	var openSelfWindowsProvider: (() -> [SelfWindow])?
+	var focusedSelfWindowIdProvider: (() -> UInt64?)?
+	var onFocusSelfWindow: ((UInt64) -> Bool)?
 	#if DEBUG
 		var onRestartToRelease: ((URL) -> Void)?
 	#endif
@@ -211,6 +228,8 @@ final class LauncherController {
 		let currentInputSource = platformCurrentInputSource()
 		let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 		let ownPid = ProcessInfo.processInfo.processIdentifier
+		let selfWindows = openSelfWindowsSnapshot()
+		let focusedSelfWindowId = (frontmostPid == ownPid) ? focusedSelfWindowIdProvider?() : nil
 
 		windowRefreshGeneration &+= 1
 		let generation = windowRefreshGeneration
@@ -223,11 +242,14 @@ final class LauncherController {
 		pendingShowTask?.cancel()
 
 		let fetchTask = Task.detached(priority: .userInitiated) {
-			platformEnumerateWindows()
+			platformEnumerateWindows(selfWindows: selfWindows)
 		}
 		let focusTask = Task.detached(priority: .userInitiated) { () -> UInt64? in
-			guard let frontmostPid, frontmostPid > 0, frontmostPid != ownPid else {
+			guard let frontmostPid, frontmostPid > 0 else {
 				return nil
+			}
+			if frontmostPid == ownPid {
+				return focusedSelfWindowId
 			}
 			return platformFocusedWindowId(pid: UInt32(frontmostPid))
 		}
@@ -308,7 +330,7 @@ final class LauncherController {
 			quickSwitcherActive = true
 			quickSwitcherPanelShown = viewState.visible
 
-			if let liveIds = platformLiveWindowIds() {
+			if let liveIds = liveWindowIdsIncludingSelf() {
 				dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
 			}
 			dispatch(.windowSwitcherStep(delta: delta, nowSecs: now))
@@ -670,6 +692,18 @@ final class LauncherController {
 			}
 
 		case .focusWindow(let windowId, let pid):
+			if pid == UInt32(ProcessInfo.processInfo.processIdentifier) {
+				// Defer one runloop turn so `Effect::HidePanel` orders `LauncherPanel` out
+				// before activating `SettingsWindow` (including cross-Space switches), while
+				// sharing `WindowFocusExecutor`'s generation counter with external AX focus.
+				windowFocusExecutor.executeOnMain { [weak self] in
+					guard let self else { return }
+					if self.onFocusSelfWindow?(windowId) == true {
+						self.recordWindowFocus(windowId)
+					}
+				}
+				return
+			}
 			// Run Accessibility window-focus IPC off `@MainActor` on a serialized
 			// coalescing queue so `Effect::HidePanel` orders the panel out immediately
 			// and back-to-back blind `Cmd+Tab` switches never race out of order.
@@ -853,7 +887,7 @@ final class LauncherController {
 		}
 		if let freshWindows {
 			dispatch(.windowsUpdated(items: freshWindows, nowSecs: now))
-		} else if let liveIds = platformLiveWindowIds() {
+		} else if let liveIds = liveWindowIdsIncludingSelf() {
 			dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
 		}
 		dispatch(
@@ -865,11 +899,41 @@ final class LauncherController {
 		onPanelVisibilityChange?(true)
 	}
 
+	/// Synchronizes focus MRU and (optionally) the cached window list when an
+	/// Ashley-owned standard window such as Settings opens, focuses, minimizes,
+	/// deminiaturizes, or closes.
+	func handleSelfWindowStateChanged(refreshList: Bool) {
+		windowFocusTracker?.refreshSelfWindowFocus()
+		if refreshList {
+			if let liveIds = liveWindowIdsIncludingSelf() {
+				dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: Self.nowSecs()))
+			}
+			refreshWindows()
+		}
+	}
+
+	private func openSelfWindowsSnapshot() -> [SelfWindow] {
+		openSelfWindowsProvider?() ?? []
+	}
+
+	private func liveWindowIdsIncludingSelf() -> [UInt64]? {
+		guard var liveIds = platformLiveWindowIds() else { return nil }
+		for window in openSelfWindowsSnapshot() where window.windowId != 0 {
+			liveIds.append(window.windowId)
+		}
+		return liveIds
+	}
+
 	private func startWindowFocusTracking() {
 		guard windowFocusTracker == nil else { return }
-		let tracker = WindowFocusTracker { [weak self] windowId in
-			self?.recordWindowFocus(windowId)
-		}
+		let tracker = WindowFocusTracker(
+			focusedSelfWindowId: { [weak self] in
+				self?.focusedSelfWindowIdProvider?()
+			},
+			onFocusedWindowChange: { [weak self] windowId in
+				self?.recordWindowFocus(windowId)
+			}
+		)
 		windowFocusTracker = tracker
 		tracker.start()
 	}
@@ -885,10 +949,11 @@ final class LauncherController {
 	private func refreshWindows() {
 		windowRefreshGeneration &+= 1
 		let generation = windowRefreshGeneration
+		let selfWindows = openSelfWindowsSnapshot()
 		refreshWindowsTask?.cancel()
 		refreshWindowsTask = Task { @MainActor [weak self] in
 			let items = await Task.detached(priority: .userInitiated) {
-				platformEnumerateWindows()
+				platformEnumerateWindows(selfWindows: selfWindows)
 			}.value
 			guard let self, !Task.isCancelled, self.windowRefreshGeneration == generation else {
 				return

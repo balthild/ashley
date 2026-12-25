@@ -18,7 +18,7 @@ use ashley_platform::storage;
 
 use crate::abi::{
 	Config, DictEntry, Effect, ExchangeRates, FilePathMatchResult, IndexRecord, InputEvent,
-	InputSource, PlatformError, StepOutput, ViewState,
+	InputSource, PlatformError, SelfWindow, StepOutput, ViewState,
 };
 
 uniffi::setup_scaffolding!();
@@ -150,18 +150,22 @@ pub fn platform_discover_system_settings() -> Vec<IndexRecord> {
 	}
 }
 
-/// Enumerates currently open user windows on the current OS.
+/// Enumerates currently open user windows on the current OS, optionally merging
+/// explicitly allowlisted Ashley-owned standard windows (such as Settings).
 #[uniffi::export]
-pub fn platform_enumerate_windows() -> Vec<IndexRecord> {
+pub fn platform_enumerate_windows(self_windows: Vec<SelfWindow>) -> Vec<IndexRecord> {
 	#[cfg(target_os = "macos")]
 	{
-		ashley_platform::macos::windows::enumerate_windows()
+		let mapped: Vec<ashley_platform::SelfWindow> =
+			self_windows.into_iter().map(Into::into).collect();
+		ashley_platform::macos::windows::enumerate_windows(&mapped)
 			.into_iter()
 			.map(Into::into)
 			.collect()
 	}
 	#[cfg(not(target_os = "macos"))]
 	{
+		let _ = self_windows;
 		Vec::new()
 	}
 }
