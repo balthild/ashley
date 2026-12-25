@@ -140,20 +140,24 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   Accessibility or Input Monitoring permissions.
 - **Optional `Cmd+Tab` takeover**: Because Carbon cannot intercept macOS Dock's reserved `Cmd+Tab`,
   enabling `general.replace_system_window_switcher` activates `CmdTabInterceptor`, a session-level
-  active `CGEventTap` (`.cgSessionEventTap` / `.headInsertEventTap`, requiring Accessibility) that
-  strictly intercepts `Cmd+Tab` and `Cmd+Shift+Tab` (leaving `Cmd+Option+Tab`, `Cmd+Control+Tab`,
-  and `Cmd+Backtick` untouched) and re-enables itself on both `tapDisabledByTimeout` and
-  `tapDisabledByUserInput`. It tracks hold state synchronously in the tap callback for FIFO
-  confirmation on `Cmd` release and delays showing `LauncherPanel` by 100ms on the initial press
-  (revealing immediately if a second step arrives) so single blind switches complete via a
-  synchronous ~1–2 ms WindowServer snapshot (`platform_quick_window_snapshot` / `WindowsSynced`,
-  which prunes closed windows, calibrates focus via a 15 ms-capped `AXFocusedWindow` probe only on a
-  frontmost mismatch, and backfills strictly verified focused/MRU windows plus allowlisted self
-  windows so unverified layer-0 XPC/view-service helpers never flash into the list) and
-  `WindowFocusExecutor` without flashing UI, while keeping the background full AX refresh running
-  after confirmation so authoritative titles and bilingual aliases settle silently. Under macOS
-  Secure Event Input, the OS bypasses third-party event taps and falls back to the native App
-  Switcher.
+  active `CGEventTap` (`.cgSessionEventTap` / `.headInsertEventTap`, requiring Accessibility) hosted
+  on a dedicated `.userInteractive` background `CFRunLoop` thread (`EventTapThread`, lazily spawned
+  only when enabled) so main-thread layout work cannot trigger `tapDisabledByTimeout`. It strictly
+  intercepts `Cmd+Tab` and `Cmd+Shift+Tab` (leaving `Cmd+Option+Tab`, `Cmd+Control+Tab`, and
+  `Cmd+Backtick` untouched), re-enables itself on both `tapDisabledByTimeout` and
+  `tapDisabledByUserInput`, and listens for `NSWorkspace.didWakeNotification`,
+  `NSWorkspace.screensDidWakeNotification` (with a +3s follow-up check), and
+  `com.apple.screenIsUnlocked` to recover from sleep/lock tap disables and refresh window state. It
+  tracks hold state synchronously in the tap callback for FIFO confirmation on `Cmd` release and
+  delays showing `LauncherPanel` by 100ms on the initial press (revealing immediately if a second
+  step arrives) so single blind switches complete via a synchronous ~1–2 ms WindowServer snapshot
+  (`platform_quick_window_snapshot` / `WindowsSynced`, which prunes closed windows, calibrates focus
+  via a 15 ms-capped `AXFocusedWindow` probe only on a frontmost mismatch, and backfills strictly
+  verified focused/MRU windows plus allowlisted self windows so unverified layer-0 XPC/view-service
+  helpers never flash into the list) and `WindowFocusExecutor` without flashing UI, while keeping
+  the background full AX refresh running after confirmation so authoritative titles and bilingual
+  aliases settle silently. Under macOS Secure Event Input, the OS bypasses third-party event taps
+  and falls back to the native App Switcher.
 
 ### Application and System Settings Discovery
 

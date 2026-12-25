@@ -118,6 +118,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			},
 			onCancel: { [weak self] in
 				self?.controller.cancelQuickWindowSwitcher()
+			},
+			onSystemWakeOrUnlock: { [weak self] in
+				self?.controller.handleSystemWakeOrUnlock()
 			}
 		)
 		self.cmdTabInterceptor = interceptor

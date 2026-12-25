@@ -941,6 +941,14 @@ final class LauncherController {
 		}
 	}
 
+	/// Re-attaches focus tracking and refreshes the open-window catalog after
+	/// system sleep/wake or screen unlock, when macOS may drop observers or
+	/// reconfigure display Spaces.
+	func handleSystemWakeOrUnlock() {
+		windowFocusTracker?.reattachIfNeeded()
+		refreshWindows()
+	}
+
 	private func openSelfWindowsSnapshot() -> [SelfWindow] {
 		openSelfWindowsProvider?() ?? []
 	}

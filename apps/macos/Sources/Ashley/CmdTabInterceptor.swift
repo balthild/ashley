@@ -1,15 +1,75 @@
+import AppKit
 import ApplicationServices
 import Carbon
 import Foundation
 import os
 
-/// Shared state accessed from both the `CGEventTap` callback and `@MainActor`.
+/// Dedicated high-priority background RunLoop thread hosting `CmdTabInterceptor`'s
+/// `CGEventTap` so main-thread UI layout stalls can never trigger `tapDisabledByTimeout`.
+private final class EventTapThread: @unchecked Sendable {
+	private var thread: Thread?
+	private var runLoop: CFRunLoop?
+	private var keepAlivePort: Port?
+
+	func ensureRunLoop() -> CFRunLoop? {
+		if let existing = runLoop {
+			return existing
+		}
+		let ready = DispatchSemaphore(value: 0)
+		let thread = Thread { [weak self] in
+			let current = CFRunLoopGetCurrent()
+			let port = NSMachPort()
+			RunLoop.current.add(port, forMode: .common)
+			self?.keepAlivePort = port
+			self?.runLoop = current
+			ready.signal()
+			CFRunLoopRun()
+		}
+		thread.name = "com.balthild.ashley.cmd-tab-tap"
+		thread.qualityOfService = .userInteractive
+		self.thread = thread
+		thread.start()
+		ready.wait()
+		return runLoop
+	}
+
+	func addSource(_ source: CFRunLoopSource) {
+		guard let runLoop = ensureRunLoop() else { return }
+		CFRunLoopAddSource(runLoop, source, .commonModes)
+		CFRunLoopWakeUp(runLoop)
+	}
+
+	func removeSource(_ source: CFRunLoopSource) {
+		guard let runLoop else { return }
+		CFRunLoopRemoveSource(runLoop, source, .commonModes)
+		CFRunLoopWakeUp(runLoop)
+	}
+
+	func stop() {
+		if let runLoop {
+			CFRunLoopStop(runLoop)
+		}
+		runLoop = nil
+		keepAlivePort = nil
+		thread = nil
+	}
+}
+
+/// Shared state accessed from both the background `CGEventTap` thread and `@MainActor`.
 ///
-/// The tap callback runs on the main runloop, but updates `sessionActive`
-/// synchronously before queuing `@MainActor` handlers so ultra-fast blind
-/// `Cmd+Tab` press-and-release pairs stay strictly FIFO without dropping
-/// the Command-release confirmation.
+/// Updates `sessionActive` synchronously inside the tap callback before queuing
+/// `@MainActor` handlers so ultra-fast blind `Cmd+Tab` press-and-release pairs
+/// stay strictly FIFO without dropping the Command-release confirmation.
 private final class TapSharedState: @unchecked Sendable {
+	private struct SendableMachPort: @unchecked Sendable {
+		let port: CFMachPort
+	}
+
+	private struct LockedState: Sendable {
+		var sessionActive = false
+		var tap: SendableMachPort?
+	}
+
 	private static let relevantModifiers: CGEventFlags = [
 		.maskCommand,
 		.maskShift,
@@ -17,8 +77,7 @@ private final class TapSharedState: @unchecked Sendable {
 		.maskControl,
 	]
 
-	private let lock = OSAllocatedUnfairLock(initialState: false)
-	var tap: CFMachPort?
+	private let lock = OSAllocatedUnfairLock(initialState: LockedState())
 
 	let onStep: @MainActor (Int32) -> Void
 	let onConfirm: @MainActor () -> Void
@@ -35,15 +94,21 @@ private final class TapSharedState: @unchecked Sendable {
 	}
 
 	var isSessionActive: Bool {
-		lock.withLock { $0 }
+		lock.withLock { $0.sessionActive }
 	}
 
 	func setSessionActive(_ active: Bool) {
-		lock.withLock { $0 = active }
+		lock.withLock { $0.sessionActive = active }
+	}
+
+	func setTap(_ tap: CFMachPort?) {
+		let wrapped = tap.map(SendableMachPort.init)
+		lock.withLock { $0.tap = wrapped }
 	}
 
 	func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
 		if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+			let tap = lock.withLock { $0.tap }?.port
 			if let tap {
 				CGEvent.tapEnable(tap: tap, enable: true)
 			}
@@ -54,8 +119,12 @@ private final class TapSharedState: @unchecked Sendable {
 		let mods = flags.intersection(Self.relevantModifiers)
 
 		if type == .flagsChanged {
-			if isSessionActive && !flags.contains(.maskCommand) {
-				setSessionActive(false)
+			let shouldConfirm = lock.withLock { state -> Bool in
+				guard state.sessionActive && !flags.contains(.maskCommand) else { return false }
+				state.sessionActive = false
+				return true
+			}
+			if shouldConfirm {
 				DispatchQueue.main.async { [onConfirm] in
 					MainActor.assumeIsolated {
 						onConfirm()
@@ -165,29 +234,42 @@ private func cmdTabEventTapCallback(
 	return state.handleEvent(type: type, event: event)
 }
 
-/// Active session-level `CGEventTap` that intercepts `Cmd+Tab` / `Cmd+Shift+Tab`
-/// before macOS Dock receives them, enabling hold-to-cycle and fast blind switching.
+/// Active session-level `CGEventTap` hosted on a dedicated background RunLoop
+/// thread that intercepts `Cmd+Tab` / `Cmd+Shift+Tab` before macOS Dock receives
+/// them, enabling hold-to-cycle and fast blind switching.
 ///
-/// Requires Accessibility permission. Under macOS Secure Event Input (for example,
-/// password fields or Terminal Secure Keyboard Entry), the OS automatically bypasses
-/// third-party event taps and falls back to the native App Switcher.
+/// Requires Accessibility permission. Re-enables itself after system sleep/wake
+/// and screen unlock, when macOS commonly disables third-party event taps. Under
+/// macOS Secure Event Input (for example, password fields or Terminal Secure
+/// Keyboard Entry), the OS automatically bypasses third-party event taps and
+/// falls back to the native App Switcher.
 @MainActor
 final class CmdTabInterceptor {
+	private static let wakeRecoveryFollowUpDelay: Duration = .seconds(3)
+
 	private let sharedState: TapSharedState
+	private let onSystemWakeOrUnlock: (@MainActor () -> Void)?
+	private let tapThread = EventTapThread()
 	private var eventTap: CFMachPort?
 	private var runLoopSource: CFRunLoopSource?
+	private var workspaceObservers: [NSObjectProtocol] = []
+	private var distributedObservers: [NSObjectProtocol] = []
+	private var wakeRecoveryTask: Task<Void, Never>?
 	private var isEnabled = false
 
 	init(
 		onStep: @escaping @MainActor (Int32) -> Void,
 		onConfirm: @escaping @MainActor () -> Void,
-		onCancel: @escaping @MainActor () -> Void
+		onCancel: @escaping @MainActor () -> Void,
+		onSystemWakeOrUnlock: (@MainActor () -> Void)? = nil
 	) {
 		self.sharedState = TapSharedState(
 			onStep: onStep,
 			onConfirm: onConfirm,
 			onCancel: onCancel
 		)
+		self.onSystemWakeOrUnlock = onSystemWakeOrUnlock
+		installWakeAndUnlockObservers()
 	}
 
 	/// Enables or disables `Cmd+Tab` interception.
@@ -206,11 +288,18 @@ final class CmdTabInterceptor {
 		}
 	}
 
-	/// Retries starting the event tap when enabled, typically called after
-	/// Accessibility permission is granted at runtime.
+	/// Retries starting or re-enabling the event tap when enabled, typically called
+	/// after Accessibility permission is granted or after wake/unlock.
 	func refreshIfEnabled() {
 		guard isEnabled else { return }
-		_ = startIfNeeded()
+		if let existing = eventTap {
+			if !CGEvent.tapIsEnabled(tap: existing) {
+				sharedState.setSessionActive(false)
+				CGEvent.tapEnable(tap: existing, enable: true)
+			}
+		} else {
+			_ = startIfNeeded()
+		}
 	}
 
 	/// Clears the active `Cmd+Tab` hold state when the session ends outside the
@@ -219,10 +308,61 @@ final class CmdTabInterceptor {
 		sharedState.setSessionActive(false)
 	}
 
-	/// Tears down the event tap completely before app termination.
+	/// Tears down the event tap, wake observers, and background thread before termination.
 	func stop() {
 		isEnabled = false
+		wakeRecoveryTask?.cancel()
+		wakeRecoveryTask = nil
+		for observer in workspaceObservers {
+			NSWorkspace.shared.notificationCenter.removeObserver(observer)
+		}
+		workspaceObservers.removeAll()
+		for observer in distributedObservers {
+			DistributedNotificationCenter.default().removeObserver(observer)
+		}
+		distributedObservers.removeAll()
 		stopTap()
+		tapThread.stop()
+	}
+
+	private func installWakeAndUnlockObservers() {
+		let workspaceCenter = NSWorkspace.shared.notificationCenter
+		let wakeNames: [NSNotification.Name] = [
+			NSWorkspace.didWakeNotification,
+			NSWorkspace.screensDidWakeNotification,
+		]
+		for name in wakeNames {
+			let observer = workspaceCenter.addObserver(forName: name, object: nil, queue: .main) {
+				[weak self] _ in
+				MainActor.assumeIsolated {
+					self?.handleSystemWakeOrUnlock(scheduleFollowUp: true)
+				}
+			}
+			workspaceObservers.append(observer)
+		}
+
+		let unlockObserver = DistributedNotificationCenter.default().addObserver(
+			forName: Notification.Name("com.apple.screenIsUnlocked"),
+			object: nil,
+			queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.handleSystemWakeOrUnlock(scheduleFollowUp: false)
+			}
+		}
+		distributedObservers.append(unlockObserver)
+	}
+
+	private func handleSystemWakeOrUnlock(scheduleFollowUp: Bool) {
+		refreshIfEnabled()
+		onSystemWakeOrUnlock?()
+		guard scheduleFollowUp, isEnabled else { return }
+		wakeRecoveryTask?.cancel()
+		wakeRecoveryTask = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: Self.wakeRecoveryFollowUpDelay)
+			guard let self, !Task.isCancelled else { return }
+			self.refreshIfEnabled()
+		}
 	}
 
 	private func startIfNeeded() -> Bool {
@@ -255,10 +395,10 @@ final class CmdTabInterceptor {
 			return false
 		}
 
-		sharedState.tap = tap
+		sharedState.setTap(tap)
 		eventTap = tap
 		runLoopSource = source
-		CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+		tapThread.addSource(source)
 		CGEvent.tapEnable(tap: tap, enable: true)
 		return true
 	}
@@ -266,7 +406,7 @@ final class CmdTabInterceptor {
 	private func stopTap() {
 		sharedState.setSessionActive(false)
 		if let source = runLoopSource {
-			CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+			tapThread.removeSource(source)
 			runLoopSource = nil
 		}
 		if let tap = eventTap {
@@ -274,6 +414,6 @@ final class CmdTabInterceptor {
 			CFMachPortInvalidate(tap)
 			eventTap = nil
 		}
-		sharedState.tap = nil
+		sharedState.setTap(nil)
 	}
 }
