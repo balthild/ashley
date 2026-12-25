@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	private var localClickMonitor: Any?
 	private var workspaceActivationObserver: NSObjectProtocol?
 	private var workspaceSpaceObserver: NSObjectProtocol?
+	private var outsideMonitoringGeneration: UInt64 = 0
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		NSApp.setActivationPolicy(.accessory)
@@ -30,15 +31,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 		controller.onPanelVisibilityChange = { [weak self] visible in
 			guard let self, let panel = self.panel else { return }
+			self.outsideMonitoringGeneration &+= 1
+			let generation = self.outsideMonitoringGeneration
 			if visible {
 				panel.showOnCursorScreen(
 					for: self.controller.viewState,
 					config: self.controller.config
 				)
-				self.startOutsideDismissMonitoring()
+				// Defer global monitor registration off the initial presentation frame so
+				// HIToolbox `SyncEventMonitorMask` IPC does not stall `showOnCursorScreen`.
+				DispatchQueue.main.async { [weak self] in
+					guard let self,
+						self.outsideMonitoringGeneration == generation,
+						self.controller.viewState.visible
+					else {
+						return
+					}
+					self.startOutsideDismissMonitoring()
+				}
 			} else {
-				self.stopOutsideDismissMonitoring()
 				panel.hidePanel()
+				// Defer global monitor teardown by one runloop turn alongside `hidePanel`'s
+				// deferred input-context teardown so `orderOut(nil)` commits immediately.
+				DispatchQueue.main.async { [weak self] in
+					guard let self,
+						self.outsideMonitoringGeneration == generation,
+						!self.controller.viewState.visible
+					else {
+						return
+					}
+					self.stopOutsideDismissMonitoring()
+				}
 			}
 		}
 
@@ -133,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
+		outsideMonitoringGeneration &+= 1
 		stopOutsideDismissMonitoring()
 		controller.stopMonitoring()
 		if controller.viewState.visible {
@@ -185,6 +209,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	}
 
 	private func startOutsideDismissMonitoring() {
+		if globalClickMonitor != nil,
+			localClickMonitor != nil,
+			workspaceActivationObserver != nil,
+			workspaceSpaceObserver != nil
+		{
+			return
+		}
 		stopOutsideDismissMonitoring()
 
 		// `.nonactivatingPanel` in an inactive `.accessory` app does not reliably receive

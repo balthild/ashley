@@ -1,18 +1,7 @@
 # Roadmap and Deferred Work
 
-Unimplemented roadmap items, planned performance optimizations, and deferred features. Implemented
-architecture and macOS platform details live in [architecture.md](architecture.md) and
-[macos.md](macos.md).
-
-## Performance Optimizations
-
-### macOS Shell, Window Snapshot, and Discovery
-
-- **Outside-click global monitor setup (`apps/macos/Sources/Ashley/AshleyApp.swift`)**: Defer
-  `startOutsideDismissMonitoring()` (`NSEvent.addGlobalMonitorForEvents`, which performs synchronous
-  HIToolbox `SyncEventMonitorMask` / `SLSNewConnection` WindowServer IPC on `@MainActor`) until the
-  runloop turn after `showOnCursorScreen` (or retain a lightweight click-only monitor gated on panel
-  visibility) so monitor registration stays off the initial presentation frame.
+Unimplemented roadmap items and deferred features. Implemented architecture and macOS platform
+details live in [architecture.md](architecture.md) and [macos.md](macos.md).
 
 ## Windows Support
 
