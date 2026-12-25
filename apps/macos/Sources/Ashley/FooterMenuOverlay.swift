@@ -67,8 +67,8 @@ final class FooterMenuState {
 @MainActor
 final class FooterMenuPanel: NSPanel {
 	static let menuWidth: CGFloat = 196
-	private static let leadingInset: CGFloat = 10
-	private static let bottomInset: CGFloat = 38
+	private static let leadingInset: CGFloat = 8
+	private static let bottomInset: CGFloat = LauncherPanel.footerBarHeight + 1 + 8
 	private static let estimatedHeight: CGFloat = 113
 
 	private let menuState = FooterMenuState()
