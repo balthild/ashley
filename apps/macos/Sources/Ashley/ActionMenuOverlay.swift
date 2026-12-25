@@ -20,8 +20,8 @@ final class ActionMenuPanel: NSPanel {
 	static let filterBarHeight: CGFloat = 32
 	private static let dividerHeight: CGFloat = 1
 	private static let emptyListHeight: CGFloat = 52
-	private static let trailingInset: CGFloat = 8
-	private static let bottomInset: CGFloat = LauncherPanel.footerBarHeight + 1 + 8
+	private static let trailingInset: CGFloat = 6
+	private static let bottomInset: CGFloat = LauncherPanel.footerBarHeight + 1 + 6
 
 	private weak var anchorParent: LauncherPanel?
 	private var currentLayoutKey: ActionMenuLayoutKey?

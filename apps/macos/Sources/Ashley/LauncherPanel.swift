@@ -9,7 +9,7 @@ final class LauncherPanel: NSPanel {
 	private static let topAnchorRatio: CGFloat = 0.22
 
 	static let searchBarHeight: CGFloat = 60
-	static let footerBarHeight: CGFloat = 32
+	static let footerBarHeight: CGFloat = 36
 	private static let chromeDividerHeight: CGFloat = 2
 	private static let emptyListHeight: CGFloat = 100
 	private static let maxExpandedListHeight: CGFloat = 440

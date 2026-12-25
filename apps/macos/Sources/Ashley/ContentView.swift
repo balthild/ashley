@@ -203,7 +203,7 @@ struct ContentView: View {
 					}
 				}
 			}
-			.padding(.horizontal, 8)
+			.padding(.horizontal, 6)
 			.frame(height: LauncherPanel.footerBarHeight)
 		}
 		.background(PanelPalette.footerFill)
