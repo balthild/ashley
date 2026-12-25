@@ -332,6 +332,7 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 		.split_whitespace()
 		.map(|t| t.to_lowercase())
 		.collect();
+	let query_is_ascii = query_tokens.iter().all(|t| t.is_ascii());
 	let include_hidden = trimmed.starts_with('.');
 	let excluded: Vec<String> = request
 		.excluded_paths
@@ -395,7 +396,7 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 				continue;
 			};
 
-			if !passes_prefilter(file_name, path, &query_tokens) {
+			if !passes_prefilter(file_name, &query_tokens, query_is_ascii) {
 				continue;
 			}
 
@@ -426,31 +427,37 @@ fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
 	PathBuf::from(raw)
 }
 
-fn passes_prefilter(file_name: &str, path: &Path, query_tokens: &[String]) -> bool {
-	// Always pass non-ASCII filenames when the query is ASCII so pinyin matching
-	// in `ashley-core` can evaluate Han characters without dropping them here.
-	let query_is_ascii = query_tokens.iter().all(|t| t.is_ascii());
-	if query_is_ascii && !file_name.is_ascii() {
-		return true;
+fn passes_prefilter(file_name: &str, query_tokens: &[String], query_is_ascii: bool) -> bool {
+	if query_is_ascii {
+		// Always pass non-ASCII filenames when the query is ASCII so pinyin matching
+		// in `ashley-core` can evaluate Han characters without dropping them here.
+		if !file_name.is_ascii() {
+			return true;
+		}
+		let name_bytes = file_name.as_bytes();
+		return query_tokens
+			.iter()
+			.all(|tok| is_ascii_subsequence_ignore_case(tok.as_bytes(), name_bytes));
 	}
 
-	let lower_name = file_name.to_lowercase();
-	if query_tokens
-		.iter()
-		.all(|tok| is_subsequence(tok, &lower_name))
-	{
-		return true;
-	}
-
-	let lower_path = path.to_string_lossy().to_lowercase();
 	query_tokens
 		.iter()
-		.all(|tok| is_subsequence(tok, &lower_path))
+		.all(|tok| is_subsequence_ignore_case(tok, file_name))
 }
 
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
-	let mut h_chars = haystack.chars();
-	for n in needle.chars() {
+fn is_ascii_subsequence_ignore_case(lower_needle: &[u8], haystack: &[u8]) -> bool {
+	let mut h_bytes = haystack.iter();
+	for &n in lower_needle {
+		if !h_bytes.any(|&h| h.to_ascii_lowercase() == n) {
+			return false;
+		}
+	}
+	true
+}
+
+fn is_subsequence_ignore_case(lower_needle: &str, haystack: &str) -> bool {
+	let mut h_chars = haystack.chars().flat_map(char::to_lowercase);
+	for n in lower_needle.chars() {
 		if !h_chars.any(|h| h == n) {
 			return false;
 		}
@@ -570,6 +577,32 @@ mod tests {
 			limit: 10,
 		});
 		assert!(results.iter().any(|r| r.title == "files.rs"));
+	}
+
+	#[test]
+	fn prefilter_matches_filename_only_and_retains_non_ascii_for_pinyin() {
+		let root = unique_temp_dir("prefilter");
+		let parent = root.join("alpha_parent");
+		std::fs::create_dir_all(&parent).unwrap();
+		std::fs::write(parent.join("notes.txt"), "hi").unwrap();
+		std::fs::write(parent.join("AlphaReport.md"), "hi").unwrap();
+		std::fs::write(parent.join("设计文档.md"), "hi").unwrap();
+
+		let results = search_files(&FileSearchRequest {
+			query: "alp".into(),
+			paths: vec![root.to_string_lossy().into_owned()],
+			excluded_paths: Vec::new(),
+			limit: 10,
+		});
+		let titles: Vec<&str> = results.iter().map(|r| r.title.as_str()).collect();
+		assert!(titles.contains(&"AlphaReport.md"));
+		assert!(titles.contains(&"alpha_parent"));
+		// Non-ASCII filenames still pass ASCII queries for downstream pinyin matching.
+		assert!(titles.contains(&"设计文档.md"));
+		// Files matching only via a parent directory name are excluded.
+		assert!(!titles.contains(&"notes.txt"));
+
+		let _ = std::fs::remove_dir_all(&root);
 	}
 
 	#[test]

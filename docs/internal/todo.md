@@ -42,12 +42,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
 
 ### Matching, State Machine, File Search, and Storage
 
-- **File search prefilter alignment (`crates/ashley-platform/src/files.rs`)**: Remove the full-path
-  `path.to_string_lossy().to_lowercase()` subsequence fallback in `passes_prefilter`, which
-  allocates lowercased full-path strings across up to `25,000` non-matching entries and fills the
-  candidate cap with parent-directory matches that `SearchIndex::rank_files` discards (because
-  `rank_files` scores `title` only). Use allocation-free case-insensitive ASCII subsequence matching
-  on `file_name`.
 - **Compact JSON persistence (`crates/ashley-platform/src/storage.rs`)**: Serialize machine-managed
   JSON files (`frecency.json`, `history.json`, `exchange_rates.json`) with compact
   `serde_json::to_vec` instead of `to_string_pretty`, keeping pretty formatting exclusively for
