@@ -9,7 +9,7 @@
 //! (`AXMain` + `AXRaise`).
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, OsStr, c_int, c_void};
+use std::ffi::{OsStr, c_int, c_void};
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -1952,29 +1952,25 @@ fn cf_dict_bounds_size(dict: &CFDictionary, key: &CFString) -> Option<(f64, f64)
 	Some((width, height))
 }
 
-/// Converts a `CFString` into an owned UTF-8 `String` without `Display::fmt`'s
-/// incremental reallocations.
+/// Converts an immutable `CFString` snapshot into an owned UTF-8 `String`
+/// without `Display::fmt`'s 32-byte loop and incremental reallocations.
 ///
-/// Tries `CFStringGetCStringPtr(kCFStringEncodingUTF8)` first and falls back to
-/// a stack buffer (for short strings) or a single pre-sized `CFStringGetBytes`
-/// allocation.
+/// Uses `CFString::as_str_unchecked` (`CFStringGetCStringPtr(EncodingASCII)` +
+/// exact length) on the fast path, and falls back to a 512-byte stack buffer or
+/// a single pre-sized `CFStringGetBytes` allocation for non-ASCII strings.
 fn cf_string_to_string(cf_str: &CFString) -> String {
 	let len = cf_str.length();
 	if len <= 0 {
 		return String::new();
 	}
-	let encoding = CFStringBuiltInEncodings::EncodingUTF8.0;
-	let ptr = cf_str.c_string_ptr(encoding);
-	if !ptr.is_null() {
-		// SAFETY: `CFStringGetCStringPtr` returns a NUL-terminated UTF-8 buffer
-		// valid for the lifetime of `cf_str`. Comparing byte length against UTF-16
-		// code-unit count ensures an interior NUL did not truncate the string.
-		if let Ok(s) = unsafe { CStr::from_ptr(ptr) }.to_str()
-			&& s.len() >= len as usize
-		{
-			return s.to_owned();
-		}
+	// SAFETY: Callers only pass immutable `CFString` values freshly copied from
+	// WindowServer snapshots or Accessibility IPC, and `to_owned()` copies the
+	// bytes immediately without invoking any callback that could mutate `cf_str`.
+	if let Some(s) = unsafe { cf_str.as_str_unchecked() } {
+		return s.to_owned();
 	}
+
+	let encoding = CFStringBuiltInEncodings::EncodingUTF8.0;
 
 	let range = CFRange {
 		location: 0,
@@ -2115,6 +2111,8 @@ mod tests {
 		for sample in [
 			"",
 			"Finder",
+			"a\0aaaaaaaaaaaaaaaa",
+			"中中\0a",
 			"访达 — 桌面",
 			"🚀 Emoji + 中文 + ASCII",
 			&"长标题测试 ".repeat(120),
