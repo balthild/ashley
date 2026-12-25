@@ -205,6 +205,9 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `kAXMainWindowChangedNotification`, and `kAXWindowCreatedNotification`) attached only to the
   frontmost PID on a coalesced serial queue (re-probing focus once attached to catch newly launched
   apps whose first window appears after activation) so typing and tab switches produce zero wakeups.
+  Intra-app `AXObserver` callbacks coalesce behind a 60ms quiet settle window so multi-window raise
+  bursts commit only their final resting window to MRU instead of scrambling order with intermediate
+  siblings, while cross-app activations and Space transitions probe immediately.
   `focused_window_id_for_pid` reads `AXFocusedWindow` (rejecting non-window/non-sheet roles and
   negative desktop `kCGWindowLayer` so Finder Desktop resolves to `None`, while resolving modal
   sheets, untitled/child dialogs, and helper panels back to their parent `AXWindow` or

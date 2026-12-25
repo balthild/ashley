@@ -60,6 +60,9 @@ private func axWindowFocusCallback(
 final class WindowFocusTracker {
 	/// Bounds `AXObserverAddNotification` IPC against hung applications.
 	private nonisolated static let axObserverTimeoutSecs: Float = 0.2
+	/// Quiet window for collapsing multi-window raise bursts inside one process
+	/// (for example, an app briefly focusing each sibling window ~29 ms apart).
+	private static let intraAppSettleDelay: Duration = .milliseconds(60)
 
 	private let ownPid: pid_t = ProcessInfo.processInfo.processIdentifier
 	private let workerQueue = DispatchQueue(
@@ -71,6 +74,7 @@ final class WindowFocusTracker {
 
 	private var workspaceObservers: [NSObjectProtocol] = []
 	private var activeObserver: PreparedObserver?
+	private var settleTask: Task<Void, Never>?
 	private var observerGeneration: UInt64 = 0
 	private var queryGeneration: UInt64 = 0
 	private var started = false
@@ -125,6 +129,8 @@ final class WindowFocusTracker {
 			NSWorkspace.shared.notificationCenter.removeObserver(observer)
 		}
 		workspaceObservers.removeAll()
+		settleTask?.cancel()
+		settleTask = nil
 		detachAXObserver()
 		queryGeneration &+= 1
 	}
@@ -142,6 +148,8 @@ final class WindowFocusTracker {
 	/// when they open, focus, minimize, deminiaturize, or close.
 	func refreshSelfWindowFocus() {
 		guard started else { return }
+		settleTask?.cancel()
+		settleTask = nil
 		let currentPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 		if currentPid == ownPid {
 			detachAXObserver()
@@ -157,11 +165,23 @@ final class WindowFocusTracker {
 
 	fileprivate func handleAXFocusNotification(for pid: pid_t) {
 		guard started, activeObserver?.pid == pid else { return }
-		refreshFocusedWindow(for: pid)
+		// Collapse rapid intra-app window-raise bursts so only the final resting
+		// window commits to MRU instead of scrambling order with intermediate siblings.
+		settleTask?.cancel()
+		settleTask = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: Self.intraAppSettleDelay)
+			guard let self, !Task.isCancelled, self.started, self.activeObserver?.pid == pid else {
+				return
+			}
+			self.settleTask = nil
+			self.refreshFocusedWindow(for: pid)
+		}
 	}
 
 	private func handleFrontmostAppChanged(pid: pid_t?) {
 		guard started else { return }
+		settleTask?.cancel()
+		settleTask = nil
 		let resolvedPid = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
 		attachAXObserverIfTrusted(for: resolvedPid)
 		refreshFocusedWindow(for: resolvedPid)
@@ -169,6 +189,8 @@ final class WindowFocusTracker {
 
 	private func handleSpaceChanged() {
 		guard started else { return }
+		settleTask?.cancel()
+		settleTask = nil
 		let currentPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 		if currentPid != activeObserver?.pid {
 			attachAXObserverIfTrusted(for: currentPid)
