@@ -25,14 +25,14 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "ashley-calc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ashley-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ashley-calc",
  "ashley-dict",
@@ -42,14 +42,14 @@ dependencies = [
 
 [[package]]
 name = "ashley-dict"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ashley-ffi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ashley-core",
  "ashley-platform",
@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "ashley-match"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nucleo-matcher",
  "pinyin",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "ashley-platform"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ashley-core",
  "ashley-dict",
