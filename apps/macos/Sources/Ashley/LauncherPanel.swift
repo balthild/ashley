@@ -30,6 +30,7 @@ final class LauncherPanel: NSPanel {
 	private var latestReportedListMeasurement: (key: ListLayoutKey, height: CGFloat)?
 
 	private var pendingAsyncResizeTarget: NSSize?
+	private var visibilityGeneration: UInt64 = 0
 
 	init(controller: LauncherController) {
 		self.controller = controller
@@ -118,6 +119,10 @@ final class LauncherPanel: NSPanel {
 	}
 
 	/// Hides both child menu panels and the launcher panel itself.
+	///
+	/// Defers input-context dismissal (`discardMarkedText` / `makeFirstResponder(nil)`)
+	/// by one runloop turn so CoreAnimation commits `orderOut(nil)` immediately without
+	/// blocking behind synchronous `IMKServer` XPC deactivation.
 	func hidePanel() {
 		actionMenuPanel.dismiss(from: self)
 		footerMenuPanel.dismiss(from: self)
@@ -125,13 +130,16 @@ final class LauncherPanel: NSPanel {
 		currentListLayoutKey = nil
 		measuredListHeight = nil
 		currentEstimatedListHeight = 0
+		visibilityGeneration &+= 1
+		let generation = visibilityGeneration
 		orderOut(nil)
-		// Discard uncommitted CJK IME marked text and end editing so stale composition
-		// cannot linger in `SearchField` or emit a late `queryChanged` after hide.
-		if let editor = firstResponder as? NSTextView {
-			editor.inputContext?.discardMarkedText()
+		DispatchQueue.main.async { [weak self] in
+			guard let self, self.visibilityGeneration == generation, !self.isVisible else { return }
+			if let editor = self.firstResponder as? NSTextView {
+				editor.inputContext?.discardMarkedText()
+			}
+			self.makeFirstResponder(nil)
 		}
-		makeFirstResponder(nil)
 	}
 
 	/// Computes the panel origin horizontally centered on the screen containing
@@ -293,6 +301,7 @@ final class LauncherPanel: NSPanel {
 	/// Sizes and positions the panel on the cursor's screen in a single frame
 	/// update, flushes SwiftUI drawing, and makes it key.
 	func showOnCursorScreen(for viewState: ViewState, config: Config) {
+		visibilityGeneration &+= 1
 		updateLayoutMetrics(for: viewState, config: config)
 		let targetSize = resolvedPanelSize()
 		if let targetOrigin = cursorScreenOrigin(for: targetSize) {
@@ -319,6 +328,11 @@ final class LauncherPanel: NSPanel {
 			guard let self else { return event }
 			if self.footerMenuPanel.isKeyWindow {
 				return self.handleFooterMenuKeyDown(event)
+			}
+			// Discard stray keystrokes delivered to our panel during the dismissal turn
+			// before the deferred field-editor teardown finishes.
+			if event.window === self && !self.controller.viewState.visible {
+				return nil
 			}
 			let activeWindow: NSWindow? =
 				if self.isKeyWindow {

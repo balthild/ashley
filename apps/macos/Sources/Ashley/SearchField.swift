@@ -48,7 +48,11 @@ struct SearchField: NSViewRepresentable {
 		}
 
 		let isComposing = (nsView.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
-		if !isComposing && nsView.stringValue != text {
+		// Avoid mutating a live field editor while the panel is already hidden: mutating
+		// `stringValue` on a first-responder text field synchronously deactivates the IME
+		// input context (`IMKServer` XPC) during the dismissal commit turn.
+		let deferHiddenClear = nsView.window?.isVisible == false && nsView.currentEditor() != nil
+		if !isComposing && !deferHiddenClear && nsView.stringValue != text {
 			nsView.stringValue = text
 			if let editor = nsView.currentEditor() as? NSTextView {
 				let end = (text as NSString).length

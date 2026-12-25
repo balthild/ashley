@@ -88,9 +88,12 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `NSViewRepresentable` so `control(_:textView:doCommandBy:)` inspects `NSTextView.hasMarkedText()`
   before intercepting `Up`, `Down`, `Return`, `Tab`, `Escape`, or empty-input `Backspace`.
   `LauncherPanel`'s local key monitor likewise checks `hasMarkedText()` before intercepting modifier
-  shortcuts (`Cmd+K`, `Ctrl+N`/`P`, `Cmd+,`, `Cmd+Return`, `Cmd+Shift+C`), and panel dismissal calls
-  `discardMarkedText()` before clearing first responder so uncommitted CJK composition never leaks
-  across sessions.
+  shortcuts (`Cmd+K`, `Ctrl+N`/`P`, `Cmd+,`, `Cmd+Return`, `Cmd+Shift+C`) and discards stray keys
+  reaching the panel after dismissal starts. On panel dismissal, `LauncherPanel.hidePanel()` calls
+  `orderOut(nil)` immediately and defers `discardMarkedText()` + `makeFirstResponder(nil)` by one
+  runloop turn (while `SearchField.updateNSView` skips mutating `stringValue` on a hidden live field
+  editor), because tearing down an active `NSTextInputContext` triggers synchronous `IMKServer` XPC
+  that can otherwise stall CoreAnimation from committing `orderOut(nil)`.
 - **Carbon TIS input source switching**: `ashley-platform::macos::input_source` executes
   `Effect::SelectInputSource` and `Effect::RestoreInputSource` synchronously on `@MainActor` via
   Carbon TIS (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`,
