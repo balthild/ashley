@@ -66,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			self?.destroySettingsWindow()
 		}
 
+		#if DEBUG
+			controller.onRestartToRelease = { [weak self] targetURL in
+				self?.restartToRelease(at: targetURL)
+			}
+		#endif
+
 		let manager = HotKeyManager { [weak self] in
 			self?.controller.togglePanel()
 		}
@@ -571,6 +577,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	@objc private func handleQuitMenuItem() {
 		NSApp.terminate(nil)
 	}
+
+	#if DEBUG
+		private func restartToRelease(at targetURL: URL) {
+			controller.hidePanel()
+			hotKeyManager?.unregister()
+
+			let openConfig = NSWorkspace.OpenConfiguration()
+			// Launch a separate instance because the installed Release bundle shares
+			// `com.balthild.ashley` with the currently running Debug process.
+			openConfig.createsNewApplicationInstance = true
+			NSWorkspace.shared.openApplication(at: targetURL, configuration: openConfig) {
+				[weak self] _, error in
+				Task { @MainActor [weak self] in
+					guard let self else { return }
+					if error != nil {
+						_ = self.hotKeyManager?.register(spec: self.controller.config.hotkey)
+						NSSound.beep()
+					} else {
+						NSApp.terminate(nil)
+					}
+				}
+			}
+		}
+	#endif
 }
 
 @main

@@ -8,6 +8,9 @@ enum FooterMenuItem: Int, CaseIterable, Identifiable {
 	case settings
 	case about
 	case quit
+	#if DEBUG
+		case restartToRelease
+	#endif
 
 	var id: Int { rawValue }
 
@@ -16,6 +19,9 @@ enum FooterMenuItem: Int, CaseIterable, Identifiable {
 		case .settings: return "Settings"
 		case .about: return "About"
 		case .quit: return "Quit Ashley"
+		#if DEBUG
+			case .restartToRelease: return "Restart to Release"
+		#endif
 		}
 	}
 
@@ -24,6 +30,9 @@ enum FooterMenuItem: Int, CaseIterable, Identifiable {
 		case .settings: return "gearshape"
 		case .about: return "info.circle"
 		case .quit: return "power"
+		#if DEBUG
+			case .restartToRelease: return "arrow.clockwise"
+		#endif
 		}
 	}
 
@@ -31,19 +40,120 @@ enum FooterMenuItem: Int, CaseIterable, Identifiable {
 		switch self {
 		case .settings: return "⌘,"
 		case .about, .quit: return nil
+		#if DEBUG
+			case .restartToRelease: return nil
+		#endif
 		}
 	}
 
-	var destructive: Bool {
-		self == .quit
+	var iconColor: Color {
+		switch self {
+		case .settings, .about: return PanelPalette.icon
+		case .quit: return .red
+		#if DEBUG
+			case .restartToRelease: return .orange
+		#endif
+		}
+	}
+
+	var titleColor: Color {
+		switch self {
+		case .settings, .about: return .primary
+		case .quit: return .red
+		#if DEBUG
+			case .restartToRelease: return .orange
+		#endif
+		}
 	}
 }
+
+#if DEBUG
+	/// Locates an installed `com.balthild.ashley` app bundle at a different path
+	/// from the running Debug process so developers can quickly switch back to Release.
+	enum ReleaseAppLocator {
+		private static let bundleIdentifier = "com.balthild.ashley"
+
+		static func installedReleaseURL() -> URL? {
+			let fileManager = FileManager.default
+			let selfURL = normalizedURL(Bundle.main.bundleURL)
+			let homeApplications = fileManager.homeDirectoryForCurrentUser
+				.appendingPathComponent("Applications", isDirectory: true)
+				.standardizedFileURL
+				.resolvingSymlinksInPath()
+			let systemApplications = URL(fileURLWithPath: "/Applications", isDirectory: true)
+				.standardizedFileURL
+				.resolvingSymlinksInPath()
+
+			var seenPaths = Set<String>()
+			var candidates: [URL] = []
+
+			func appendIfValid(_ rawURL: URL) {
+				let resolved = normalizedURL(rawURL)
+				let path = resolved.path
+				guard path != selfURL.path, seenPaths.insert(path).inserted else { return }
+				guard !isInTrash(resolved, fileManager: fileManager) else { return }
+				guard fileManager.fileExists(atPath: path) else { return }
+				guard Bundle(url: resolved)?.bundleIdentifier == bundleIdentifier else { return }
+				candidates.append(resolved)
+			}
+
+			// Prefer standard install locations even before LaunchServices finishes indexing them.
+			appendIfValid(systemApplications.appendingPathComponent("Ashley.app", isDirectory: true))
+			appendIfValid(homeApplications.appendingPathComponent("Ashley.app", isDirectory: true))
+
+			for registeredURL in NSWorkspace.shared.urlsForApplications(
+				withBundleIdentifier: bundleIdentifier
+			) {
+				appendIfValid(registeredURL)
+			}
+
+			return candidates.first {
+				isUnder($0, directory: systemApplications) || isUnder($0, directory: homeApplications)
+			} ?? candidates.first
+		}
+
+		private static func normalizedURL(_ url: URL) -> URL {
+			url.standardizedFileURL.resolvingSymlinksInPath()
+		}
+
+		private static func isUnder(_ url: URL, directory: URL) -> Bool {
+			let prefix = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+			return url.path.hasPrefix(prefix)
+		}
+
+		private static func isInTrash(_ url: URL, fileManager: FileManager) -> Bool {
+			if let trashURL = try? fileManager.url(
+				for: .trashDirectory,
+				in: .userDomainMask,
+				appropriateFor: url,
+				create: false
+			) {
+				if isUnder(url, directory: normalizedURL(trashURL)) {
+					return true
+				}
+			}
+			return url.pathComponents.contains(".Trash")
+		}
+	}
+#endif
 
 @MainActor
 @Observable
 final class FooterMenuState {
 	var selectedItem: FooterMenuItem?
 	private(set) var presentationID: UInt64 = 0
+	#if DEBUG
+		var releaseAppURL: URL?
+	#endif
+
+	var visibleItems: [FooterMenuItem] {
+		#if DEBUG
+			if releaseAppURL != nil {
+				return [.settings, .about, .quit, .restartToRelease]
+			}
+		#endif
+		return [.settings, .about, .quit]
+	}
 
 	func reset() {
 		selectedItem = nil
@@ -51,7 +161,7 @@ final class FooterMenuState {
 	}
 
 	func moveSelection(delta: Int) {
-		let items = FooterMenuItem.allCases
+		let items = visibleItems
 		guard !items.isEmpty else { return }
 		guard let current = selectedItem, let index = items.firstIndex(of: current) else {
 			selectedItem = delta >= 0 ? items.first : items.last
@@ -145,6 +255,13 @@ final class FooterMenuPanel: NSPanel {
 	/// Presents the floating menu anchored to the bottom-left of `parent`, above the footer bar.
 	func present(attachedTo parent: LauncherPanel) {
 		anchorParent = parent
+		#if DEBUG
+			let nextReleaseURL = ReleaseAppLocator.installedReleaseURL()
+			if (menuState.releaseAppURL == nil) != (nextReleaseURL == nil) {
+				measuredHeight = nil
+			}
+			menuState.releaseAppURL = nextReleaseURL
+		#endif
 		menuState.reset()
 		pendingAsyncResizeHeight = nil
 		applyAnchoredFrame(relativeTo: parent, height: resolvedHeight())
@@ -209,7 +326,12 @@ final class FooterMenuPanel: NSPanel {
 	}
 
 	private func resolvedHeight() -> CGFloat {
-		ceil(measuredHeight ?? Self.estimatedHeight)
+		#if DEBUG
+			let fallbackHeight: CGFloat = menuState.releaseAppURL != nil ? 143 : Self.estimatedHeight
+		#else
+			let fallbackHeight: CGFloat = Self.estimatedHeight
+		#endif
+		return ceil(measuredHeight ?? fallbackHeight)
 	}
 
 	private func applyAnchoredFrame(relativeTo parent: LauncherPanel, height: CGFloat) {
@@ -252,6 +374,12 @@ struct FooterMenuOverlay: View {
 				.padding(.vertical, 3)
 
 			menuRow(.quit)
+
+			#if DEBUG
+				if state.releaseAppURL != nil {
+					menuRow(.restartToRelease)
+				}
+			#endif
 		}
 		.padding(6)
 		.frame(maxWidth: .infinity, alignment: .top)
@@ -273,12 +401,12 @@ struct FooterMenuOverlay: View {
 		return HStack(spacing: 8) {
 			Image(systemName: item.symbolName)
 				.font(.system(size: 13, weight: .medium))
-				.foregroundStyle(item.destructive ? Color.red : PanelPalette.icon)
+				.foregroundStyle(item.iconColor)
 				.frame(width: 16, alignment: .center)
 
 			Text(item.title)
 				.font(.system(size: 13, weight: isSelected ? .medium : .regular))
-				.foregroundStyle(item.destructive ? Color.red : Color.primary)
+				.foregroundStyle(item.titleColor)
 				.lineLimit(1)
 
 			Spacer(minLength: 12)

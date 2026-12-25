@@ -86,6 +86,9 @@ final class LauncherController {
 	var onFooterMenuVisibilityChange: ((Bool) -> Void)?
 	var onSettingsOpen: ((String?) -> Void)?
 	var onSettingsClose: (() -> Void)?
+	#if DEBUG
+		var onRestartToRelease: ((URL) -> Void)?
+	#endif
 
 	init(session: LauncherSession = LauncherSession.openPersisted()) {
 		self.session = session
@@ -295,6 +298,12 @@ final class LauncherController {
 			openSettings(group: "about", hideLauncher: true)
 		case .quit:
 			NSApp.terminate(nil)
+		#if DEBUG
+			case .restartToRelease:
+				if let targetURL = ReleaseAppLocator.installedReleaseURL() {
+					onRestartToRelease?(targetURL)
+				}
+		#endif
 		}
 	}
 
