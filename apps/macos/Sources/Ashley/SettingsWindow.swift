@@ -883,6 +883,7 @@ private struct StringListTable: View {
 					actions: TableActions(
 						addHelp: "Add entry",
 						removeHelp: "Remove selected entry",
+						focusScope: focusScope,
 						onAdd: startAdding,
 						selection: .constant(nil),
 						onRemove: { _ in }
@@ -903,8 +904,8 @@ private struct StringListTable: View {
 							InlineTableTextField(
 								placeholder: "New entry…",
 								accessibilityLabel: "New entry",
-								onCommit: { text in
-									commitDraft(id: id, text: text)
+								onCommit: { text, reason in
+									commitDraft(id: id, text: text, reason: reason)
 								},
 								onCancel: {
 									cancelDraft(id: id)
@@ -971,41 +972,110 @@ private struct StringListTable: View {
 
 	private func startAdding() {
 		guard draftID == nil else { return }
+		focusScope.pendingFocusAddButton = false
+		focusScope.pendingFocusIgnoredButton = nil
 		let id = UUID()
 		draftID = id
 		selectedRowID = .draft(id)
 	}
 
-	private func commitDraft(id: UUID, text: String) {
+	private func commitDraft(id: UUID, text: String, reason: DraftCommitReason) {
 		guard draftID == id else { return }
+		let tableView = focusScope.tableView
+		let settingsWindow = tableView?.window as? SettingsWindow
 		draftID = nil
-		if selectedRowID == .draft(id) {
-			selectedRowID = nil
-		}
+
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard !trimmed.isEmpty else { return }
 		var next = values
-		if !next.contains(trimmed) {
-			next.append(trimmed)
-			onUpdate(next)
+		var savedIndex: Int?
+		if !trimmed.isEmpty {
+			if let existingIndex = next.firstIndex(of: trimmed) {
+				savedIndex = existingIndex
+			} else {
+				next.append(trimmed)
+				savedIndex = next.count - 1
+				onUpdate(next)
+			}
+		}
+
+		switch reason {
+		case .returnKey:
+			if let savedIndex {
+				selectedRowID = .saved(savedIndex)
+				lastSelectedIndex = savedIndex
+				if let tableView {
+					settingsWindow?.makeFirstResponder(tableView)
+					DispatchQueue.main.async {
+						focusScope.tableView?.scrollRowToVisible(savedIndex)
+					}
+				}
+			} else {
+				if selectedRowID == .draft(id) {
+					selectedRowID = nil
+				}
+				focusAddButton(in: settingsWindow, isEmpty: next.isEmpty)
+			}
+
+		case .focusLoss:
+			if selectedRowID == .draft(id) {
+				selectedRowID = nil
+			}
 		}
 	}
 
 	private func cancelDraft(id: UUID) {
 		guard draftID == id else { return }
+		let settingsWindow = focusScope.tableView?.window as? SettingsWindow
 		draftID = nil
 		if selectedRowID == .draft(id) {
 			selectedRowID = nil
+		}
+		focusAddButton(in: settingsWindow, isEmpty: values.isEmpty)
+	}
+
+	private func focusAddButton(in settingsWindow: SettingsWindow?, isEmpty: Bool) {
+		guard let settingsWindow else { return }
+		if !isEmpty {
+			if let addButton = focusScope.addButton as? NSButton {
+				addButton.isEnabled = true
+				if addButton.canBecomeKeyView, settingsWindow.makeFirstResponder(addButton) {
+					return
+				}
+			}
+			settingsWindow.makeFirstResponder(nil)
+		} else {
+			// Switching back to `EmptyTable` mounts a new `+` button on the next update pass.
+			// Ignore the outgoing `Table`'s `+` button so its final `updateNSView` before
+			// teardown does not consume the pending focus request.
+			focusScope.pendingFocusAddButton = true
+			focusScope.pendingFocusIgnoredButton = focusScope.addButton
+			settingsWindow.makeFirstResponder(nil)
 		}
 	}
 
 	private func removeRow(_ id: RowID) {
 		guard case .saved(let index) = id, values.indices.contains(index) else { return }
+		let tableView = focusScope.tableView
+		let settingsWindow = (tableView?.window ?? focusScope.removeButton?.window) as? SettingsWindow
 		var next = values
 		next.remove(at: index)
-		selectedRowID = nil
-		lastSelectedIndex = nil
 		onUpdate(next)
+
+		if next.isEmpty {
+			selectedRowID = nil
+			lastSelectedIndex = nil
+			focusAddButton(in: settingsWindow, isEmpty: true)
+		} else {
+			let nextIndex = min(index, next.count - 1)
+			selectedRowID = .saved(nextIndex)
+			lastSelectedIndex = nextIndex
+			if let tableView {
+				settingsWindow?.makeFirstResponder(tableView)
+				DispatchQueue.main.async {
+					focusScope.tableView?.scrollRowToVisible(nextIndex)
+				}
+			}
+		}
 	}
 }
 
@@ -1040,6 +1110,8 @@ private final class TableFocusScope {
 	weak var tableView: NSTableView?
 	weak var addButton: NSView?
 	weak var removeButton: NSView?
+	var pendingFocusAddButton = false
+	weak var pendingFocusIgnoredButton: NSView?
 	var onLoseFocus: (() -> Void)?
 	var onGainKeyboardFocus: (() -> Void)?
 
@@ -1135,10 +1207,21 @@ private struct TableActions<ID: Hashable>: View {
 				help: addHelp,
 				isEnabled: !addDisabled,
 				onAttach: { button in
-					guard let focusScope else { return }
+					guard let focusScope, let settingsWindow = button.window as? SettingsWindow else {
+						return
+					}
 					focusScope.addButton = button
-					if let settingsWindow = button.window as? SettingsWindow {
-						settingsWindow.registerTableFocusScope(focusScope)
+					settingsWindow.registerTableFocusScope(focusScope)
+					if focusScope.pendingFocusAddButton,
+						button !== focusScope.pendingFocusIgnoredButton,
+						button.isEnabled
+					{
+						focusScope.pendingFocusAddButton = false
+						focusScope.pendingFocusIgnoredButton = nil
+						DispatchQueue.main.async {
+							guard button.window === settingsWindow, button.canBecomeKeyView else { return }
+							settingsWindow.makeFirstResponder(button)
+						}
 					}
 				},
 				action: onAdd
@@ -1153,11 +1236,11 @@ private struct TableActions<ID: Hashable>: View {
 				help: removeHelp,
 				isEnabled: selection.wrappedValue != nil,
 				onAttach: { button in
-					guard let focusScope else { return }
-					focusScope.removeButton = button
-					if let settingsWindow = button.window as? SettingsWindow {
-						settingsWindow.registerTableFocusScope(focusScope)
+					guard let focusScope, let settingsWindow = button.window as? SettingsWindow else {
+						return
 					}
+					focusScope.removeButton = button
+					settingsWindow.registerTableFocusScope(focusScope)
 				},
 				action: {
 					guard let identifier = selection.wrappedValue else { return }
@@ -1320,17 +1403,23 @@ private final class AutoFocusingTextField: NSTextField {
 	}
 }
 
+private enum DraftCommitReason {
+	case returnKey
+	case focusLoss
+}
+
 /// Inline AppKit text field mounted inside a new `Table` row.
 ///
 /// Uses a borderless `NSTextField` with `textBackgroundColor` and exact single-line height
 /// (matching macOS System Settings editable tables such as Network DNS), owning its draft
 /// text directly in AppKit to avoid re-evaluating the surrounding SwiftUI `Table` on every
-/// keystroke while committing on IME-safe Return or focus loss and cancelling on Escape.
+/// keystroke while committing on IME-safe Return or focus loss, swallowing Tab/Shift-Tab,
+/// and cancelling on Escape.
 private struct InlineTableTextField: NSViewRepresentable {
 	var placeholder: String = ""
 	var font: NSFont = .systemFont(ofSize: NSFont.systemFontSize)
 	var accessibilityLabel: String = ""
-	var onCommit: (String) -> Void
+	var onCommit: (String, DraftCommitReason) -> Void
 	var onCancel: () -> Void
 
 	func makeCoordinator() -> Coordinator {
@@ -1393,7 +1482,7 @@ private struct InlineTableTextField: NSViewRepresentable {
 			guard !didFinish, let field = notification.object as? NSTextField else { return }
 			didFinish = true
 			let value = (notification.userInfo?["NSFieldEditor"] as? NSText)?.string ?? field.stringValue
-			parent.onCommit(value)
+			parent.onCommit(value, .focusLoss)
 		}
 
 		func control(
@@ -1410,13 +1499,16 @@ private struct InlineTableTextField: NSViewRepresentable {
 				guard !didFinish else { return true }
 				didFinish = true
 				let value = textView.string
-				control.window?.makeFirstResponder(nil)
-				parent.onCommit(value)
+				control.refusesFirstResponder = true
+				parent.onCommit(value, .returnKey)
+				return true
+			case #selector(NSResponder.insertTab(_:)),
+				#selector(NSResponder.insertBacktab(_:)):
 				return true
 			case #selector(NSResponder.cancelOperation(_:)):
 				guard !didFinish else { return true }
 				didFinish = true
-				control.window?.makeFirstResponder(nil)
+				control.refusesFirstResponder = true
 				parent.onCancel()
 				return true
 			default:
