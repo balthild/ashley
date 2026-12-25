@@ -110,6 +110,12 @@ impl LauncherSession {
 		state.focused_window_id()
 	}
 
+	/// Returns observed MRU window identifiers not yet present in the cached window list.
+	pub fn uncached_mru_window_ids(&self) -> Vec<u64> {
+		let state = self.state.lock().expect("launcher state mutex poisoned");
+		state.uncached_mru_window_ids()
+	}
+
 	/// Feeds one [`InputEvent`] into the state machine and returns the updated
 	/// [`ViewState`] plus any [`Effect`] commands to execute.
 	pub fn step(&self, event: InputEvent) -> StepOutput {
@@ -215,6 +221,7 @@ pub fn platform_quick_window_snapshot(
 	frontmost_pid: Option<u32>,
 	frontmost_is_finder: bool,
 	tracked_focused_window_id: Option<u64>,
+	uncached_mru_window_ids: Vec<u64>,
 	self_windows: Vec<SelfWindow>,
 	focused_self_window_id: Option<u64>,
 ) -> Option<QuickWindowSnapshot> {
@@ -226,6 +233,7 @@ pub fn platform_quick_window_snapshot(
 			frontmost_pid,
 			frontmost_is_finder,
 			tracked_focused_window_id,
+			&uncached_mru_window_ids,
 			&mapped_self,
 			focused_self_window_id,
 		)
@@ -237,6 +245,7 @@ pub fn platform_quick_window_snapshot(
 			frontmost_pid,
 			frontmost_is_finder,
 			tracked_focused_window_id,
+			uncached_mru_window_ids,
 			self_windows,
 			focused_self_window_id,
 		);

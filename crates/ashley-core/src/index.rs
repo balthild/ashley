@@ -497,6 +497,19 @@ impl SearchIndex {
 		self.focused_window_id
 	}
 
+	/// Returns observed MRU window identifiers that are not yet present in the
+	/// cached open-window list (for example, a newly opened window whose focus
+	/// notification arrived before full AX enumeration completed).
+	pub fn uncached_mru_window_ids(&self) -> Vec<u64> {
+		let cached: HashSet<u64> = self.windows.iter().filter_map(record_window_id).collect();
+		self
+			.window_mru
+			.iter()
+			.copied()
+			.filter(|id| !cached.contains(id))
+			.collect()
+	}
+
 	/// Records the currently focused OS window (or `None` when focus moved off
 	/// standard user windows, such as onto the macOS Finder Desktop).
 	///

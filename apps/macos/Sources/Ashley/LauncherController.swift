@@ -910,6 +910,7 @@ final class LauncherController {
 			frontmostPid: frontmostPid.flatMap { $0 > 0 ? UInt32($0) : nil },
 			frontmostIsFinder: frontmostIsFinder,
 			trackedFocusedWindowId: session.focusedWindowId(),
+			uncachedMruWindowIds: session.uncachedMruWindowIds(),
 			selfWindows: selfWindows,
 			focusedSelfWindowId: focusedSelfWindowId
 		) {

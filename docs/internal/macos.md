@@ -144,11 +144,13 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   confirmation on `Cmd` release and delays showing `LauncherPanel` by 100ms on the initial press
   (revealing immediately if a second step arrives) so single blind switches complete via a
   synchronous ~1–2 ms WindowServer snapshot (`platform_quick_window_snapshot` / `WindowsSynced`,
-  which prunes closed windows, backfills newly opened visible windows, and calibrates focus via a 15
-  ms-capped `AXFocusedWindow` probe only on a frontmost mismatch) and `WindowFocusExecutor` without
-  flashing UI, while keeping the background full AX refresh running after confirmation so
-  authoritative titles and bilingual aliases settle silently. Under macOS Secure Event Input, the OS
-  bypasses third-party event taps and falls back to the native App Switcher.
+  which prunes closed windows, calibrates focus via a 15 ms-capped `AXFocusedWindow` probe only on a
+  frontmost mismatch, and backfills strictly verified focused/MRU windows plus allowlisted self
+  windows so unverified layer-0 XPC/view-service helpers never flash into the list) and
+  `WindowFocusExecutor` without flashing UI, while keeping the background full AX refresh running
+  after confirmation so authoritative titles and bilingual aliases settle silently. Under macOS
+  Secure Event Input, the OS bypasses third-party event taps and falls back to the native App
+  Switcher.
 
 ### Application and System Settings Discovery
 

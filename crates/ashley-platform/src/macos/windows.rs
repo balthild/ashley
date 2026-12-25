@@ -165,17 +165,24 @@ pub fn live_window_ids() -> Option<Vec<u64>> {
 /// Returns a fast WindowServer snapshot (~1–2 ms) for synchronous quick-switcher
 /// reconciliation (`Cmd+Tab`) before background AX enumeration finishes.
 ///
-/// Uses a single `CGWindowListCopyWindowInfo` call to collect all live window IDs
-/// and candidate standard desktop windows (skipping transparent, tiny, and system
-/// UI helper windows). Runs zero Accessibility IPC on the common case where the
-/// topmost on-screen window already matches `tracked_focused_window_id`; on a
-/// mismatch (for example, a brand-new window opened milliseconds before `Cmd+Tab`,
-/// a modal sheet, or Finder Desktop), performs a single 15 ms-capped
-/// `AXFocusedWindow` probe on `frontmost_pid` to calibrate focus accurately.
+/// Uses a single `CGWindowListCopyWindowInfo` call to collect all live window IDs.
+/// Runs zero Accessibility IPC on the common case where the topmost on-screen
+/// window already matches `tracked_focused_window_id`; on a mismatch (for example,
+/// a brand-new window opened milliseconds before `Cmd+Tab`, a modal sheet, or
+/// Finder Desktop), performs a single 15 ms-capped `AXFocusedWindow` probe on
+/// `frontmost_pid` to calibrate focus accurately.
+///
+/// `candidate_windows` is restricted strictly to verified user windows (the
+/// confirmed focused window, any `uncached_mru_window_ids` already verified by
+/// `WindowFocusTracker`, and allowlisted `self_windows`) so unverified layer-0
+/// XPC/view-service helper windows (such as `CursorUIViewService`,
+/// `LocalAuthenticationRemoteService`, or System Settings extension surfaces)
+/// never flash into the launcher list before full AX enumeration completes.
 pub fn quick_window_snapshot(
 	frontmost_pid: Option<u32>,
 	frontmost_is_finder: bool,
 	tracked_focused_window_id: Option<u64>,
+	uncached_mru_window_ids: &[u64],
 	self_windows: &[SelfWindow],
 	focused_self_window_id: Option<u64>,
 ) -> Option<QuickWindowSnapshot> {
@@ -194,8 +201,6 @@ pub fn quick_window_snapshot(
 
 	let count = list.count().max(0) as usize;
 	let mut live_window_ids = Vec::with_capacity(count + self_windows.len());
-	let mut candidate_windows = Vec::new();
-	let mut seen_candidate_ids = HashSet::new();
 	let mut all_window_meta: HashMap<u64, (u32, String, Option<String>)> = HashMap::new();
 	let mut first_onscreen_layer0: Option<(u64, u32)> = None;
 	let mut self_owner_name: Option<String> = None;
@@ -237,45 +242,106 @@ pub fn quick_window_snapshot(
 				.or_insert_with(|| (pid, owner.clone(), cg_name.clone()));
 		}
 
-		if cf_dict_i64(&dict, key_layer) != Some(0) {
-			continue;
-		}
-		if cf_dict_f64(&dict, key_alpha).is_some_and(|alpha| alpha <= 0.0) {
-			continue;
-		}
-		if let Some((width, height)) = cf_dict_bounds_size(&dict, key_bounds)
-			&& (width < MIN_QUICK_WINDOW_EXTENT || height < MIN_QUICK_WINDOW_EXTENT)
+		if first_onscreen_layer0.is_none()
+			&& cf_dict_i64(&dict, key_layer) == Some(0)
+			&& cf_dict_bool(&dict, key_onscreen) == Some(true)
+			&& !cf_dict_f64(&dict, key_alpha).is_some_and(|alpha| alpha <= 0.0)
+			&& !cf_dict_bounds_size(&dict, key_bounds)
+				.is_some_and(|(w, h)| w < MIN_QUICK_WINDOW_EXTENT || h < MIN_QUICK_WINDOW_EXTENT)
+			&& owner_name
+				.as_deref()
+				.is_some_and(|owner| !is_system_ui_owner(owner))
 		{
-			continue;
-		}
-		let Some(owner_name) = owner_name else {
-			continue;
-		};
-		if is_system_ui_owner(&owner_name) {
-			continue;
-		}
-
-		if first_onscreen_layer0.is_none() && cf_dict_bool(&dict, key_onscreen) == Some(true) {
 			first_onscreen_layer0 = Some((wid, pid));
 		}
+	}
 
-		if seen_candidate_ids.insert(wid) {
-			let title = cg_name.unwrap_or_else(|| owner_name.clone());
-			let aliases = build_window_aliases(&title, &owner_name, &[]);
-			candidate_windows.push(IndexRecord {
-				id: format!("win:{wid}"),
-				kind: ItemKind::Window,
-				title,
-				subtitle: Some(owner_name.clone()),
-				aliases,
-				icon_key: format!("pid:{pid}"),
-				payload: ItemPayload::Window {
-					window_id: wid,
-					app_name: owner_name,
-					pid,
-				},
-			});
+	let frontmost_cg_top = match (frontmost_pid, first_onscreen_layer0) {
+		(Some(fpid), Some((wid, pid))) if fpid != 0 && fpid != current_pid && pid == fpid => Some(wid),
+		_ => None,
+	};
+
+	let mut probed_title: Option<(u64, String)> = None;
+	let focus_update = match frontmost_pid {
+		Some(pid) if pid == current_pid => match focused_self_window_id.filter(|&id| id != 0) {
+			Some(wid) => WindowFocusUpdate::Window(wid),
+			None => WindowFocusUpdate::None,
+		},
+		None | Some(0) => WindowFocusUpdate::Unchanged,
+		Some(fpid) => {
+			if frontmost_cg_top.is_some() && frontmost_cg_top == tracked_focused_window_id {
+				// Fast path: WindowServer agrees with tracked focus (zero AX IPC).
+				WindowFocusUpdate::Unchanged
+			} else if frontmost_cg_top.is_none()
+				&& tracked_focused_window_id.is_none()
+				&& frontmost_is_finder
+			{
+				WindowFocusUpdate::Unchanged
+			} else if is_accessibility_trusted() {
+				match probe_focused_ax_window_id(fpid, QUICK_SWITCHER_AX_TIMEOUT_SECS) {
+					AxFocusProbe::Resolved(Some((wid, title))) => {
+						if let Some(title) = title {
+							probed_title = Some((wid, title));
+						}
+						WindowFocusUpdate::Window(wid)
+					}
+					AxFocusProbe::Resolved(None) => WindowFocusUpdate::None,
+					AxFocusProbe::TimedOut => match frontmost_cg_top {
+						Some(tid) if !frontmost_is_finder => WindowFocusUpdate::Window(tid),
+						_ => WindowFocusUpdate::Unchanged,
+					},
+				}
+			} else {
+				match frontmost_cg_top {
+					Some(tid) if !frontmost_is_finder || tracked_focused_window_id.is_some() => {
+						WindowFocusUpdate::Window(tid)
+					}
+					None => WindowFocusUpdate::None,
+					_ => WindowFocusUpdate::Unchanged,
+				}
+			}
 		}
+	};
+
+	// Build candidate records exclusively for verified user windows so unverified
+	// layer-0 XPC/view-service helpers never enter the list before AX finishes.
+	let mut candidate_windows = Vec::new();
+	let mut seen_candidate_ids = HashSet::new();
+
+	let mut push_verified_external = |wid: u64| {
+		if !seen_candidate_ids.insert(wid) {
+			return;
+		}
+		let Some((pid, owner_name, cg_name)) = all_window_meta.get(&wid) else {
+			return;
+		};
+		let ax_title = probed_title
+			.as_ref()
+			.filter(|(probed_id, _)| *probed_id == wid)
+			.map(|(_, title)| title.clone());
+		let title =
+			resolve_window_title(cg_name.as_deref(), ax_title).unwrap_or_else(|| owner_name.clone());
+		let aliases = build_window_aliases(&title, owner_name, &[]);
+		candidate_windows.push(IndexRecord {
+			id: format!("win:{wid}"),
+			kind: ItemKind::Window,
+			title,
+			subtitle: Some(owner_name.clone()),
+			aliases,
+			icon_key: format!("pid:{pid}"),
+			payload: ItemPayload::Window {
+				window_id: wid,
+				app_name: owner_name.clone(),
+				pid: *pid,
+			},
+		});
+	};
+
+	if let WindowFocusUpdate::Window(wid) = focus_update {
+		push_verified_external(wid);
+	}
+	for &wid in uncached_mru_window_ids {
+		push_verified_external(wid);
 	}
 
 	let owner_for_self = self_owner_name.unwrap_or_else(|| "Ashley".to_owned());
@@ -303,83 +369,6 @@ pub fn quick_window_snapshot(
 			});
 		}
 	}
-
-	let frontmost_cg_top = match (frontmost_pid, first_onscreen_layer0) {
-		(Some(fpid), Some((wid, pid))) if fpid != 0 && fpid != current_pid && pid == fpid => Some(wid),
-		_ => None,
-	};
-
-	let focus_update = match frontmost_pid {
-		Some(pid) if pid == current_pid => match focused_self_window_id.filter(|&id| id != 0) {
-			Some(wid) => WindowFocusUpdate::Window(wid),
-			None => WindowFocusUpdate::None,
-		},
-		None | Some(0) => WindowFocusUpdate::Unchanged,
-		Some(fpid) => {
-			if frontmost_cg_top.is_some() && frontmost_cg_top == tracked_focused_window_id {
-				// Fast path: WindowServer agrees with tracked focus (zero AX IPC).
-				WindowFocusUpdate::Unchanged
-			} else if frontmost_cg_top.is_none()
-				&& tracked_focused_window_id.is_none()
-				&& frontmost_is_finder
-			{
-				WindowFocusUpdate::Unchanged
-			} else if is_accessibility_trusted() {
-				match probe_focused_ax_window_id(fpid, QUICK_SWITCHER_AX_TIMEOUT_SECS) {
-					AxFocusProbe::Resolved(Some(wid)) => {
-						// If the topmost layer-0 CG window resolved to a different host window
-						// (for example, a modal sheet), exclude the transient child from backfill.
-						if let Some(top_id) = frontmost_cg_top
-							&& top_id != wid
-						{
-							candidate_windows.retain(|rec| {
-								!matches!(
-									rec.payload,
-									ItemPayload::Window { window_id, .. } if window_id == top_id
-								)
-							});
-						}
-						if seen_candidate_ids.insert(wid)
-							&& let Some((pid, owner_name, cg_name)) = all_window_meta.get(&wid)
-						{
-							let title = cg_name.clone().unwrap_or_else(|| owner_name.clone());
-							let aliases = build_window_aliases(&title, owner_name, &[]);
-							candidate_windows.insert(
-								0,
-								IndexRecord {
-									id: format!("win:{wid}"),
-									kind: ItemKind::Window,
-									title,
-									subtitle: Some(owner_name.clone()),
-									aliases,
-									icon_key: format!("pid:{pid}"),
-									payload: ItemPayload::Window {
-										window_id: wid,
-										app_name: owner_name.clone(),
-										pid: *pid,
-									},
-								},
-							);
-						}
-						WindowFocusUpdate::Window(wid)
-					}
-					AxFocusProbe::Resolved(None) => WindowFocusUpdate::None,
-					AxFocusProbe::TimedOut => match frontmost_cg_top {
-						Some(tid) if !frontmost_is_finder => WindowFocusUpdate::Window(tid),
-						_ => WindowFocusUpdate::Unchanged,
-					},
-				}
-			} else {
-				match frontmost_cg_top {
-					Some(tid) if !frontmost_is_finder || tracked_focused_window_id.is_some() => {
-						WindowFocusUpdate::Window(tid)
-					}
-					None => WindowFocusUpdate::None,
-					_ => WindowFocusUpdate::Unchanged,
-				}
-			}
-		}
-	};
 
 	Some(QuickWindowSnapshot {
 		live_window_ids,
@@ -583,16 +572,16 @@ fn classify_focused_ax_element(
 	}
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum AxFocusProbe {
-	Resolved(Option<u64>),
+	Resolved(Option<(u64, Option<String>)>),
 	TimedOut,
 }
 
 fn focused_ax_window_id(pid: u32) -> Option<u64> {
 	match probe_focused_ax_window_id(pid, AX_MESSAGING_TIMEOUT_SECS) {
-		AxFocusProbe::Resolved(id) => id,
-		AxFocusProbe::TimedOut => None,
+		AxFocusProbe::Resolved(Some((id, _))) => Some(id),
+		AxFocusProbe::Resolved(None) | AxFocusProbe::TimedOut => None,
 	}
 }
 
@@ -621,28 +610,31 @@ fn probe_focused_ax_window_id(pid: u32, timeout_secs: f32) -> AxFocusProbe {
 		None
 	};
 	let layer = cg_meta.as_ref().and_then(|meta| meta.layer);
-	let has_title = resolve_window_title(
+	let resolved_title = resolve_window_title(
 		cg_meta.as_ref().and_then(|meta| meta.name.as_deref()),
 		ax_title,
-	)
-	.is_some();
+	);
+	let has_title = resolved_title.is_some();
 
 	let resolved =
 		match classify_focused_ax_element(role.as_deref(), subrole.as_deref(), has_title, layer) {
 			FocusedElementClassification::Reject => None,
-			FocusedElementClassification::DirectWindow => has_cg_id.then(|| u64::from(cg_id)),
+			FocusedElementClassification::DirectWindow => {
+				has_cg_id.then(|| (u64::from(cg_id), resolved_title))
+			}
 			FocusedElementClassification::MaybeStandaloneDialog => {
 				if let Some(parent_id) = resolve_parent_standard_window_id(&win_el, timeout_secs) {
-					Some(parent_id)
+					Some((parent_id, None))
 				} else if has_cg_id && ax_windows_contains_id(&app_ax, u64::from(cg_id), timeout_secs) {
-					Some(u64::from(cg_id))
+					Some((u64::from(cg_id), resolved_title))
 				} else {
-					resolve_main_window_id(&app_ax, timeout_secs)
+					resolve_main_window_id(&app_ax, timeout_secs).map(|id| (id, None))
 				}
 			}
 			FocusedElementClassification::ResolveHostWindow => {
 				resolve_parent_standard_window_id(&win_el, timeout_secs)
 					.or_else(|| resolve_main_window_id(&app_ax, timeout_secs))
+					.map(|id| (id, None))
 			}
 		};
 	AxFocusProbe::Resolved(resolved)

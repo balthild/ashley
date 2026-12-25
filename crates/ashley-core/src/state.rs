@@ -216,6 +216,11 @@ impl LauncherState {
 		self.index.focused_window_id()
 	}
 
+	/// Returns observed MRU window identifiers not yet present in the cached window list.
+	pub fn uncached_mru_window_ids(&self) -> Vec<u64> {
+		self.index.uncached_mru_window_ids()
+	}
+
 	/// Produces the current [`ViewState`] snapshot without mutating state.
 	pub fn view_state(&self) -> ViewState {
 		let spec = self.mode.spec();
