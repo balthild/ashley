@@ -249,11 +249,24 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 - **Window activation (`FocusWindow`)**: For external PIDs,
   `ashley-platform::macos::windows::focus_window` locates the target `AXUIElement` via
   `_AXUIElementGetWindow` (with synthetic ID fallback), applies the 200ms messaging timeout, clears
-  `AXMinimized`, sets `AXMain`, attempts single-window fronting via dynamically loaded SkyLight
-  `_SLPSSetFrontProcessWithOptions` (`mode = 0x200`, `userGenerated`) so sibling windows of a
-  multi-window app stay behind other apps instead of rising as a group, performs `AXRaise`, and
-  falls back to setting `AXFrontmost` on the owning application `AXUIElement` if SkyLight fronting
-  is unavailable or fails. `LauncherController` then records the focused window ID in MRU state.
+  `AXMinimized`, fronts the single target window via dynamically loaded SkyLight
+  `_SLPSSetFrontProcessWithOptions` (`mode = 0x200`, `userGenerated`) paired with
+  `SLPSPostEventRecordTo` (`makeKeyWindow`), then sets `AXMain` and performs `AXRaise`. Sending the
+  paired `SLPSPostEventRecordTo` synthetic mouse-down (`0x01`) and mouse-up (`0x02`) records is
+  mandatory alongside `mode = 0x200`: without it, WindowServer makes the process frontmost (menu bar
+  and keyboard routing switch) while leaving the AppKit `NSWindow` out of `keyWindow` state (gray
+  traffic lights, unfocused terminal cursors, and key-window shortcuts such as Zed's `Cmd+N` falling
+  back to opening a new window instead of a new tab). The 256-byte (`0xf8` declared length, 8 zero
+  padding bytes) packet keeps both global (`0x10`) and window-relative (`0x20`) coordinates at a
+  finite off-content point (avoiding `(0, 0)` screen-origin clicks, `NaN` sanitization into window
+  content, and resize borders), preserves the live left mouse button state from
+  `CGEventSourceButtonState` in CGEvent field 108 (`0xc4`) so mid-drag switches do not cancel file
+  drags, and always emits the matching up event after down so SDL clients never get stuck in a
+  pending focus-click state. If either SkyLight symbol is unavailable or returns an error,
+  `focus_window` falls back to setting `AXFrontmost` on the owning application `AXUIElement`.
+  `LauncherController` then records the focused window ID in MRU state. See
+  [decisions.md](decisions.md) for the rationale behind this choice and the clean-room research
+  rules for `alt-tab-macos` and `DockDoor`.
 
 ### Removable Disk Discovery and Ejection
 

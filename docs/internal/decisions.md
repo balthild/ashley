@@ -67,6 +67,30 @@ and dropped for the stated reason.
   - Ad-hoc-only signing: changing `cdhash` resets TCC grants on every rebuild.
   - Requiring a paid Developer ID for local development.
 
+## macOS Window Switching
+
+### SkyLight `_SLPSSetFrontProcessWithOptions` paired with `SLPSPostEventRecordTo`
+
+- **Reason**: Adopted after investigating `lwouis/alt-tab-macos` and `ejbills/DockDoor`, both of
+  which pair `_SLPSSetFrontProcessWithOptions(..., 0x200)` (`userGenerated`) with
+  `SLPSPostEventRecordTo` (`makeKeyWindow`) plus `AXRaise` so switching to a single window of a
+  multi-window app promotes that window to AppKit `keyWindow` state without raising its sibling
+  windows above other apps. Public `AXFrontmost = true` remains as a fallback if either SkyLight
+  symbol fails or is removed in a future macOS release.
+- **Rejected**:
+  - Calling `_SLPSSetFrontProcessWithOptions(..., 0x200)` alone without `SLPSPostEventRecordTo`:
+    WindowServer makes the process frontmost (updating the menu bar and routing keystrokes) without
+    promoting the target `NSWindow` to `keyWindow`, causing gray traffic lights, unfocused terminal
+    cursors, and app shortcuts (such as Zed's `Cmd+N`) to behave as if no window is focused.
+  - Using public `AXFrontmost = true` as the primary path: raises all sibling windows of a
+    multi-window application together instead of fronting only the selected window.
+- **Future research and license warning**: When investigating future macOS window-switching issues
+  (WindowServer regressions, AX quirks, or major OS updates), `lwouis/alt-tab-macos` and
+  `ejbills/DockDoor` remain useful references for understanding macOS internals and edge cases.
+  **Warning: `lwouis/alt-tab-macos` is licensed under GPL-3.0 and `ejbills/DockDoor` is
+  source-available (not open source). Never copy code from either repository.** Only study their
+  ideas, OS mechanisms, and documented pitfalls, and write all Ashley code clean-room from scratch.
+
 ## Out of Scope
 
 - WebView UI (Tauri / Electron) and third-party JS/React plugin sandboxes.

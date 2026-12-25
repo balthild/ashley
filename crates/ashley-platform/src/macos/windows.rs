@@ -3,9 +3,10 @@
 //! Combines `CGWindowListCopyWindowInfo` (to discover running GUI processes
 //! across all Spaces and read native WindowServer titles when Screen Recording
 //! permission is granted) with Accessibility (`AXUIElement`) to filter visible
-//! windows, fall back to `AXTitle`, unminimise minimised windows, raise the
-//! target window (`AXMain` + `AXRaise`), and bring its owning application
-//! frontmost (`AXFrontmost`).
+//! windows, fall back to `AXTitle`, unminimise minimised windows, front the
+//! target window via SkyLight (`_SLPSSetFrontProcessWithOptions` +
+//! `SLPSPostEventRecordTo`, falling back to `AXFrontmost`), and raise it
+//! (`AXMain` + `AXRaise`).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, c_int, c_void};
@@ -63,8 +64,21 @@ const PROCESS_TYPE_XPC: u32 = u32::from_be_bytes(*b"XPC!");
 /// while fronting only the specified window ID (leaving sibling windows in place).
 const SLPS_MODE_USER_GENERATED: u32 = 0x200;
 
+/// Allocation size for SkyLight `SLPSPostEventRecordTo` raw event packets.
+/// The declared payload length is `0xf8` bytes; the trailing 8 zeroed bytes keep
+/// WindowServer read padding safe.
+const SLPS_EVENT_ALLOC_LEN: usize = 0x100;
+const SLPS_EVENT_DECLARED_LEN: u32 = 0xf8;
+const SLPS_EVENT_TYPE_LEFT_MOUSE_DOWN: u32 = 0x01;
+const SLPS_EVENT_TYPE_LEFT_MOUSE_UP: u32 = 0x02;
+const SLPS_EVENT_REQUIRED_FLAG: u8 = 0x10;
+const SLPS_OFF_CONTENT_COORD: f64 = -1_000_000.0;
+
+const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE: i32 = 0;
+const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
+
 /// Carbon Process Serial Number used by `GetProcessForPID`, `GetProcessInformation`,
-/// and SkyLight's `_SLPSSetFrontProcessWithOptions`.
+/// and SkyLight's `_SLPSSetFrontProcessWithOptions` / `SLPSPostEventRecordTo`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 struct ProcessSerialNumber {
@@ -92,6 +106,13 @@ struct ProcessInfoRec {
 
 type SlpsSetFrontProcessWithOptionsFn =
 	unsafe extern "C" fn(*mut ProcessSerialNumber, CGWindowID, u32) -> i32;
+type SlpsPostEventRecordToFn = unsafe extern "C" fn(*mut ProcessSerialNumber, *mut u8) -> i32;
+
+#[derive(Clone, Copy)]
+struct SkyLightFrontingApi {
+	set_front_process_with_options: SlpsSetFrontProcessWithOptionsFn,
+	post_event_record_to: SlpsPostEventRecordToFn,
+}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -101,6 +122,11 @@ unsafe extern "C" {
 	fn _AXUIElementGetWindow(element: &AXUIElement, window_id: *mut CGWindowID) -> AXError;
 	fn GetProcessForPID(pid: c_int, psn: *mut ProcessSerialNumber) -> i32;
 	fn GetProcessInformation(psn: *const ProcessSerialNumber, info: *mut ProcessInfoRec) -> i32;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+	fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
 }
 
 unsafe extern "C" {
@@ -510,9 +536,9 @@ fn is_user_facing_xpc_path(path: &Path) -> bool {
 		.is_some_and(|name| name.starts_with("qemu-system"))
 }
 
-fn slps_set_front_process_with_options() -> Option<SlpsSetFrontProcessWithOptionsFn> {
-	static FN_PTR: OnceLock<Option<SlpsSetFrontProcessWithOptionsFn>> = OnceLock::new();
-	*FN_PTR.get_or_init(|| unsafe {
+fn skylight_fronting_api() -> Option<SkyLightFrontingApi> {
+	static API: OnceLock<Option<SkyLightFrontingApi>> = OnceLock::new();
+	*API.get_or_init(|| unsafe {
 		let handle = libc::dlopen(
 			c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(),
 			libc::RTLD_LAZY,
@@ -520,20 +546,61 @@ fn slps_set_front_process_with_options() -> Option<SlpsSetFrontProcessWithOption
 		if handle.is_null() {
 			return None;
 		}
-		let sym = libc::dlsym(handle, c"_SLPSSetFrontProcessWithOptions".as_ptr());
-		if sym.is_null() {
+		let set_front_sym = libc::dlsym(handle, c"_SLPSSetFrontProcessWithOptions".as_ptr());
+		let post_event_sym = libc::dlsym(handle, c"SLPSPostEventRecordTo".as_ptr());
+		if set_front_sym.is_null() || post_event_sym.is_null() {
 			return None;
 		}
-		Some(std::mem::transmute::<
-			*mut c_void,
-			SlpsSetFrontProcessWithOptionsFn,
-		>(sym))
+		Some(SkyLightFrontingApi {
+			set_front_process_with_options: std::mem::transmute::<
+				*mut c_void,
+				SlpsSetFrontProcessWithOptionsFn,
+			>(set_front_sym),
+			post_event_record_to: std::mem::transmute::<*mut c_void, SlpsPostEventRecordToFn>(
+				post_event_sym,
+			),
+		})
 	})
 }
 
+/// Builds the paired synthetic mouse-down and mouse-up SkyLight event records
+/// required after `_SLPSSetFrontProcessWithOptions(..., 0x200)` so AppKit
+/// promotes `window_id` to `keyWindow` without raising sibling windows.
+fn build_make_key_window_event_pair(
+	window_id: CGWindowID,
+	left_mouse_down: bool,
+) -> ([u8; SLPS_EVENT_ALLOC_LEN], [u8; SLPS_EVENT_ALLOC_LEN]) {
+	let mut down = [0u8; SLPS_EVENT_ALLOC_LEN];
+	down[0x04..0x08].copy_from_slice(&SLPS_EVENT_DECLARED_LEN.to_ne_bytes());
+	down[0x08..0x0c].copy_from_slice(&SLPS_EVENT_TYPE_LEFT_MOUSE_DOWN.to_ne_bytes());
+
+	// Keep both global (0x10) and window-relative (0x20) coordinates at a finite
+	// off-content point so clients neither treat (0, 0) as a screen-origin click
+	// nor sanitize NaN into window content or hit frame resize borders.
+	let coord = SLPS_OFF_CONTENT_COORD.to_ne_bytes();
+	down[0x10..0x18].copy_from_slice(&coord);
+	down[0x18..0x20].copy_from_slice(&coord);
+	down[0x20..0x28].copy_from_slice(&coord);
+	down[0x28..0x30].copy_from_slice(&coord);
+
+	down[0x3a] = SLPS_EVENT_REQUIRED_FLAG;
+	down[0x3c..0x40].copy_from_slice(&window_id.to_ne_bytes());
+
+	// Preserve the live left-button bit in CGEvent field 108 (offset 0xc4) so
+	// switching windows during a file drag does not cancel the drag gesture.
+	if left_mouse_down {
+		down[0xc4..0xc8].copy_from_slice(&1u32.to_ne_bytes());
+	}
+
+	let mut up = down;
+	up[0x08..0x0c].copy_from_slice(&SLPS_EVENT_TYPE_LEFT_MOUSE_UP.to_ne_bytes());
+	(down, up)
+}
+
 /// Attempts to front `pid` targeting only `window_id` via SkyLight's
-/// `_SLPSSetFrontProcessWithOptions`, avoiding raising sibling windows of the
-/// same application.
+/// `_SLPSSetFrontProcessWithOptions` paired with `SLPSPostEventRecordTo`
+/// (`makeKeyWindow`), avoiding raising sibling windows of the same application
+/// while still promoting the target window to AppKit's key-window state.
 fn front_single_window(pid: u32, window_id: u64) -> bool {
 	let Ok(pid_i32) = c_int::try_from(pid) else {
 		return false;
@@ -544,14 +611,32 @@ fn front_single_window(pid: u32, window_id: u64) -> bool {
 	if cg_wid == 0 {
 		return false;
 	}
-	let Some(set_front) = slps_set_front_process_with_options() else {
+	let Some(api) = skylight_fronting_api() else {
 		return false;
 	};
 	let mut psn = ProcessSerialNumber::default();
 	if unsafe { GetProcessForPID(pid_i32, &mut psn) } != 0 {
 		return false;
 	}
-	unsafe { set_front(&mut psn, cg_wid, SLPS_MODE_USER_GENERATED) == 0 }
+	if unsafe { (api.set_front_process_with_options)(&mut psn, cg_wid, SLPS_MODE_USER_GENERATED) }
+		!= 0
+	{
+		return false;
+	}
+
+	let left_mouse_down = unsafe {
+		CGEventSourceButtonState(
+			K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE,
+			K_CG_MOUSE_BUTTON_LEFT,
+		)
+	};
+	let (mut down, mut up) = build_make_key_window_event_pair(cg_wid, left_mouse_down);
+
+	// Always post the matching up event after a down event so apps such as SDL
+	// never get stuck waiting for a pending focus-click release.
+	let down_err = unsafe { (api.post_event_record_to)(&mut psn, down.as_mut_ptr()) };
+	let up_err = unsafe { (api.post_event_record_to)(&mut psn, up.as_mut_ptr()) };
+	down_err == 0 && up_err == 0
 }
 
 /// Enumerates open user windows on the current Space (plus minimized and
@@ -1044,12 +1129,13 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 		let _ = unsafe { win_el.set_attribute_value(&min_attr, CFBoolean::new(false)) };
 	}
 
+	// Prefer SkyLight single-window fronting (`_SLPSSetFrontProcessWithOptions`
+	// paired with `SLPSPostEventRecordTo`) so switching to one window of a
+	// multi-window app promotes it to keyWindow without raising sibling windows.
+	let fronted_single = front_single_window(pid, window_id);
+
 	let main_attr = CFString::from_str("AXMain");
 	let _ = unsafe { win_el.set_attribute_value(&main_attr, CFBoolean::new(true)) };
-
-	// Prefer SkyLight single-window fronting so switching to one window of a
-	// multi-window app does not raise its sibling windows above other apps.
-	let fronted_single = front_single_window(pid, window_id);
 
 	let raise_action = CFString::from_str("AXRaise");
 	let err = unsafe { win_el.perform_action(&raise_action) };
@@ -1906,5 +1992,50 @@ mod tests {
 		)));
 		// Live test process is not an XPC helper.
 		assert!(!classify_process_as_excluded_helper(std::process::id()));
+	}
+
+	#[test]
+	fn make_key_window_event_pair_encodes_expected_fields_and_resolves_skylight_api() {
+		assert!(skylight_fronting_api().is_some());
+
+		let wid: CGWindowID = 0x1234_5678;
+		let (down, up) = build_make_key_window_event_pair(wid, false);
+		assert_eq!(down.len(), 0x100);
+		assert_eq!(up.len(), 0x100);
+		assert_eq!(
+			u32::from_ne_bytes(down[0x04..0x08].try_into().unwrap()),
+			0xf8
+		);
+		assert_eq!(
+			u32::from_ne_bytes(down[0x08..0x0c].try_into().unwrap()),
+			0x01
+		);
+		assert_eq!(u32::from_ne_bytes(up[0x08..0x0c].try_into().unwrap()), 0x02);
+		for offset in [0x10, 0x18, 0x20, 0x28] {
+			let value = f64::from_ne_bytes(down[offset..offset + 8].try_into().unwrap());
+			assert!(value.is_finite());
+			assert_eq!(value, SLPS_OFF_CONTENT_COORD);
+		}
+		assert_eq!(down[0x3a], 0x10);
+		assert_eq!(
+			u32::from_ne_bytes(down[0x3c..0x40].try_into().unwrap()),
+			wid
+		);
+		assert_eq!(u32::from_ne_bytes(down[0xc4..0xc8].try_into().unwrap()), 0);
+		assert_eq!(&down[0xf8..0x100], &[0u8; 8]);
+		// Down and up packets differ only in the event type field at 0x08..0x0c.
+		let mut up_as_down = up;
+		up_as_down[0x08..0x0c].copy_from_slice(&down[0x08..0x0c]);
+		assert_eq!(up_as_down, down);
+
+		let (drag_down, drag_up) = build_make_key_window_event_pair(wid, true);
+		assert_eq!(
+			u32::from_ne_bytes(drag_down[0xc4..0xc8].try_into().unwrap()),
+			1
+		);
+		assert_eq!(
+			u32::from_ne_bytes(drag_up[0xc4..0xc8].try_into().unwrap()),
+			1
+		);
 	}
 }
