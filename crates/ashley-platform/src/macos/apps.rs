@@ -177,7 +177,8 @@ pub fn discover_apps() -> Vec<IndexRecord> {
 
 	let finder = Path::new("/System/Library/CoreServices/Finder.app");
 	if finder.is_dir()
-		&& let Some(record) = inspect_app_bundle_for_languages(finder, &preferred_languages, false)
+		&& let Some(record) =
+			inspect_app_bundle_with_locale_query(finder, &preferred_languages, &ctx.locale_query, false)
 		&& ctx.seen_ids.insert(record.id.clone())
 	{
 		ctx.out.push(record);
@@ -230,8 +231,32 @@ struct ScanOptions {
 	scan_nested: bool,
 }
 
+struct LocaleQuery {
+	/// `(locale, normalized_key)` pairs ordered by resolution priority.
+	locales: Vec<(String, String)>,
+	wanted_keys: HashSet<String>,
+}
+
+impl LocaleQuery {
+	fn new(preferred_languages: &[String]) -> Self {
+		let locales: Vec<(String, String)> = build_query_locales(preferred_languages)
+			.into_iter()
+			.map(|locale| {
+				let key = normalize_locale_key(&locale);
+				(locale, key)
+			})
+			.collect();
+		let wanted_keys: HashSet<String> = locales.iter().map(|(_, key)| key.clone()).collect();
+		Self {
+			locales,
+			wanted_keys,
+		}
+	}
+}
+
 struct ScanContext<'a> {
 	preferred_languages: &'a [String],
+	locale_query: LocaleQuery,
 	out: Vec<IndexRecord>,
 	seen_ids: HashSet<String>,
 	seen_paths: HashSet<PathBuf>,
@@ -243,6 +268,7 @@ impl<'a> ScanContext<'a> {
 	fn new(preferred_languages: &'a [String]) -> Self {
 		Self {
 			preferred_languages,
+			locale_query: LocaleQuery::new(preferred_languages),
 			out: Vec::new(),
 			seen_ids: HashSet::new(),
 			seen_paths: HashSet::new(),
@@ -290,9 +316,10 @@ impl<'a> ScanContext<'a> {
 				let mut inspected = false;
 
 				if !already_seen
-					&& let Some(record) = inspect_app_bundle_for_languages(
+					&& let Some(record) = inspect_app_bundle_with_locale_query(
 						&resolved,
 						self.preferred_languages,
+						&self.locale_query,
 						options.skip_ui_element,
 					) {
 					inspected = true;
@@ -481,6 +508,21 @@ fn inspect_app_bundle_for_languages(
 	preferred_languages: &[String],
 	skip_ui_element: bool,
 ) -> Option<IndexRecord> {
+	let locale_query = LocaleQuery::new(preferred_languages);
+	inspect_app_bundle_with_locale_query(
+		bundle_path,
+		preferred_languages,
+		&locale_query,
+		skip_ui_element,
+	)
+}
+
+fn inspect_app_bundle_with_locale_query(
+	bundle_path: &Path,
+	preferred_languages: &[String],
+	locale_query: &LocaleQuery,
+	skip_ui_element: bool,
+) -> Option<IndexRecord> {
 	let (info_plist_path, resources_dir) = resolve_bundle_layout(bundle_path)?;
 	let info = Value::from_file(&info_plist_path).ok()?;
 	let dict = info.as_dictionary()?;
@@ -510,8 +552,7 @@ fn inspect_app_bundle_for_languages(
 	let info_name = plist_string(dict, "CFBundleName");
 	let dev_region = plist_string(dict, "CFBundleDevelopmentRegion");
 
-	let query_locales = build_query_locales(preferred_languages);
-	let localized_entries = collect_localized_entries(&resources_dir, &query_locales);
+	let localized_entries = collect_localized_entries(&resources_dir, locale_query);
 
 	// Resolve the English display name from explicit English localizations first,
 	// falling back to the `.app` stem rather than unlocalized `Info.plist` names
@@ -556,8 +597,8 @@ fn inspect_app_bundle_for_languages(
 		push_alias(name);
 	}
 	push_alias(&stem);
-	for locale in &query_locales {
-		if let Some(entry) = localized_entries.get(&normalize_locale_key(locale)) {
+	for (_, key) in &locale_query.locales {
+		if let Some(entry) = localized_entries.get(key) {
 			if let Some(name) = &entry.display_name {
 				push_alias(name);
 			}
@@ -837,52 +878,82 @@ fn language_matches_dev_region(lang: &str, dev_region_norm: &str) -> bool {
 
 fn collect_localized_entries(
 	resources_dir: &Path,
-	query_locales: &[String],
+	locale_query: &LocaleQuery,
 ) -> HashMap<String, LocalizedEntry> {
 	let mut out: HashMap<String, LocalizedEntry> = HashMap::new();
-	let wanted_keys: HashSet<String> = query_locales
-		.iter()
-		.map(|loc| normalize_locale_key(loc))
-		.collect();
+
+	// Read `resources_dir` once to detect `InfoPlist.loctable` and existing
+	// `.lproj` directories instead of issuing ~24 speculative `stat` probes per bundle.
+	let Ok(dir_entries) = fs::read_dir(resources_dir) else {
+		return out;
+	};
+	let mut has_loctable = false;
+	let mut lproj_dirs: Vec<(String, PathBuf)> = Vec::new();
+
+	for entry in dir_entries.flatten() {
+		let file_name = entry.file_name();
+		let Some(name) = file_name.to_str() else {
+			continue;
+		};
+		if name.eq_ignore_ascii_case("InfoPlist.loctable") {
+			has_loctable = true;
+		} else if name.len() > 6 && name[name.len() - 6..].eq_ignore_ascii_case(".lproj") {
+			let stem = &name[..name.len() - 6];
+			let key = normalize_locale_key(stem);
+			if locale_query.wanted_keys.contains(&key) {
+				lproj_dirs.push((stem.to_owned(), entry.path()));
+			}
+		}
+	}
 
 	// 1. Modern macOS `InfoPlist.loctable` (binary plist keyed by locale).
-	let loctable_path = resources_dir.join("InfoPlist.loctable");
-	if loctable_path.is_file()
-		&& let Ok(Value::Dictionary(root)) = Value::from_file(&loctable_path)
-	{
-		for (locale, value) in &root {
-			if locale == "LocProvenance" {
-				continue;
-			}
-			let key = normalize_locale_key(locale);
-			if !wanted_keys.contains(&key) {
-				continue;
-			}
-			if let Value::Dictionary(entry) = value {
-				let display_name = plist_string(entry, "CFBundleDisplayName");
-				let bundle_name = plist_string(entry, "CFBundleName");
-				if display_name.is_some() || bundle_name.is_some() {
-					out
-						.entry(key)
-						.or_default()
-						.merge_missing(display_name, bundle_name);
+	if has_loctable {
+		let loctable_path = resources_dir.join("InfoPlist.loctable");
+		if loctable_path.is_file()
+			&& let Ok(Value::Dictionary(root)) = Value::from_file(&loctable_path)
+		{
+			for (locale, value) in &root {
+				if locale == "LocProvenance" {
+					continue;
+				}
+				let key = normalize_locale_key(locale);
+				if !locale_query.wanted_keys.contains(&key) {
+					continue;
+				}
+				if let Value::Dictionary(entry) = value {
+					let display_name = plist_string(entry, "CFBundleDisplayName");
+					let bundle_name = plist_string(entry, "CFBundleName");
+					if display_name.is_some() || bundle_name.is_some() {
+						out
+							.entry(key)
+							.or_default()
+							.merge_missing(display_name, bundle_name);
+					}
 				}
 			}
 		}
 	}
 
-	// 2. Classic `<locale>.lproj/InfoPlist.strings` (binary/XML plist or `.strings` text).
-	for locale in query_locales {
-		let key = normalize_locale_key(locale);
-		if let Some(existing) = out.get(&key)
+	// 2. Classic `<locale>.lproj/InfoPlist.strings` (binary/XML plist or `.strings` text),
+	// probing only `.lproj` directories that actually exist in `resources_dir`.
+	if lproj_dirs.is_empty() {
+		return out;
+	}
+
+	for (locale, key) in &locale_query.locales {
+		if let Some(existing) = out.get(key)
 			&& existing.display_name.is_some()
 			&& existing.bundle_name.is_some()
 		{
 			continue;
 		}
-		let strings_path = resources_dir
-			.join(format!("{locale}.lproj"))
-			.join("InfoPlist.strings");
+		let Some((_, lproj_dir)) = lproj_dirs
+			.iter()
+			.find(|(stem, _)| stem.eq_ignore_ascii_case(locale))
+		else {
+			continue;
+		};
+		let strings_path = lproj_dir.join("InfoPlist.strings");
 		if !strings_path.is_file() {
 			continue;
 		}
@@ -915,7 +986,7 @@ fn collect_localized_entries(
 
 		if display_name.is_some() || bundle_name.is_some() {
 			out
-				.entry(key)
+				.entry(key.clone())
 				.or_default()
 				.merge_missing(display_name, bundle_name);
 		}

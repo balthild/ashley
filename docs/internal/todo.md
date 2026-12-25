@@ -28,12 +28,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
   - Short-circuit `ListLayoutKey` allocation and `ResultListMetrics.estimatedHeight` traversal in
     `LauncherPanel.updateLayoutMetrics` when the row count already guarantees clamping to
     `maxExpandedListHeight`.
-- **Application bundle localization scanning (`crates/ashley-platform/src/macos/apps.rs`)**:
-  Precompute `query_locales` and `wanted_keys` once per `ScanContext` instead of rebuilding them per
-  `.app` bundle. In `collect_localized_entries`, inspect existing `.lproj` subdirectories via a
-  single `fs::read_dir(resources_dir)` (or skip `.lproj` probing when `InfoPlist.loctable` already
-  resolved localizations and no `.lproj` directories exist) instead of issuing ~24
-  `<locale>.lproj/InfoPlist.strings` `stat` calls per bundle.
 - **Outside-click global monitor setup (`apps/macos/Sources/Ashley/AshleyApp.swift`)**: Defer
   `startOutsideDismissMonitoring()` (`NSEvent.addGlobalMonitorForEvents`, which performs synchronous
   HIToolbox `SyncEventMonitorMask` / `SLSNewConnection` WindowServer IPC on `@MainActor`) until the
