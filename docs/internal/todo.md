@@ -8,26 +8,6 @@ architecture and macOS platform details live in [architecture.md](architecture.m
 
 ### macOS Shell, Window Snapshot, and Discovery
 
-- **WindowServer ID and on-screen snapshots (`crates/ashley-platform/src/macos/windows.rs`)**:
-  `CGWindowListCopyWindowInfo(ExcludeDesktopElements, kCGNullWindowID)` without `OptionOnScreenOnly`
-  serializes and deserializes binary-plist dictionaries for every off-screen WindowServer backing
-  surface in the user session, stalling `@MainActor` during `quick_window_snapshot` (`Cmd+Tab`
-  initial press and `showPanel` budget fallback) and contending on WindowServer's serialization lock
-  against concurrent `cg_window_meta` and `enumerate_windows` calls:
-  - Use `CGWindowListCreate(ExcludeDesktopElements, kCGNullWindowID)` in `live_window_ids` and
-    `quick_window_snapshot` to fetch live `CGWindowID` values without plist dictionary
-    serialization, preserving minimized and hidden-app windows during pruning.
-  - Use `CGWindowListCopyWindowInfo(ExcludeDesktopElements | OptionOnScreenOnly, kCGNullWindowID)`
-    in `quick_window_snapshot` to inspect topmost on-screen `layer == 0` windows, reading string
-    fields only on candidate matches and calling `CGWindowListCreateDescriptionFromArray` on demand
-    only when backfilling metadata for `1..2` uncached verified window IDs absent from the on-screen
-    list.
-  - In `collect_cg_windows`, filter `kCGWindowLayer` and `kCGWindowAlpha` before extracting string
-    properties or populating lookup maps for irrelevant off-screen surfaces (or batch
-    `CGWindowListCreateDescriptionFromArray` for the actual `CGWindowID`s returned by `AXWindows`).
-  - Rewrite `cf_dict_string` to try `CFStringGetCStringPtr` (`kCFStringEncodingUTF8`) first and fall
-    back to a single pre-sized `CFStringGetBytes` buffer instead of `CFString::to_string()`'s
-    incremental `Display::fmt` allocations.
 - **Allocation-free window pruning (`crates/ashley-core/src/index.rs`)**: Avoid allocating and
   hashing all session `live_window_ids` into a `HashSet<u64>` inside `SearchIndex::prune_windows`
   when pruning a small cached window list (sort `live_window_ids` in place and binary-search, or

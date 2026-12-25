@@ -9,7 +9,7 @@
 //! (`AXMain` + `AXRaise`).
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, c_int, c_void};
+use std::ffi::{CStr, OsStr, c_int, c_void};
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -23,13 +23,14 @@ use objc2_application_services::{
 	AXUIElement, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-	CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+	CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRange, CFRetained, CFString,
+	CFStringBuiltInEncodings, CFType,
 };
 use objc2_core_graphics::{
 	CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowID,
-	CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds,
-	kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName,
-	kCGWindowOwnerPID,
+	CGWindowListCopyWindowInfo, CGWindowListCreate, CGWindowListCreateDescriptionFromArray,
+	CGWindowListOption, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen,
+	kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
 };
 
 use crate::macos::apps::inspect_app_bundle;
@@ -197,40 +198,66 @@ pub fn request_screen_recording_permission() -> bool {
 	CGRequestScreenCaptureAccess()
 }
 
-/// Returns live `CGWindowID`s reported by WindowServer across all layers
-/// (excluding Ashley's own process).
+/// Returns live `CGWindowID`s reported by WindowServer across all layers.
 ///
-/// Makes a single WindowServer call (~1–2 ms) with no cross-process
-/// Accessibility IPC, suitable for synchronously pruning closed windows if a
-/// full AX refresh exceeds its display budget. All window layers are kept so
-/// valid `AXDialog` or floating windows are never falsely pruned.
+/// Uses `CGWindowListCreate` (raw window IDs with no plist dictionary
+/// serialization, ~0.25 ms) and no cross-process Accessibility IPC, suitable for
+/// synchronously pruning closed windows while preserving minimized and
+/// hidden-app windows across all layers.
 pub fn live_window_ids() -> Option<Vec<u64>> {
-	let current_pid = std::process::id();
-	let list =
-		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)?;
+	cg_window_list_ids()
+}
 
-	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
-	let key_number: &CFString = unsafe { kCGWindowNumber };
-
-	let mut ids = Vec::with_capacity(list.count().max(0) as usize);
+fn cg_window_list_ids() -> Option<Vec<u64>> {
+	let list = CGWindowListCreate(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)?;
+	let count = list.count().max(0) as usize;
+	let mut ids = Vec::with_capacity(count);
 	for idx in 0..list.count() {
-		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
-			continue;
-		};
-		if cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) == Some(current_pid) {
-			continue;
-		}
-		if let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) {
-			ids.push(u64::from(window_id));
+		// SAFETY: `idx` is within `0..list.count()`. `CGWindowListCreate` packs raw
+		// `CGWindowID` integers directly as pointer-sized elements (not CF objects).
+		let raw = unsafe { list.value_at_index(idx) };
+		if let Ok(wid) = CGWindowID::try_from(raw as usize)
+			&& wid != 0
+		{
+			ids.push(u64::from(wid));
 		}
 	}
 	Some(ids)
 }
 
-/// Returns a fast WindowServer snapshot (~1–2 ms) for synchronous quick-switcher
-/// reconciliation (`Cmd+Tab`) before background AX enumeration finishes.
+fn cg_window_descriptions_for_ids(window_ids: &[CGWindowID]) -> Option<CFRetained<CFArray>> {
+	if window_ids.is_empty() {
+		return None;
+	}
+	let mut raw_ids: Vec<*const c_void> = window_ids
+		.iter()
+		.map(|&wid| wid as usize as *const c_void)
+		.collect();
+	// SAFETY: `raw_ids` holds raw integer `CGWindowID` values cast as pointers,
+	// so `call_backs` must be NULL (no CFRetain/CFRelease on elements).
+	let id_array = unsafe {
+		CFArray::new(
+			None,
+			raw_ids.as_mut_ptr(),
+			raw_ids.len() as CFIndex,
+			ptr::null(),
+		)
+	}?;
+	// SAFETY: `id_array` holds raw `CGWindowID` values as required by CoreGraphics.
+	unsafe { CGWindowListCreateDescriptionFromArray(Some(id_array.as_opaque())) }
+}
+
+/// Returns a fast WindowServer snapshot (< 1 ms on the common path) for
+/// synchronous quick-switcher reconciliation (`Cmd+Tab`) before background AX
+/// enumeration finishes.
 ///
-/// Uses a single `CGWindowListCopyWindowInfo` call to collect all live window IDs.
+/// Fetches all live `CGWindowID`s via `CGWindowListCreate` (no plist
+/// serialization) and inspects only on-screen windows via
+/// `CGWindowListCopyWindowInfo(ExcludeDesktopElements | OptionOnScreenOnly)` to
+/// locate the topmost `layer == 0` window. When backfilling metadata for `1..2`
+/// uncached verified window IDs absent from the on-screen list, queries those
+/// IDs on demand via `CGWindowListCreateDescriptionFromArray`.
+///
 /// Runs zero Accessibility IPC on the common case where the topmost on-screen
 /// window already matches `tracked_focused_window_id`; on a mismatch (for example,
 /// a brand-new window opened milliseconds before `Cmd+Tab`, a modal sheet, or
@@ -252,8 +279,11 @@ pub fn quick_window_snapshot(
 	focused_self_window_id: Option<u64>,
 ) -> Option<QuickWindowSnapshot> {
 	let current_pid = std::process::id();
-	let list =
-		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)?;
+	let mut live_window_ids = cg_window_list_ids()?;
+	let onscreen_list = CGWindowListCopyWindowInfo(
+		CGWindowListOption::ExcludeDesktopElements | CGWindowListOption::OptionOnScreenOnly,
+		kCGNullWindowID,
+	)?;
 
 	let key_layer: &CFString = unsafe { kCGWindowLayer };
 	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
@@ -264,26 +294,24 @@ pub fn quick_window_snapshot(
 	let key_onscreen: &CFString = unsafe { kCGWindowIsOnscreen };
 	let key_bounds: &CFString = unsafe { kCGWindowBounds };
 
-	let count = list.count().max(0) as usize;
-	let mut live_window_ids = Vec::with_capacity(count + self_windows.len());
-	let mut all_window_meta: HashMap<u64, (u32, String, Option<String>)> = HashMap::new();
 	let mut first_onscreen_layer0: Option<(u64, u32)> = None;
 	let mut self_owner_name: Option<String> = None;
+	let need_self_owner = !self_windows.is_empty();
 
-	for idx in 0..list.count() {
-		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
+	for idx in 0..onscreen_list.count() {
+		if first_onscreen_layer0.is_some() && (!need_self_owner || self_owner_name.is_some()) {
+			break;
+		}
+		let Some(dict) = cf_array_element::<CFDictionary>(&onscreen_list, idx) else {
 			continue;
 		};
 		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
-		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
-			continue;
-		};
-		let wid = u64::from(window_id);
 
 		if pid == current_pid {
-			if self_owner_name.is_none()
+			if need_self_owner
+				&& self_owner_name.is_none()
 				&& let Some(owner) = cf_dict_string(&dict, key_owner)
 				&& !owner.trim().is_empty()
 			{
@@ -292,30 +320,19 @@ pub fn quick_window_snapshot(
 			continue;
 		}
 
-		live_window_ids.push(wid);
-
-		let owner_name = cf_dict_string(&dict, key_owner)
-			.map(|s| s.trim().to_owned())
-			.filter(|s| !s.is_empty());
-		let cg_name = cf_dict_string(&dict, key_name)
-			.map(|s| s.trim().to_owned())
-			.filter(|s| !s.is_empty());
-
-		if let Some(owner) = &owner_name {
-			all_window_meta
-				.entry(wid)
-				.or_insert_with(|| (pid, owner.clone(), cg_name.clone()));
-		}
-
 		if first_onscreen_layer0.is_none()
 			&& cf_dict_i64(&dict, key_layer) == Some(0)
 			&& cf_dict_bool(&dict, key_onscreen) == Some(true)
 			&& !cf_dict_f64(&dict, key_alpha).is_some_and(|alpha| alpha <= 0.0)
 			&& !cf_dict_bounds_size(&dict, key_bounds)
 				.is_some_and(|(w, h)| w < MIN_QUICK_WINDOW_EXTENT || h < MIN_QUICK_WINDOW_EXTENT)
-			&& owner_name
-				.as_deref()
-				.is_some_and(|owner| !is_system_ui_owner(owner))
+			&& cf_dict_string(&dict, key_owner)
+				.map(|s| s.trim().to_owned())
+				.filter(|s| !s.is_empty())
+				.is_some_and(|owner| !is_system_ui_owner(&owner))
+			&& let Some(wid) = cf_dict_i64(&dict, key_number)
+				.and_then(|v| u32::try_from(v).ok())
+				.map(u64::from)
 		{
 			first_onscreen_layer0 = Some((wid, pid));
 		}
@@ -370,15 +387,63 @@ pub fn quick_window_snapshot(
 
 	// Build candidate records exclusively for verified user windows so unverified
 	// layer-0 XPC/view-service helpers never enter the list before AX finishes.
-	let mut candidate_windows = Vec::new();
-	let mut seen_candidate_ids = HashSet::new();
+	let self_window_ids: HashSet<u64> = self_windows
+		.iter()
+		.map(|win| win.window_id)
+		.filter(|&id| id != 0)
+		.collect();
+	let mut needed_external_ids: Vec<u64> = Vec::new();
+	let mut seen_candidate_ids: HashSet<u64> = HashSet::new();
 
-	let mut push_verified_external = |wid: u64| {
-		if !seen_candidate_ids.insert(wid) {
-			return;
+	let mut enqueue_external = |wid: u64| {
+		if wid != 0 && !self_window_ids.contains(&wid) && seen_candidate_ids.insert(wid) {
+			needed_external_ids.push(wid);
 		}
-		let Some((pid, owner_name, cg_name)) = all_window_meta.get(&wid) else {
-			return;
+	};
+	if let WindowFocusUpdate::Window(wid) = focus_update {
+		enqueue_external(wid);
+	}
+	for &wid in uncached_mru_window_ids {
+		enqueue_external(wid);
+	}
+
+	let mut external_meta: HashMap<u64, (u32, String, Option<String>)> = HashMap::new();
+	if !needed_external_ids.is_empty() {
+		let mut remaining: HashSet<u64> = needed_external_ids.iter().copied().collect();
+		extract_window_meta_from_array(
+			&onscreen_list,
+			current_pid,
+			&mut remaining,
+			&mut external_meta,
+			key_pid,
+			key_number,
+			key_owner,
+			key_name,
+		);
+		if !remaining.is_empty() {
+			let missing_cg_ids: Vec<CGWindowID> = remaining
+				.iter()
+				.filter_map(|&wid| CGWindowID::try_from(wid).ok())
+				.collect();
+			if let Some(desc_list) = cg_window_descriptions_for_ids(&missing_cg_ids) {
+				extract_window_meta_from_array(
+					&desc_list,
+					current_pid,
+					&mut remaining,
+					&mut external_meta,
+					key_pid,
+					key_number,
+					key_owner,
+					key_name,
+				);
+			}
+		}
+	}
+
+	let mut candidate_windows = Vec::with_capacity(needed_external_ids.len() + self_windows.len());
+	for wid in needed_external_ids {
+		let Some((pid, owner_name, cg_name)) = external_meta.get(&wid) else {
+			continue;
 		};
 		let ax_title = probed_title
 			.as_ref()
@@ -400,13 +465,6 @@ pub fn quick_window_snapshot(
 				pid: *pid,
 			},
 		});
-	};
-
-	if let WindowFocusUpdate::Window(wid) = focus_update {
-		push_verified_external(wid);
-	}
-	for &wid in uncached_mru_window_ids {
-		push_verified_external(wid);
 	}
 
 	let owner_for_self = self_owner_name.unwrap_or_else(|| "Ashley".to_owned());
@@ -440,6 +498,52 @@ pub fn quick_window_snapshot(
 		candidate_windows,
 		focus_update,
 	})
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_window_meta_from_array(
+	list: &CFArray,
+	current_pid: u32,
+	remaining: &mut HashSet<u64>,
+	out: &mut HashMap<u64, (u32, String, Option<String>)>,
+	key_pid: &CFString,
+	key_number: &CFString,
+	key_owner: &CFString,
+	key_name: &CFString,
+) {
+	for idx in 0..list.count() {
+		if remaining.is_empty() {
+			break;
+		}
+		let Some(dict) = cf_array_element::<CFDictionary>(list, idx) else {
+			continue;
+		};
+		let Some(wid) = cf_dict_i64(&dict, key_number)
+			.and_then(|v| u32::try_from(v).ok())
+			.map(u64::from)
+		else {
+			continue;
+		};
+		if !remaining.remove(&wid) {
+			continue;
+		}
+		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
+			continue;
+		};
+		if pid == current_pid {
+			continue;
+		}
+		let Some(owner_name) = cf_dict_string(&dict, key_owner)
+			.map(|s| s.trim().to_owned())
+			.filter(|s| !s.is_empty())
+		else {
+			continue;
+		};
+		let cg_name = cf_dict_string(&dict, key_name)
+			.map(|s| s.trim().to_owned())
+			.filter(|s| !s.is_empty());
+		out.insert(wid, (pid, owner_name, cg_name));
+	}
 }
 
 fn is_system_ui_owner(owner_name: &str) -> bool {
@@ -665,7 +769,7 @@ pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 
 	if is_accessibility_trusted() {
 		let (mut out, any_ax_ok) =
-			collect_ax_windows_parallel(&cg_snapshot.pids, &cg_snapshot.titles, &cg_snapshot.props);
+			collect_ax_windows_parallel(&cg_snapshot.pids, &cg_snapshot.titles, &cg_snapshot.z_order);
 		if any_ax_ok || cg_snapshot.pids.is_empty() {
 			out.extend(build_self_window_records(
 				current_pid,
@@ -1005,9 +1109,9 @@ fn read_ax_focus_window_meta(
 		// SAFETY: `AXUIElementCopyMultipleAttributeValues` follows the CoreFoundation Copy rule.
 		let values = unsafe { CFRetained::from_raw(non_null) };
 		if values.count() == 3 {
-			let role = cf_array_element::<CFString>(&values, 0).map(|s| s.to_string());
-			let subrole = cf_array_element::<CFString>(&values, 1).map(|s| s.to_string());
-			let title = cf_array_element::<CFString>(&values, 2).map(|s| s.to_string());
+			let role = cf_array_element::<CFString>(&values, 0).map(|s| cf_string_to_string(&s));
+			let subrole = cf_array_element::<CFString>(&values, 1).map(|s| cf_string_to_string(&s));
+			let title = cf_array_element::<CFString>(&values, 2).map(|s| cf_string_to_string(&s));
 			return (role, subrole, title);
 		}
 	}
@@ -1015,15 +1119,15 @@ fn read_ax_focus_window_meta(
 	let role = ax_copy_attribute(win_el, &role_key)
 		.ok()
 		.and_then(|v| v.downcast::<CFString>().ok())
-		.map(|s| s.to_string());
+		.map(|s| cf_string_to_string(&s));
 	let subrole = ax_copy_attribute(win_el, &subrole_key)
 		.ok()
 		.and_then(|v| v.downcast::<CFString>().ok())
-		.map(|s| s.to_string());
+		.map(|s| cf_string_to_string(&s));
 	let title = ax_copy_attribute(win_el, &title_key)
 		.ok()
 		.and_then(|v| v.downcast::<CFString>().ok())
-		.map(|s| s.to_string());
+		.map(|s| cf_string_to_string(&s));
 	(role, subrole, title)
 }
 
@@ -1173,19 +1277,17 @@ fn is_phantom_or_floating_cg_window(props: Option<CgWindowProps>) -> bool {
 }
 
 struct CgWindowSnapshot {
-	/// Standard desktop windows (`layer == 0`) in front-to-back z-order for the non-AX fallback list.
+	/// Standard desktop windows (`layer == 0`, opaque) in front-to-back z-order for the non-AX fallback list.
 	entries: Vec<CgWindowEntry>,
 	/// Unique `(pid, owner_name)` pairs ordered by first layer-0 z-order appearance.
 	pids: Vec<(u32, String)>,
 	/// PID -> localized `kCGWindowOwnerName` map for layer-0 processes.
 	pid_to_owner: HashMap<u32, String>,
-	/// Native WindowServer titles across all layers keyed by `CGWindowID`, so
-	/// `AXDialog` windows on non-zero layers can still resolve `kCGWindowName`.
+	/// Native WindowServer titles keyed by `CGWindowID` for opaque layer-0 windows
+	/// and allowlisted self windows.
 	titles: HashMap<u64, String>,
-	/// Layer and alpha metadata keyed by `CGWindowID`, used to filter transparent
-	/// (`alpha == 0`) phantoms and non-zero-layer floating overlays during AX enumeration.
-	props: HashMap<u64, CgWindowProps>,
-	/// Front-to-back WindowServer order keyed by `CGWindowID`: `(layer != 0, cg_index)`.
+	/// Front-to-back WindowServer order keyed by `CGWindowID`: `(layer != 0, cg_index)`,
+	/// populated only for opaque layer-0 windows (plus allowlisted self windows).
 	z_order: HashMap<u64, (bool, usize)>,
 }
 
@@ -1198,7 +1300,6 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			pids: Vec::new(),
 			pid_to_owner: HashMap::new(),
 			titles: HashMap::new(),
-			props: HashMap::new(),
 			z_order: HashMap::new(),
 		};
 	};
@@ -1215,27 +1316,35 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 	let mut pid_to_owner: HashMap<u32, String> = HashMap::new();
 	let mut skipped_pids: HashSet<u32> = HashSet::new();
 	let mut titles = HashMap::new();
-	let mut props = HashMap::new();
 	let mut z_order = HashMap::new();
+	let has_self_windows = !included_self_ids.is_empty();
+
 	for idx in 0..list.count() {
 		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
 			continue;
 		};
 
+		let layer = cf_dict_i64(&dict, key_layer);
+		if layer != Some(0) && !has_self_windows {
+			continue;
+		}
+
 		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
-		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
-			continue;
-		};
-		let wid_u64 = u64::from(window_id);
-		let layer = cf_dict_i64(&dict, key_layer);
-		let alpha = cf_dict_f64(&dict, key_alpha);
 
 		if pid == current_pid {
 			// Record z-order and metadata only for explicitly allowlisted self windows
 			// (excluding floating launcher panels and AppKit Space menu-bar helper windows),
 			// and never seed `current_pid` into cross-process AX enumeration.
+			if !has_self_windows {
+				continue;
+			}
+			let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok())
+			else {
+				continue;
+			};
+			let wid_u64 = u64::from(window_id);
 			if !included_self_ids.contains(&wid_u64) {
 				continue;
 			}
@@ -1259,23 +1368,12 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			continue;
 		}
 
-		props
-			.entry(wid_u64)
-			.or_insert(CgWindowProps { layer, alpha });
-		z_order
-			.entry(wid_u64)
-			.or_insert((layer != Some(0), idx as usize));
-		if !titles.contains_key(&wid_u64)
-			&& let Some(name) = cf_dict_string(&dict, key_name)
-		{
-			let trimmed = name.trim();
-			if !trimmed.is_empty() {
-				titles.insert(wid_u64, trimmed.to_owned());
-			}
+		// Filter out non-layer-0 and transparent off-screen surfaces before extracting
+		// string properties or populating lookup maps.
+		if layer != Some(0) {
+			continue;
 		}
-
-		// Keep only standard desktop windows (`layer == 0`, opaque) for process seeding and fallback.
-		if layer != Some(0) || alpha.is_some_and(|a| a <= 0.0) {
+		if cf_dict_f64(&dict, key_alpha).is_some_and(|a| a <= 0.0) {
 			continue;
 		}
 		if skipped_pids.contains(&pid) {
@@ -1293,6 +1391,20 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			slot.insert(owner_name);
 		}
 
+		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
+			continue;
+		};
+		let wid_u64 = u64::from(window_id);
+		z_order.entry(wid_u64).or_insert((false, idx as usize));
+		if !titles.contains_key(&wid_u64)
+			&& let Some(name) = cf_dict_string(&dict, key_name)
+		{
+			let trimmed = name.trim();
+			if !trimmed.is_empty() {
+				titles.insert(wid_u64, trimmed.to_owned());
+			}
+		}
+
 		entries.push(CgWindowEntry { window_id, pid });
 	}
 	CgWindowSnapshot {
@@ -1300,20 +1412,32 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 		pids,
 		pid_to_owner,
 		titles,
-		props,
 		z_order,
 	}
 }
 
+struct PendingAxWindow {
+	window_id: u64,
+	pid: u32,
+	owner_name: String,
+	ax_title: Option<String>,
+	extra_aliases: Vec<String>,
+}
+
+enum AxWindowCandidate {
+	Ready(IndexRecord),
+	NeedsCgVerification(PendingAxWindow),
+}
+
 struct AxWorkerResults {
-	chunks: Vec<(usize, Vec<IndexRecord>)>,
+	chunks: Vec<(usize, Vec<AxWindowCandidate>)>,
 	any_ok: bool,
 }
 
 struct AxParallelContext<'a> {
 	pids: &'a [(u32, String)],
 	cg_titles: &'a HashMap<u64, String>,
-	cg_props: &'a HashMap<u64, CgWindowProps>,
+	cg_valid_layer0: &'a HashMap<u64, (bool, usize)>,
 	next_index: AtomicUsize,
 	results: Mutex<AxWorkerResults>,
 }
@@ -1330,19 +1454,19 @@ extern "C" fn ax_enumeration_worker(ctx_ptr: *mut c_void, _iter: usize) {
 		let Some((pid, owner_name)) = ctx.pids.get(idx) else {
 			break;
 		};
-		let mut records = Vec::new();
+		let mut candidates = Vec::new();
 		if collect_ax_windows_for_pid(
 			*pid,
 			owner_name,
 			&attrs,
 			ctx.cg_titles,
-			ctx.cg_props,
-			&mut records,
+			ctx.cg_valid_layer0,
+			&mut candidates,
 		) {
 			worker_ok = true;
 		}
-		if !records.is_empty() {
-			local.push((idx, records));
+		if !candidates.is_empty() {
+			local.push((idx, candidates));
 		}
 	}
 
@@ -1355,55 +1479,144 @@ extern "C" fn ax_enumeration_worker(ctx_ptr: *mut c_void, _iter: usize) {
 fn collect_ax_windows_parallel(
 	pids: &[(u32, String)],
 	cg_titles: &HashMap<u64, String>,
-	cg_props: &HashMap<u64, CgWindowProps>,
+	cg_valid_layer0: &HashMap<u64, (bool, usize)>,
 ) -> (Vec<IndexRecord>, bool) {
 	if pids.is_empty() {
 		return (Vec::new(), false);
 	}
 
 	let worker_count = pids.len().min(MAX_AX_ENUMERATION_WORKERS);
-	if worker_count <= 1 {
+	let (candidates, any_ok) = if worker_count <= 1 {
 		let attrs = AxWindowAttrs::new();
 		let mut out = Vec::new();
 		let mut any_ok = false;
 		for (pid, owner_name) in pids {
-			any_ok |= collect_ax_windows_for_pid(*pid, owner_name, &attrs, cg_titles, cg_props, &mut out);
+			any_ok |= collect_ax_windows_for_pid(
+				*pid,
+				owner_name,
+				&attrs,
+				cg_titles,
+				cg_valid_layer0,
+				&mut out,
+			);
 		}
-		return (out, any_ok);
-	}
+		(out, any_ok)
+	} else {
+		let ctx = AxParallelContext {
+			pids,
+			cg_titles,
+			cg_valid_layer0,
+			next_index: AtomicUsize::new(0),
+			results: Mutex::new(AxWorkerResults {
+				chunks: Vec::with_capacity(pids.len()),
+				any_ok: false,
+			}),
+		};
+		// Reuse GCD's managed thread pool instead of spawning and joining fresh OS threads per summon.
+		// SAFETY: `dispatch_apply_f` runs synchronously and returns only after all iterations complete,
+		// so `&ctx` stays valid for every worker callback.
+		unsafe {
+			let queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+			dispatch_apply_f(
+				worker_count,
+				queue,
+				ptr::from_ref(&ctx).cast_mut().cast::<c_void>(),
+				ax_enumeration_worker,
+			);
+		}
 
-	let ctx = AxParallelContext {
-		pids,
-		cg_titles,
-		cg_props,
-		next_index: AtomicUsize::new(0),
-		results: Mutex::new(AxWorkerResults {
-			chunks: Vec::with_capacity(pids.len()),
-			any_ok: false,
-		}),
+		let AxWorkerResults { mut chunks, any_ok } = ctx
+			.results
+			.into_inner()
+			.unwrap_or_else(|poisoned| poisoned.into_inner());
+
+		// Restore deterministic PID ordering regardless of worker completion order.
+		chunks.sort_by_key(|(idx, _)| *idx);
+		let flat: Vec<AxWindowCandidate> = chunks.into_iter().flat_map(|(_, recs)| recs).collect();
+		(flat, any_ok)
 	};
-	// Reuse GCD's managed thread pool instead of spawning and joining fresh OS threads per summon.
-	// SAFETY: `dispatch_apply_f` runs synchronously and returns only after all iterations complete,
-	// so `&ctx` stays valid for every worker callback.
-	unsafe {
-		let queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-		dispatch_apply_f(
-			worker_count,
-			queue,
-			ptr::from_ref(&ctx).cast_mut().cast::<c_void>(),
-			ax_enumeration_worker,
-		);
+
+	let records = finalize_ax_candidates(candidates);
+	(records, any_ok)
+}
+
+/// Resolves any AX windows whose real `CGWindowID` was not already verified as
+/// an opaque `layer == 0` window during `collect_cg_windows` via a single batch
+/// `CGWindowListCreateDescriptionFromArray` query, rejecting transparent
+/// phantoms and non-zero-layer floating surfaces.
+fn finalize_ax_candidates(candidates: Vec<AxWindowCandidate>) -> Vec<IndexRecord> {
+	let unverified_ids: Vec<CGWindowID> = candidates
+		.iter()
+		.filter_map(|cand| match cand {
+			AxWindowCandidate::NeedsCgVerification(pending) => {
+				CGWindowID::try_from(pending.window_id).ok()
+			}
+			AxWindowCandidate::Ready(_) => None,
+		})
+		.collect();
+
+	let mut batch_props: HashMap<u64, (CgWindowProps, Option<String>)> = HashMap::new();
+	if let Some(desc_list) = cg_window_descriptions_for_ids(&unverified_ids) {
+		let key_number: &CFString = unsafe { kCGWindowNumber };
+		let key_layer: &CFString = unsafe { kCGWindowLayer };
+		let key_alpha: &CFString = unsafe { kCGWindowAlpha };
+		let key_name: &CFString = unsafe { kCGWindowName };
+		for idx in 0..desc_list.count() {
+			let Some(dict) = cf_array_element::<CFDictionary>(&desc_list, idx) else {
+				continue;
+			};
+			let Some(wid) = cf_dict_i64(&dict, key_number)
+				.and_then(|v| u32::try_from(v).ok())
+				.map(u64::from)
+			else {
+				continue;
+			};
+			let props = CgWindowProps {
+				layer: cf_dict_i64(&dict, key_layer),
+				alpha: cf_dict_f64(&dict, key_alpha),
+			};
+			let cg_name = if is_phantom_or_floating_cg_window(Some(props)) {
+				None
+			} else {
+				cf_dict_string(&dict, key_name)
+					.map(|s| s.trim().to_owned())
+					.filter(|s| !s.is_empty())
+			};
+			batch_props.entry(wid).or_insert((props, cg_name));
+		}
 	}
 
-	let AxWorkerResults { mut chunks, any_ok } = ctx
-		.results
-		.into_inner()
-		.unwrap_or_else(|poisoned| poisoned.into_inner());
-
-	// Restore deterministic PID ordering regardless of worker completion order.
-	chunks.sort_by_key(|(idx, _)| *idx);
-	let out = chunks.into_iter().flat_map(|(_, recs)| recs).collect();
-	(out, any_ok)
+	let mut out = Vec::with_capacity(candidates.len());
+	for cand in candidates {
+		match cand {
+			AxWindowCandidate::Ready(record) => out.push(record),
+			AxWindowCandidate::NeedsCgVerification(pending) => {
+				let batch_entry = batch_props.get(&pending.window_id);
+				if is_phantom_or_floating_cg_window(batch_entry.map(|(props, _)| *props)) {
+					continue;
+				}
+				let cg_name = batch_entry.and_then(|(_, name)| name.as_deref());
+				let Some(title) = resolve_window_title(cg_name, pending.ax_title) else {
+					continue;
+				};
+				let aliases = build_window_aliases(&title, &pending.owner_name, &pending.extra_aliases);
+				out.push(IndexRecord {
+					id: format!("win:{}", pending.window_id),
+					kind: ItemKind::Window,
+					title,
+					subtitle: Some(pending.owner_name.clone()),
+					aliases,
+					icon_key: format!("pid:{}", pending.pid),
+					payload: ItemPayload::Window {
+						window_id: pending.window_id,
+						app_name: pending.owner_name,
+						pid: pending.pid,
+					},
+				});
+			}
+		}
+	}
+	out
 }
 
 /// Thread-local CoreFoundation attribute keys reused across AX queries on one worker.
@@ -1434,8 +1647,8 @@ fn collect_ax_windows_for_pid(
 	owner_name: &str,
 	attrs: &AxWindowAttrs,
 	cg_titles: &HashMap<u64, String>,
-	cg_props: &HashMap<u64, CgWindowProps>,
-	out: &mut Vec<IndexRecord>,
+	cg_valid_layer0: &HashMap<u64, (bool, usize)>,
+	out: &mut Vec<AxWindowCandidate>,
 ) -> bool {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
 	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
@@ -1469,9 +1682,21 @@ fn collect_ax_windows_for_pid(
 		if !seen_ids.insert(window_id) {
 			continue;
 		}
-		// Reject transparent (`alpha == 0`) phantoms and non-zero-layer floating
-		// HUDs/toasts or desktop replacements that still advertise standard subroles.
-		if is_phantom_or_floating_cg_window(cg_props.get(&window_id).copied()) {
+
+		// Windows absent from the pre-filtered opaque layer-0 CG map may be
+		// transparent phantoms, floating overlays, or newly created windows; defer
+		// real CGWindowIDs to a single batch CGWindowListCreateDescriptionFromArray check.
+		if !cg_valid_layer0.contains_key(&window_id) && CGWindowID::try_from(window_id).is_ok() {
+			let extra_aliases = app_aliases
+				.get_or_insert_with(|| bilingual_aliases_for_pid(pid))
+				.clone();
+			out.push(AxWindowCandidate::NeedsCgVerification(PendingAxWindow {
+				window_id,
+				pid,
+				owner_name: owner_name.to_owned(),
+				ax_title,
+				extra_aliases,
+			}));
 			continue;
 		}
 
@@ -1483,7 +1708,7 @@ fn collect_ax_windows_for_pid(
 		let extra_aliases = app_aliases.get_or_insert_with(|| bilingual_aliases_for_pid(pid));
 		let aliases = build_window_aliases(&title, owner_name, extra_aliases);
 
-		out.push(IndexRecord {
+		out.push(AxWindowCandidate::Ready(IndexRecord {
 			id: format!("win:{window_id}"),
 			kind: ItemKind::Window,
 			title,
@@ -1495,7 +1720,7 @@ fn collect_ax_windows_for_pid(
 				app_name: owner_name.to_owned(),
 				pid,
 			},
-		});
+		}));
 	}
 
 	true
@@ -1634,8 +1859,8 @@ fn read_ax_window_meta(
 		// SAFETY: `AXUIElementCopyMultipleAttributeValues` follows the CoreFoundation Copy rule.
 		let values = unsafe { CFRetained::from_raw(non_null) };
 		if values.count() == 2 {
-			let subrole = cf_array_element::<CFString>(&values, 0).map(|s| s.to_string());
-			let title = cf_array_element::<CFString>(&values, 1).map(|s| s.to_string());
+			let subrole = cf_array_element::<CFString>(&values, 0).map(|s| cf_string_to_string(&s));
+			let title = cf_array_element::<CFString>(&values, 1).map(|s| cf_string_to_string(&s));
 			return (subrole, title);
 		}
 	}
@@ -1643,11 +1868,11 @@ fn read_ax_window_meta(
 	let subrole = ax_copy_attribute(win_el, &attrs.subrole)
 		.ok()
 		.and_then(|v| v.downcast::<CFString>().ok())
-		.map(|s| s.to_string());
+		.map(|s| cf_string_to_string(&s));
 	let title = ax_copy_attribute(win_el, &attrs.title)
 		.ok()
 		.and_then(|v| v.downcast::<CFString>().ok())
-		.map(|s| s.to_string());
+		.map(|s| cf_string_to_string(&s));
 	(subrole, title)
 }
 
@@ -1727,10 +1952,88 @@ fn cf_dict_bounds_size(dict: &CFDictionary, key: &CFString) -> Option<(f64, f64)
 	Some((width, height))
 }
 
+/// Converts a `CFString` into an owned UTF-8 `String` without `Display::fmt`'s
+/// incremental reallocations.
+///
+/// Tries `CFStringGetCStringPtr(kCFStringEncodingUTF8)` first and falls back to
+/// a stack buffer (for short strings) or a single pre-sized `CFStringGetBytes`
+/// allocation.
+fn cf_string_to_string(cf_str: &CFString) -> String {
+	let len = cf_str.length();
+	if len <= 0 {
+		return String::new();
+	}
+	let encoding = CFStringBuiltInEncodings::EncodingUTF8.0;
+	let ptr = cf_str.c_string_ptr(encoding);
+	if !ptr.is_null() {
+		// SAFETY: `CFStringGetCStringPtr` returns a NUL-terminated UTF-8 buffer
+		// valid for the lifetime of `cf_str`. Comparing byte length against UTF-16
+		// code-unit count ensures an interior NUL did not truncate the string.
+		if let Ok(s) = unsafe { CStr::from_ptr(ptr) }.to_str()
+			&& s.len() >= len as usize
+		{
+			return s.to_owned();
+		}
+	}
+
+	let range = CFRange {
+		location: 0,
+		length: len,
+	};
+	let mut used_len: CFIndex = 0;
+	let max_size = CFString::maximum_size_for_encoding(len, encoding);
+	if max_size > 0 && max_size <= 512 {
+		let mut stack_buf = [0u8; 512];
+		let converted = unsafe {
+			cf_str.bytes(
+				range,
+				encoding,
+				0,
+				false,
+				stack_buf.as_mut_ptr(),
+				stack_buf.len() as CFIndex,
+				&mut used_len,
+			)
+		};
+		if converted == len
+			&& used_len >= 0
+			&& (used_len as usize) <= stack_buf.len()
+			&& let Ok(s) = std::str::from_utf8(&stack_buf[..used_len as usize])
+		{
+			return s.to_owned();
+		}
+	} else {
+		let converted =
+			unsafe { cf_str.bytes(range, encoding, 0, false, ptr::null_mut(), 0, &mut used_len) };
+		if converted == len && used_len > 0 {
+			let mut buf = vec![0u8; used_len as usize];
+			let mut written: CFIndex = 0;
+			let converted2 = unsafe {
+				cf_str.bytes(
+					range,
+					encoding,
+					0,
+					false,
+					buf.as_mut_ptr(),
+					used_len,
+					&mut written,
+				)
+			};
+			if converted2 == len && written >= 0 && (written as usize) <= buf.len() {
+				buf.truncate(written as usize);
+				if let Ok(s) = String::from_utf8(buf) {
+					return s;
+				}
+			}
+		}
+	}
+	cf_str.to_string()
+}
+
 fn cf_dict_string(dict: &CFDictionary, key: &CFString) -> Option<String> {
 	let val = cf_dict_get_cf_type(dict, key)?;
 	let cf_str = val.downcast::<CFString>().ok()?;
-	Some(cf_str.to_string())
+	Some(cf_string_to_string(&cf_str))
 }
 
 #[cfg(test)]
@@ -1755,7 +2058,6 @@ mod tests {
 			pids: Vec::new(),
 			pid_to_owner: HashMap::from([(42, "Ashley".to_owned())]),
 			titles: HashMap::from([(200, "From WindowServer".to_owned())]),
-			props: HashMap::new(),
 			z_order: HashMap::from([(100, (false, 1)), (200, (false, 0))]),
 		};
 		let self_windows = vec![
@@ -1803,8 +2105,30 @@ mod tests {
 	fn live_window_ids_returns_valid_ids() {
 		if let Some(ids) = live_window_ids() {
 			for id in ids {
-				assert!(id <= u64::from(u32::MAX));
+				assert!(id > 0 && id <= u64::from(u32::MAX));
 			}
+		}
+	}
+
+	#[test]
+	fn cf_string_conversion_handles_empty_ascii_unicode_and_long_strings() {
+		for sample in [
+			"",
+			"Finder",
+			"访达 — 桌面",
+			"🚀 Emoji + 中文 + ASCII",
+			&"长标题测试 ".repeat(120),
+		] {
+			let cf = CFString::from_str(sample);
+			assert_eq!(cf_string_to_string(&cf), sample);
+		}
+	}
+
+	#[test]
+	fn cg_window_descriptions_for_ids_handles_empty_and_missing() {
+		assert!(cg_window_descriptions_for_ids(&[]).is_none());
+		if let Some(arr) = cg_window_descriptions_for_ids(&[u32::MAX]) {
+			assert_eq!(arr.count(), 0);
 		}
 	}
 

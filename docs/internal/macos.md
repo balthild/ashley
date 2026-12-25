@@ -150,14 +150,16 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `com.apple.screenIsUnlocked` to recover from sleep/lock tap disables and refresh window state. It
   tracks hold state synchronously in the tap callback for FIFO confirmation on `Cmd` release and
   delays showing `LauncherPanel` by 100ms on the initial press (revealing immediately if a second
-  step arrives) so single blind switches complete via a synchronous ~1–2 ms WindowServer snapshot
-  (`platform_quick_window_snapshot` / `WindowsSynced`, which prunes closed windows, calibrates focus
-  via a 15 ms-capped `AXFocusedWindow` probe only on a frontmost mismatch, and backfills strictly
-  verified focused/MRU windows plus allowlisted self windows so unverified layer-0 XPC/view-service
-  helpers never flash into the list) and `WindowFocusExecutor` without flashing UI, while keeping
-  the background full AX refresh running after confirmation so authoritative titles and bilingual
-  aliases settle silently. Under macOS Secure Event Input, the OS bypasses third-party event taps
-  and falls back to the native App Switcher.
+  step arrives) so single blind switches complete via a synchronous WindowServer snapshot
+  (`platform_quick_window_snapshot` / `WindowsSynced`, which uses `CGWindowListCreate` for all-layer
+  pruning without plist serialization, `OptionOnScreenOnly` for topmost layer-0 checks, on-demand
+  `CGWindowListCreateDescriptionFromArray` for off-screen verified backfill IDs, a 15 ms-capped
+  `AXFocusedWindow` probe only on a frontmost mismatch, and strictly verified focused/MRU plus
+  allowlisted self windows so unverified layer-0 XPC/view-service helpers never flash into the list)
+  and `WindowFocusExecutor` without flashing UI, while keeping the background full AX refresh
+  running after confirmation so authoritative titles and bilingual aliases settle silently. Under
+  macOS Secure Event Input, the OS bypasses third-party event taps and falls back to the native App
+  Switcher.
 
 ### Application and System Settings Discovery
 
@@ -198,19 +200,20 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 ### Window Enumeration, Focus MRU, and Activation
 
 - **Hybrid CG + AX enumeration (current-Space scope)**: Combines `CGWindowListCopyWindowInfo`
-  (layer-0 opaque desktop discovery plus all-layer `kCGWindowName` titles, alpha/layer metadata, and
-  front-to-back z-order) with concurrent per-process `AXWindows` queries via GCD `dispatch_apply_f`
-  (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout) when Accessibility
-  is trusted. Process seeding skips system UI daemons (`Window Server`, `WindowManager`, `Dock`,
-  `Control Center`, `Notification Center`, `Spotlight`) and XPC service processes (`processType ==
-  'XPC!'` via `GetProcessInformation` with `#pragma pack(push, 2)` 64-bit `ProcessInfoRec`, cached
-  per `(pid, owner_name)`, with narrow user-facing exceptions for `Passwords.app` and Android
-  Emulator `qemu-system*`). Per-window filtering also deduplicates repeated `AXWindows` entries per
-  PID and rejects transparent (`alpha == 0`, such as Outlook reminder phantoms) or non-zero-layer
-  (`layer != 0`, such as floating HUDs/toasts or desktop replacements) CG entries that still carry
-  `AXStandardWindow` / `AXDialog` subroles. Because `kCGWindowOwnerName` follows the active display
-  locale, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches
-  bilingual names from `apps::inspect_app_bundle`.
+  (filtering to opaque `layer == 0` entries before reading `kCGWindowName`, owner names, or z-order,
+  and batch-verifying any remaining `AXWindows` `CGWindowID`s via
+  `CGWindowListCreateDescriptionFromArray`) with concurrent per-process `AXWindows` queries via GCD
+  `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout)
+  when Accessibility is trusted. Process seeding skips system UI daemons (`Window Server`,
+  `WindowManager`, `Dock`, `Control Center`, `Notification Center`, `Spotlight`) and XPC service
+  processes (`processType == 'XPC!'` via `GetProcessInformation` with `#pragma pack(push, 2)` 64-bit
+  `ProcessInfoRec`, cached per `(pid, owner_name)`, with narrow user-facing exceptions for
+  `Passwords.app` and Android Emulator `qemu-system*`). Per-window filtering also deduplicates
+  repeated `AXWindows` entries per PID and rejects transparent (`alpha == 0`, such as Outlook
+  reminder phantoms) or non-zero-layer (`layer != 0`, such as floating HUDs/toasts or desktop
+  replacements) CG entries that still carry `AXStandardWindow` / `AXDialog` subroles. Because
+  `kCGWindowOwnerName` follows the active display locale, `windows.rs` resolves each PID's enclosing
+  `.app` bundle via `proc_pidpath` and caches bilingual names from `apps::inspect_app_bundle`.
 - **Current-Space scope and off-Space AppKit behavior (future reference)**: Ashley intentionally
   switches within the current Space (plus minimized and `Cmd+H` hidden-app windows). Note for any
   future cross-Space feature that AppKit's `-[NSApplication accessibilityWindowsAttribute]`
