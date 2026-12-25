@@ -168,7 +168,11 @@ private final class SettingsWindow: NSWindow {
 			}
 			// Keep focus when clicking inside the active table or its own `+`/`−`
 			// buttons so clicking `−` can act on the selected row before blur.
-			if isClickInsideActiveTableScope(event, hitView: hitView) {
+			// Skip this exemption while editing text so clicking outside the field
+			// commits the inline editor immediately.
+			if !Self.isEditableTextResponder(firstResponder),
+				isClickInsideActiveTableScope(event, hitView: hitView)
+			{
 				return
 			}
 			// Avoid redundant focus churn when clicking inside the already-focused sidebar.
@@ -209,6 +213,16 @@ private final class SettingsWindow: NSWindow {
 				}
 			}
 		}
+	}
+
+	private static func isEditableTextResponder(_ responder: NSResponder?) -> Bool {
+		if let textField = responder as? NSTextField, textField.isEditable, textField.isEnabled {
+			return true
+		}
+		if let textView = responder as? NSTextView, textView.isEditable {
+			return true
+		}
+		return false
 	}
 
 	private static func isInsideEditableTextInput(_ view: NSView) -> Bool {
@@ -837,13 +851,28 @@ private struct StringListTable: View {
 		Binding(
 			get: { selectedRowID },
 			set: { newValue in
-				if case .saved(let index) = newValue {
+				switch newValue {
+				case .saved(let index):
 					selectedRowID = newValue
 					lastSelectedIndex = index
-				} else {
+				case .draft(let id) where id == draftID:
+					selectedRowID = newValue
+				default:
 					selectedRowID = nil
 				}
 			}
+		)
+	}
+
+	private var savedSelection: Binding<RowID?> {
+		Binding(
+			get: {
+				if case .saved = selectedRowID {
+					return selectedRowID
+				}
+				return nil
+			},
+			set: { selectedRowID = $0 }
 		)
 	}
 
@@ -883,6 +912,7 @@ private struct StringListTable: View {
 									cancelDraft(id: id)
 								}
 							)
+							.background(TableViewLocator(scope: focusScope))
 							.id(id)
 						}
 					}
@@ -902,7 +932,7 @@ private struct StringListTable: View {
 						addDisabled: draftID != nil,
 						focusScope: focusScope,
 						onAdd: startAdding,
-						selection: tableSelection,
+						selection: savedSelection,
 						onRemove: removeRow
 					)
 				}
@@ -910,7 +940,7 @@ private struct StringListTable: View {
 		}
 		.onAppear {
 			focusScope.onLoseFocus = {
-				if selectedRowID != nil {
+				if draftID == nil, selectedRowID != nil {
 					selectedRowID = nil
 				}
 			}
@@ -943,13 +973,17 @@ private struct StringListTable: View {
 
 	private func startAdding() {
 		guard draftID == nil else { return }
-		selectedRowID = nil
-		draftID = UUID()
+		let id = UUID()
+		draftID = id
+		selectedRowID = .draft(id)
 	}
 
 	private func commitDraft(id: UUID, text: String) {
 		guard draftID == id else { return }
 		draftID = nil
+		if selectedRowID == .draft(id) {
+			selectedRowID = nil
+		}
 		let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 		guard !trimmed.isEmpty else { return }
 		var next = values
@@ -962,6 +996,9 @@ private struct StringListTable: View {
 	private func cancelDraft(id: UUID) {
 		guard draftID == id else { return }
 		draftID = nil
+		if selectedRowID == .draft(id) {
+			selectedRowID = nil
+		}
 	}
 
 	private func removeRow(_ id: RowID) {
@@ -1287,14 +1324,14 @@ private final class AutoFocusingTextField: NSTextField {
 
 /// Inline AppKit text field mounted inside a new `Table` row.
 ///
-/// Owns its draft text directly in AppKit to avoid re-evaluating the surrounding SwiftUI
-/// `Table` on every keystroke, committing on IME-safe Return or focus loss and cancelling
-/// on Escape.
+/// Uses a borderless `NSTextField` with `textBackgroundColor` and exact single-line height
+/// (matching macOS System Settings editable tables such as Network DNS), owning its draft
+/// text directly in AppKit to avoid re-evaluating the surrounding SwiftUI `Table` on every
+/// keystroke while committing on IME-safe Return or focus loss and cancelling on Escape.
 private struct InlineTableTextField: NSViewRepresentable {
 	var placeholder: String = ""
 	var font: NSFont = .monospacedSystemFont(ofSize: 12, weight: .regular)
 	var accessibilityLabel: String = ""
-	var insets: NSEdgeInsets = NSEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
 	var onCommit: (String) -> Void
 	var onCancel: () -> Void
 
@@ -1304,25 +1341,18 @@ private struct InlineTableTextField: NSViewRepresentable {
 
 	func makeNSView(context: Context) -> AutoFocusingTextField {
 		let field = AutoFocusingTextField(frame: .zero)
-		let cell = PaddedTextFieldCell(textCell: "")
-		cell.textInsets = insets
-		cell.isEditable = true
-		cell.isSelectable = true
-		cell.isBezeled = true
-		cell.bezelStyle = .squareBezel
-		cell.drawsBackground = true
-		cell.backgroundColor = .textBackgroundColor
-		cell.textColor = .controlTextColor
-		cell.usesSingleLineMode = true
-		cell.isScrollable = true
-		cell.wraps = false
-		cell.lineBreakMode = .byClipping
-		cell.focusRingType = .default
-		cell.font = font
-		cell.placeholderString = placeholder
-		cell.alignment = .left
-		field.cell = cell
-		field.bezelStyle = .squareBezel
+		field.isEditable = true
+		field.isSelectable = true
+		field.isBezeled = false
+		field.isBordered = false
+		field.drawsBackground = true
+		field.backgroundColor = .textBackgroundColor
+		field.textColor = .controlTextColor
+		field.usesSingleLineMode = true
+		field.cell?.isScrollable = true
+		field.cell?.wraps = false
+		field.lineBreakMode = .byClipping
+		field.focusRingType = .none
 		field.font = font
 		field.alignment = .left
 		field.placeholderString = placeholder
@@ -1344,7 +1374,8 @@ private struct InlineTableTextField: NSViewRepresentable {
 		nsView: AutoFocusingTextField,
 		context: Context
 	) -> CGSize? {
-		let height = max(20, nsView.intrinsicContentSize.height)
+		let intrinsicHeight = nsView.intrinsicContentSize.height
+		let height = intrinsicHeight > 0 ? intrinsicHeight : 15
 		let width = proposal.replacingUnspecifiedDimensions(
 			by: CGSize(width: 240, height: height)
 		).width
