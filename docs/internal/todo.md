@@ -3,10 +3,10 @@
 Unimplemented roadmap items and deferred features. Implemented architecture and macOS platform
 details live in [architecture.md](architecture.md) and [macos.md](macos.md).
 
-## Windows Support (P4)
+## Windows Support
 
 - **`ashley-platform::windows`**:
-  - Bilingual application discovery combining `.lnk` localised names, executable version info, and
+  - Bilingual application discovery combining `.lnk` localized names, executable version info, and
     UWP `AppxManifest.xml` resources.
   - Windows Settings discovery (`ms-settings:` URIs) feeding `InputEvent::SystemSettingsUpdated` and
     `Effect::OpenUrl`.
@@ -30,6 +30,9 @@ details live in [architecture.md](architecture.md) and [macos.md](macos.md).
 - **Dedicated calculator card UI**: Default mode currently renders inline `RowKind::Calculator`
   results using standard `ResultRow` cells. A dedicated Raycast-style split expression/result card
   can be layered on later without changing `ashley-calc`.
+- **Live filesystem and catalog watching**: Background auto-refresh for application directories or a
+  persistent file index. On macOS, use `FSEvents` rather than `open()` + `DispatchSource`. See
+  [macos.md](macos.md#deferred-live-directory-watching).
 - **macOS Keychain secret storage**: Deferred until Ashley stores secrets. Follow the standalone C
   helper design in [macos.md](macos.md#deferred-keychain-helper).
 - **Third-party transparent overlays vs. IME outside-click guard**:

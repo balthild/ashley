@@ -50,8 +50,9 @@ and dropped for the stated reason.
 ### SwiftPM + split build/bundle/sign scripts for `apps/macos`
 
 - **Reason**: SwiftPM natively compiles macOS executables, `Package.swift` stays the single source
-  of truth, and `build-swift.sh`, `bundle.sh`, and `sign-app.sh` keep compilation, bundling, and
-  signing cleanly separated.
+  of truth, and `build-rust.sh`, `build-swift.sh`, `bundle.sh`, `sign-app.sh`, and `package-dmg.sh`
+  keep Rust FFI generation, Swift compilation, bundling, signing, and DMG packaging cleanly
+  separated.
 - **Rejected**:
   - `xtool`: does not support macOS targets.
   - Hand-maintained `.xcodeproj` / XcodeGen: duplicates the target graph and drifts easily.
@@ -59,8 +60,9 @@ and dropped for the stated reason.
 ### 100-year self-signed certificate + `sign-app.sh`
 
 - **Reason**: Provides a stable Designated Requirement (`identifier` + `certificate root`) so macOS
-  Accessibility TCC grants survive rebuilds without a paid Apple Developer account, while
-  `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds.
+  TCC grants (Accessibility, Screen Recording) survive both local rebuilds and CI DMG release
+  upgrades (`.github/workflows/release.yml` via `MACOS_SIGNING_SOURCE=env`) without a paid Apple
+  Developer account, while `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds.
 - **Rejected**:
   - Ad-hoc-only signing: changing `cdhash` resets TCC grants on every rebuild.
   - Requiring a paid Developer ID for local development.

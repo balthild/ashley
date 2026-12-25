@@ -3,256 +3,299 @@
 OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `apps/macos` and
 `ashley-platform::macos`. Routine build commands live in [AGENTS.md](../../AGENTS.md).
 
-## Panel Windowing, Materials, and Liquid Glass
+## Floating Panel and Windowing
 
-- **Panel configuration**: `LauncherPanel` is an `NSPanel` with `[.titled, .fullSizeContentView,
-  .nonactivatingPanel]`, `moveToActiveSpace | fullScreenAuxiliary | stationary` collection behavior,
-  `LSUIElement = true`, and a window level above `mainMenuWindow`, so summoning over fullscreen
-  Spaces moves the panel onto the active Space without triggering a desktop switch, while Space
-  transitions leave the panel behind on its original Space until summoned again. `AppDelegate`
-  observes `NSWorkspace.activeSpaceDidChangeNotification` to dismiss a visible panel when
-  `!panel.isOnActiveSpace` (avoiding false dismissal if a delayed ~1 s notification arrives after
-  the panel was already re-summoned onto the destination Space), and
-  `LauncherController.togglePanel` re-summons immediately when the hotkey fires while
-  `!panel.isOnActiveSpace`. The title bar and standard window buttons are hidden so it presents as a
-  floating launcher card.
-- **Rim highlight, rounded clipping, and Liquid Glass**: `.titled`, `.fullSizeContentView`, and
-  `isOpaque = true` are required on macOS 15 to preserve the native rim highlight and let the window
-  clip a `.behindWindow` `NSVisualEffectView` (`popover` material, matching high-contrast floating
-  panels over dark backgrounds) to its own rounded corners. `.borderless` and `isOpaque = false`
-  drop the rim highlight, and `layer.cornerRadius` does not clip the behind-window material. On
-  macOS 26+, `LauncherPanel` checks `#available(macOS 26.0, *)` at runtime and embeds the
-  `NSHostingView` via `NSGlassEffectView.contentView` (with `isOpaque = false`, `backgroundColor =
-  .clear`) instead of `addSubview` so glass z-ordering stays intact. Because `.fullSizeContentView`
-  makes AppKit report the hidden title bar as a safe-area inset, `NSHostingView.safeAreaRegions`
-  must be cleared to `[]` on both OS versions, and `NSHostingView.sizingOptions` is cleared to `[]`
-  so SwiftUI constraints never resist dynamic panel height shrinks.
-- **Placement and resizing**: Summoning coalesces initial sizing and cursor-screen positioning into
-  a single `setFrame` anchored horizontally centred near the upper third of the `NSScreen`
-  containing `NSEvent.mouseLocation`. Subsequent resizing keeps the configured `panel_width` fixed
-  across compact, content-adaptive expanded list, and fixed split-detail heights while keeping
-  `frame.maxY` and `frame.midX` fixed so the search bar stays put. `ResultListView` uses `VStack`
-  for short lists (`<= 16` rows, covering every list below the 440 pt ceiling) and `LazyVStack`
-  above that threshold, because `LazyVStack` emits unstable intermediate heights during row
-  transitions. `ResultListMetrics` caches measured SwiftUI `Text` single-line heights rather than
-  raw `NSFont` metrics (which under-report SwiftUI `Text` by 1–2 pt at sizes such as default 15 pt).
-  `ContentView` gates expanded content on `view.visible`, and `LauncherPanel` / `ActionMenuPanel`
-  retain the latest reported `(key, height)` measurement so `.onGeometryChange` callbacks emitted
-  before `updateLayoutMetrics` runs are never lost.
-- **Non-blocking shell effects and icon cache**: Confirmation side effects avoid blocking
-  `@MainActor` ahead of `Effect::HidePanel`: `Effect::CopyText` writes directly to
-  `NSPasteboard.general`, app/file/URL/reveal actions use non-blocking `NSWorkspace.shared` APIs,
-  and `Effect::FocusWindow` runs off `@MainActor`. `IconCache` resolves memory hits, `symbol:`, and
-  `pid:` keys synchronously and moves filesystem `stat`, disk PNG cache I/O, CoreGraphics thumbnail
-  rendering, and ImageIO PNG encoding off `@MainActor`.
-- **Floating menu child panels**: The `Cmd+K` context action menu runs in a child `ActionMenuPanel`
-  (`addChildWindow(..., ordered: .above)`) anchored to the bottom-right of the scrollable result
-  area, and the bottom-left footer app menu runs in a matching child `FooterMenuPanel` anchored to
-  the bottom-left above the footer bar, so both float outside short panels without stretching
-  `LauncherPanel`. `windowDidResignKey` is deferred one runloop turn to handle key-window handoffs
-  between the parent and child panels cleanly.
-- **Outside-click dismissal and IME candidates**: Because `.nonactivatingPanel` in an inactive
-  `.accessory` app does not reliably receive `windowDidResignKey` when clicking another app
-  (especially the already-frontmost app or Desktop), `AppDelegate` pairs `windowDidResignKey` with
-  visible-only global/local mouse-down monitors and
+### Panel Configuration and Spaces
+
+- **Floating panel style**: `LauncherPanel` is an `NSPanel` with `[.titled, .fullSizeContentView,
+  .nonactivatingPanel]`, a window level above `mainMenuWindow`, hidden titlebar and traffic-light
+  buttons, and `isMovableByWindowBackground = true`, paired with `LSUIElement = true` in
+  `Info.plist` and `.accessory` activation policy.
+- **Spaces and fullscreen behavior**: `moveToActiveSpace | fullScreenAuxiliary | stationary` moves
+  the panel onto the active fullscreen or desktop Space when summoned without triggering a Space
+  switch, while leaving it behind on manual Space transitions. `AppDelegate` observes
+  `NSWorkspace.activeSpaceDidChangeNotification` and dismisses only when `!panel.isOnActiveSpace`
+  (avoiding false dismissal if a delayed ~1 s notification arrives after re-summoning onto the
+  destination Space), and `LauncherController.togglePanel` re-summons immediately when invoked while
+  `!panel.isOnActiveSpace`.
+
+### Materials, Liquid Glass, and Hosting View Overrides
+
+- **macOS 15 vibrancy vs. macOS 26 Liquid Glass**: On macOS 15, `.titled`, `.fullSizeContentView`,
+  and `isOpaque = true` preserve the native rim highlight and let the window clip a `.behindWindow`
+  `NSVisualEffectView` (`.popover` material) to its rounded corners (`.borderless` and `isOpaque =
+  false` drop the rim highlight, and `layer.cornerRadius` does not clip behind-window vibrancy). On
+  macOS 26+, `#available(macOS 26.0, *)` sets `isOpaque = false` and `backgroundColor = .clear` and
+  embeds `NSHostingView` via `NSGlassEffectView.contentView` rather than `addSubview` so glass
+  z-ordering stays intact.
+- **Hosting view and scroll drag overrides**: `NSHostingView.safeAreaRegions` is cleared to `[]` on
+  both OS versions so AppKit's hidden `.fullSizeContentView` titlebar adds no top inset, and
+  `sizingOptions` is cleared to `[]` so SwiftUI constraints never resist dynamic panel height
+  shrinks. Because SwiftUI's backing `HostingScrollView` defaults to `mouseDownCanMoveWindow ==
+  true`, `ResultListView` places a pass-through `NonDraggableView` (`mouseDownCanMoveWindow ==
+  false`) behind the `ScrollView` so dragging inside results never drags the window.
+
+### Placement and Adaptive Height Stabilization
+
+- **Cursor-screen placement and top-edge pinning**: Summoning coalesces initial sizing and
+  positioning into a single `setFrame`, centering horizontally on the `NSScreen` containing
+  `NSEvent.mouseLocation` with the top edge anchored 22% down from `visibleFrame.maxY`
+  (`topAnchorRatio = 0.22`). Subsequent resizes keep `panel_width`, `frame.maxY`, and `frame.midX`
+  fixed across compact (`60` pt), content-adaptive expanded list (`440` pt total panel ceiling), and
+  fixed split-detail (`460` pt) frames so the search bar stays put.
+- **List measurement stability**: `ResultListView` uses eager `VStack` for short lists (`<= 16`
+  rows, covering every list below the `440` pt panel ceiling) and `LazyVStack` above `16` rows
+  because `LazyVStack` emits unstable intermediate heights during row transitions.
+  `ResultListMetrics` caches single-line heights measured from SwiftUI `Text` via
+  `NSHostingView.fittingSize` rather than raw `NSFont` metrics (which under-report SwiftUI `Text` by
+  1-2 pt). `ContentView` gates expanded content on `view.visible`, and `LauncherPanel` and
+  `ActionMenuPanel` retain the latest `(key, height)` `.onGeometryChange` report so measurements
+  emitted before `updateLayoutMetrics` runs are never lost.
+
+### Child Menu Panels and Outside-Click Dismissal
+
+- **Floating child menu panels**: `ActionMenuPanel` (`Cmd+K`, anchored bottom-right above the
+  footer) and `FooterMenuPanel` (bottom-left app menu above the footer, including a `#if DEBUG`
+  `Restart to Release` handoff item) attach via `addChildWindow(..., ordered: .above)` so both can
+  float outside short panels without stretching `LauncherPanel`. `windowDidResignKey` is deferred
+  one runloop turn for clean parent/child key handoffs, and `AppDelegate`'s local mouse-down monitor
+  snapshots child-menu open state before `.leftMouseDown` closes the child panel so clicking a
+  parent footer toggle button closes the menu rather than re-opening it on `.leftMouseUp`.
+- **Outside-click monitors**: Because `.nonactivatingPanel` in an inactive `.accessory` app does not
+  reliably receive `windowDidResignKey` when clicking the already-frontmost app or Desktop,
+  `AppDelegate` pairs `windowDidResignKey` with visible-only global/local mouse-down monitors and
   `NSWorkspace.didActivateApplicationNotification`. Do not replace these monitors with a full-screen
-  transparent click-catcher window: WindowServer still delivers and decodes the full mouse-move
-  stream on `NSEventThread` even when `ignoresMouseEvents = true`. Because `LauncherPanel` keeps
-  `.titled` + `.fullSizeContentView`, AppKit retains a 28 pt hidden titlebar
-  (`NSTitlebarContainerView` / `_titlebarActivationRegion`) along the top edge. WindowServer
-  intercepts mouse-downs in that titlebar drag band and surfaces them through the global monitor
-  rather than the local monitor, so `handleGlobalMouseDown()` resolves the frontmost window under
-  `NSEvent.mouseLocation` via `NSWindow.windowNumber(at:belowWindowWithWindowNumber:)` and
-  `NSApp.window(withWindowNumber:)` and ignores clicks hitting `LauncherPanel`, `ActionMenuPanel`,
-  `FooterMenuPanel`, the status item, or child/popup windows. The mouse monitor also skips external
-  floating overlays (`kCGWindowLayer > 0`, inspected directly via CoreFoundation collections rather
-  than bridged dictionaries or `CGRect(dictionaryRepresentation:)`, which throws an Objective-C
-  exception on unexpected bounds field types) while a search field has active IME marked text so
-  clicking a candidate window never dismisses the panel. As a known caveat (tracked in
-  [todo.md](todo.md)), any third-party transparent click-through overlay with `alpha > 0` and
-  `kCGWindowLayer > 0` under the pointer can also match this check during active IME composition.
+  transparent click-catcher window: WindowServer still decodes and delivers the full mouse-move
+  stream on `NSEventThread` even when `ignoresMouseEvents = true`.
+- **Hidden 28 pt titlebar band and IME candidate overlays**: Because `LauncherPanel` uses `.titled`
+  - `.fullSizeContentView`, AppKit retains a 28 pt hidden titlebar (`NSTitlebarContainerView` /
+    `_titlebarActivationRegion`) whose mouse-downs WindowServer surfaces through the global monitor
+    rather than the local monitor. `handleGlobalMouseDown()` resolves the frontmost window under
+    `NSEvent.mouseLocation` via `NSWindow.windowNumber(at:belowWindowWithWindowNumber:)` and
+    `NSApp.window(withWindowNumber:)` and ignores clicks hitting Ashley's panels, status item, or
+    child/popup windows. While a search field has active IME marked text,
+    `isExternalFloatingOverlay(at:)` inspects `CGWindowListCopyWindowInfo` directly via unbridged
+    CoreFoundation collections (avoiding `CGRect(dictionaryRepresentation:)`, which throws an
+    Objective-C exception on unexpected bounds field types) and ignores external floating overlays
+    (`alpha > 0`, `kCGWindowLayer > 0`) so clicking an IME candidate window never dismisses the
+    panel (caveat tracked in [todo.md](todo.md#deferred-features)).
 
-## CJK IME, Input Sources, and Settings Window
+## Input, Effects, and Settings Window
 
-- **IME-safe search input**: Search inputs wrap AppKit `NSTextField` via `NSViewRepresentable`
-  rather than SwiftUI `TextField` so `control(_:textView:doCommandBy:)` and local key monitors
-  inspect `NSTextView.hasMarkedText()` before intercepting `Up`, `Down`, `Return`, `Escape`, or
-  `Backspace` on empty input.
-- **Input source switching**: When `panel_input_source` is configured, `ashley-core` records the
-  pre-open OS input source on `PanelShown` and emits `Effect::SelectInputSource`. The macOS shell
-  executes it synchronously on the main thread via Carbon TIS (`TISCreateInputSourceList`,
-  `TISCopyCurrentKeyboardInputSource`, `TISSelectInputSource`), which works reliably inside
-  `.nonactivatingPanel` where `NSTextInputContext.current()` may be absent. Because
-  `.nonactivatingPanel` leaves the previous application frontmost, `Effect::RestoreInputSource` is
-  emitted before `LaunchApp` / `FocusWindow` / `HidePanel` and restores the prior input source only
-  when the active source still matches the one Ashley applied, preserving any manual IME switch made
-  while the panel was open.
-- **Settings window lifecycle**: The settings window is instantiated only on
-  `Effect::OpenSettingsWindow`, rendered declaratively from `SettingsSchema` (populated with enabled
-  OS input sources via `InputSourcesUpdated`), and deallocated in `windowWillClose` so it uses zero
-  idle memory. Its `NSWindow` includes `.fullSizeContentView`, uses `toolbarStyle = .unified` with
-  an empty `NSToolbar`, and hosts `SettingsView` via `NSHostingController` (with minimum size
-  declared on the SwiftUI root). The sidebar stays permanently visible via
-  `NavigationSplitView(columnVisibility: .constant(.all))` and `.toolbar(removing: .sidebarToggle)`
-  (placed before `.navigationSplitViewColumnWidth` so width constraints are preserved), keeping the
-  full-height sidebar, split divider, and detail-pane title aligned in the unified titlebar. While
-  the settings window is open, the app temporarily switches its activation policy from `.accessory`
-  to `.regular` so Settings has a Dock icon, app switcher entry, and standard menu bar
-  (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit shortcuts), returning to `.accessory` once the window
-  closes.
+### CJK IME and Carbon TIS Input Sources
 
-## Hotkey, App Discovery, and Window Switching
+- **IME-safe search input and shortcuts**: `SearchField` wraps AppKit `NSTextField` via
+  `NSViewRepresentable` so `control(_:textView:doCommandBy:)` inspects `NSTextView.hasMarkedText()`
+  before intercepting `Up`, `Down`, `Return`, `Tab`, `Escape`, or empty-input `Backspace`.
+  `LauncherPanel`'s local key monitor likewise checks `hasMarkedText()` before intercepting modifier
+  shortcuts (`Cmd+K`, `Ctrl+N`/`P`, `Cmd+,`, `Cmd+Return`, `Cmd+Shift+C`), and panel dismissal calls
+  `discardMarkedText()` before clearing first responder so uncommitted CJK composition never leaks
+  across sessions.
+- **Carbon TIS input source switching**: `ashley-platform::macos::input_source` executes
+  `Effect::SelectInputSource` and `Effect::RestoreInputSource` synchronously on `@MainActor` via
+  Carbon TIS (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`,
+  `TISGetInputSourceProperty`, `TISSelectInputSource`), which works reliably inside
+  `.nonactivatingPanel` where `NSTextInputContext.current()` may be absent.
 
-- **Global hotkey and optional `Cmd+Tab` takeover**: The primary launcher hotkey uses Carbon
-  `RegisterEventHotKey`, which fires over fullscreen Spaces without requiring Accessibility or Input
-  Monitoring permissions. Because Carbon cannot intercept macOS Dock's reserved `Cmd+Tab` shortcut,
+### Shell Effect Dispatch and Icon Cache
+
+- **Non-blocking effect split**: Confirmation side effects avoid blocking `@MainActor` ahead of
+  `Effect::HidePanel`: `LauncherController` runs `CopyText` (`NSPasteboard.general`) and
+  app/file/URL/reveal actions (`NSWorkspace.shared`) directly in Swift, performs
+  `FetchExchangeRates` via `URLSession`, debounces recursive `SearchFiles` by 70ms while running
+  `MatchFilePath` (`~` or `/`) immediately, and dispatches `FocusWindow` (on `WindowFocusExecutor`,
+  falling back to `NSRunningApplication.activate()` on error) and `EjectDisk` / `EjectAllDisks` off
+  `@MainActor` via `platformExecuteEffect`.
+- **`IconCache`**: Resolves `NSCache` memory hits, `symbol:`, and `pid:` keys synchronously on
+  `@MainActor`, while moving filesystem `stat`, disk PNG cache I/O, 128 px CoreGraphics thumbnail
+  rendering, and ImageIO PNG encoding off `@MainActor`. Volume icons (`volume:`) stay memory-only
+  and are invalidated on mount/unmount/rename notifications.
+
+### Settings Window Lifecycle and Chrome
+
+- **Zero-idle lifecycle and custom views**: Instantiated only on `Effect::OpenSettingsWindow` and
+  deallocated in `windowWillClose`. Renders standard `SettingsSchema` groups declaratively while
+  appending a native macOS `Permissions` section (Accessibility and Screen Recording) to `general`
+  and rendering a native `AboutSettingsView` for the `about` group.
+- **Unified titlebar and permanent sidebar**: Uses `.fullSizeContentView` and `toolbarStyle =
+  .unified` with an empty `NSToolbar`, hosting `SettingsView` via `NSHostingController` (with
+  minimum size declared on the SwiftUI root). `NavigationSplitView(columnVisibility:
+  .constant(.all))` and `.toolbar(removing: .sidebarToggle)` (placed before
+  `.navigationSplitViewColumnWidth` so width constraints survive) keep the sidebar permanently
+  visible and aligned with the unified titlebar.
+- **Activation policy switching**: While Settings is open, the app switches from `.accessory` to
+  `.regular` (re-activating on the next runloop turn after WindowServer promotes the policy) so
+  Settings gets a Dock icon, App Switcher entry, and standard menu bar
+  (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit shortcuts, with `validateMenuItem` disabling
+  `Cmd+Q`/`Cmd+H` whenever launcher panels are key), returning to `.accessory` when Settings closes.
+
+## Hotkeys, Discovery, Window Switching, and Disks
+
+### Global Hotkey and Cmd+Tab Takeover
+
+- **Primary hotkey**: Uses Carbon `RegisterEventHotKey`, firing over fullscreen Spaces without
+  Accessibility or Input Monitoring permissions.
+- **Optional `Cmd+Tab` takeover**: Because Carbon cannot intercept macOS Dock's reserved `Cmd+Tab`,
   enabling `general.replace_system_window_switcher` activates `CmdTabInterceptor`, a session-level
   active `CGEventTap` (`.cgSessionEventTap` / `.headInsertEventTap`, requiring Accessibility) that
   strictly intercepts `Cmd+Tab` and `Cmd+Shift+Tab` (leaving `Cmd+Option+Tab`, `Cmd+Control+Tab`,
-  and `Cmd+Backtick` untouched), re-enables itself on `tapDisabledByTimeout`, tracks hold state
-  synchronously in the tap callback for FIFO blind-switch confirmation on `Cmd` release, and skips
-  showing `LauncherPanel` for 100ms on the first press so quick blind switches complete via
-  synchronous `CGWindowList` pruning (~1ms) and a serialized coalescing `WindowFocusExecutor`
-  without flashing UI. Under macOS Secure Event Input (password fields or Terminal Secure Keyboard
-  Entry), the OS bypasses third-party event taps and falls back to the native App Switcher.
-- **Bilingual app discovery**: Discovery scans `/Applications`, `/System/Applications`,
-  `/System/Applications/Utilities`, `~/Applications`, and `Finder.app`, resolving both POSIX
-  symlinks and macOS Finder Aliases (`CFURL` bookmark resolution with `WithoutUIMask |
-  WithoutMountingMask` so offline volumes never prompt or hang) for both `.app` bundles and
-  subfolders while guarding against link cycles. Resolved target `.app` paths are stored in
-  `payload.path` and `icon_key` so icons load without alias badges. Bundle inspection handles all
-  three macOS `.app` layouts: standard deep bundles (`Contents/Info.plist` + `Contents/Resources`),
-  Apple Silicon wrapped iOS/iPadOS bundles (`WrappedBundle/Info.plist` + `WrappedBundle/`), and
-  shallow iOS-style bundles (`Info.plist` and `.lproj` at the bundle root, such as PlayCover apps).
-  Localization reads `Info.plist`, modern `InfoPlist.loctable` binary plists (used by system apps
-  such as Finder and Calculator), and classic `<locale>.lproj/InfoPlist.strings` (binary/XML plists
-  or UTF-16/UTF-8 `.strings`) across the system's preferred languages
-  (`CFLocaleCopyPreferredLanguages`) plus English and Chinese locales. The primary `title` resolves
-  to the user's preferred localized name when an explicit `InfoPlist.loctable` or
-  `.lproj/InfoPlist.strings` entry matches, and otherwise falls back to the on-disk `.app` filename
-  stem (matching Finder and Launchpad instead of raw `Info.plist` `CFBundleDisplayName` /
-  `CFBundleName` short names such as VS Code's `Code`, while still respecting
-  `CFBundleDevelopmentRegion` when a bundle omits its base language from `loctable`). `subtitle`
-  carries the English name (from explicit English localizations or the `.app` stem) only when it
-  differs from `title` (otherwise `None`), and all distinct names (including `Info.plist`
-  `CFBundleDisplayName` and `CFBundleName`) remain searchable as aliases (suppressing duplicate
-  `matched_alias` labels in `ashley-core` when the matched alias already matches `subtitle`).
-  Curated bilingual aliases keyed by `CFBundleIdentifier` augment macOS system apps for historical
-  renames (`System Preferences`, `iTunes`, `Address Book`, `iCal`, `Grab`) and common cross-platform
-  names (`Task Manager`, `Notepad`, `File Manager`) without ingesting noisy Spotlight
-  `MDItemKeywords`.
-- **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles under
-  `/System/Library/ExtensionKit/Extensions` and `System Settings.app/Contents/PlugIns` (requiring
-  `allowsXAppleSystemPreferencesURLScheme`), plus third-party `.prefPane` bundles under
-  `/Library/PreferencePanes` and `~/Library/PreferencePanes`, skipping internal dynamic extensions
-  (`FollowUpSettingsExtension`, `HeadphoneSettings`). Bilingual names come from `InfoPlist.loctable`
-  and `Localizable.loctable` (including `alt_name` and polymorphic `representations` sidebar keys
-  such as Battery/Energy and Siri/Apple Intelligence), with typographic hyphens/spaces normalized to
-  ASCII, plus curated per-extension bilingual aliases for historical pane names (`Apple ID`,
-  `Profiles`, `Do Not Disturb`, `Security & Privacy`) and everyday terms (`Dark Mode`, `Volume`,
-  `壁纸`, `存储空间`). `GeneralSettings.appex`'s `hosted_bundles` labels General sub-panes, and
-  curated deep anchors (Privacy & Security permissions, Network, Keyboard, Desktop & Dock, Sharing)
-  are emitted when their parent `.appex` exists. Panes open via `Effect::OpenUrl`
-  (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or `Effect::OpenFile` for `.prefPane`
-  bundles, and `NSWorkspace.shared.icon(forFile:)` resolves native extension and pane icons via
-  `IconCache`.
-- **Window switching**: Enumeration combines `CGWindowListCopyWindowInfo` (standard desktop layer
-  `0` across Spaces for process discovery, plus all-layer `kCGWindowName` titles keyed by
-  `CGWindowID`) with Accessibility `AXWindows` (`AXUIElement`) queried concurrently per process via
-  GCD `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging
-  timeout) when trusted, so minimised and off-Space windows are discovered and helper windows are
-  filtered out. When Screen Recording permission is granted (optional, exposed via
-  `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under
-  `Permissions`), native WindowServer `kCGWindowName` titles take precedence over `AXTitle` so
-  Chromium browsers report clean Mission-Control page titles instead of screen-reader `AXTitle`
-  strings carrying memory alerts or app-name suffixes, and missing or ungranted `kCGWindowName`
-  entries fall back to `AXTitle`. Because `kCGWindowOwnerName` is localized to the active display
-  language, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath` and caches
-  bilingual names from `apps::inspect_app_bundle` so English and Chinese app names both match open
-  windows on any locale. Enumeration preserves WindowServer front-to-back z-order (layer-0 windows
-  before higher-layer dialogs) as the fallback order for windows not yet observed in focus history.
-  `WindowFocusTracker` tracks global focus MRU via `NSWorkspace.didActivateApplicationNotification`,
-  `activeSpaceDidChangeNotification`, and a single dynamic `AXObserver` attached only to the
-  frontmost process (`kAXFocusedWindowChangedNotification` and `kAXMainWindowChangedNotification`),
-  running all AX IPC off `@MainActor` on a coalesced serial queue so tab switches and typing produce
-  zero wakeups. `focused_window_id_for_pid` reads `AXFocusedWindow` (filtering non-window roles,
-  non-standard subroles, and negative desktop `kCGWindowLayer` so Finder Desktop resolves to `None`
-  while real Finder folder windows resolve normally) and falls back to matching the topmost
-  on-screen layer-0 `CGWindow` owner PID when Accessibility is untrusted. On summon,
-  `LauncherController` awaits both the full window refresh and a focused-window calibration for up
-  to a 45ms budget before ordering `LauncherPanel` front so the first frame shows the current list
-  and calibrated MRU order without background polling or whole-system `AXTitleChanged` observers. If
-  a busy app exceeds the budget, closed windows are synchronously pruned via WindowServer
-  (`CGWindowListCopyWindowInfo` across all layers) before display and any slower snapshot updates
-  asynchronously once ready. Raising a window sets the 200ms per-element messaging timeout,
-  unminimises `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost` on the owning
-  process via `_AXUIElementGetWindow` mapping, then records the focused window ID upon success.
-- **Removable disk discovery and ejection**: `ashley-platform::macos::disks` enumerates mounted
-  local browsable block volumes via `getfsstat` (`MNT_LOCAL` without `MNT_DONTBROWSE`, skipping
-  system paths, CoreSimulator runtimes, and hidden `/Volumes/.*` entries) and inspects both the
-  volume and its whole disk through `DiskArbitration` (`DADiskCopyDescription`). It includes
-  external drives (`DADeviceInternal == false`), removable media (USB flash drives and SD cards),
-  and virtual disk images (`Disk Image` / `Virtual Interface`), resolving native volume icons via
-  `NSWorkspace.shared.icon(forFile:)` without persistent disk caching. `LauncherController` keeps
-  the catalog fresh via `NSWorkspace` mount/unmount/rename notifications and `Effect::RefreshDisks`,
-  and executes `Effect::EjectDisk` / `Effect::EjectAllDisks` off the main thread via
-  `/usr/sbin/diskutil eject` (which resolves APFS containers back to their physical store or disk
-  image and deduplicates sibling volumes sharing a whole disk).
-- **Directory monitoring constraint (future watchers)**: Ashley does not run live filesystem
-  watchers yet. Any future directory watcher (for example, auto-refreshing `/Applications` or a
-  persistent file index) must use `FSEvents` rather than `open()` + `DispatchSource`, because
-  `open()` + `DispatchSource` hangs on File Provider directories (such as iCloud Drive or
-  `~/Library/CloudStorage`). Account for `FSEvents` semantics when designing watchers: `rename(2)`
-  emits `Renamed` on both old and new paths, moves to Trash emit a single `Renamed` whose target no
-  longer exists on disk (batched for multi-file drags), and callbacks arrive after `rename(2)` has
-  already completed on disk.
+  and `Cmd+Backtick` untouched) and re-enables itself on both `tapDisabledByTimeout` and
+  `tapDisabledByUserInput`. It tracks hold state synchronously in the tap callback for FIFO
+  confirmation on `Cmd` release and delays showing `LauncherPanel` by 100ms on the initial press
+  (revealing immediately if a second step arrives) so single blind switches complete via synchronous
+  `CGWindowList` pruning and `WindowFocusExecutor` without flashing UI. Under macOS Secure Event
+  Input, the OS bypasses third-party event taps and falls back to the native App Switcher.
+
+### Application and System Settings Discovery
+
+- **App roots, aliases, and bundle layouts**: Scans `/Applications`, `/System/Applications`,
+  `/System/Applications/Utilities`, `~/Applications`, and `Finder.app` (up to depth 2), resolving
+  both POSIX symlinks and Finder Aliases (`CFURL` bookmark resolution with `WithoutUIMask |
+  WithoutMountingMask` so offline volumes never prompt or hang) across folders and `.app` bundles
+  with link-cycle guards. Resolved target `.app` paths are stored in `payload.path` and `icon_key`
+  so icons load without alias badges. Bundle inspection supports standard deep bundles
+  (`Contents/Info.plist`), Apple Silicon wrapped iOS/iPadOS bundles (`WrappedBundle/Info.plist`),
+  and shallow root bundles (`Info.plist` at the bundle root).
+- **Bilingual app naming**: Localization reads `Info.plist`, binary `InfoPlist.loctable`, and
+  `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8 `.strings`) across
+  `CFLocaleCopyPreferredLanguages` plus English and Chinese locales. Primary `title` resolves from
+  explicit `loctable` / `.strings` entries matching the user's preferred languages, respects
+  `CFBundleDevelopmentRegion` when base localizations are omitted, and otherwise falls back to the
+  `.app` filename stem (or English localized name) rather than raw `Info.plist` short names such as
+  VS Code's `Code`. `subtitle` carries the English name only when it differs from `title`, while all
+  distinct bundle names and curated `CFBundleIdentifier` aliases (historical renames such as `System
+  Preferences` / `iTunes` and cross-platform terms such as `Task Manager` / `Notepad`) remain
+  searchable without ingesting noisy Spotlight `MDItemKeywords`.
+- **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles
+  (`allowsXAppleSystemPreferencesURLScheme`) under `/System/Library/ExtensionKit/Extensions` and
+  `System Settings.app/Contents/PlugIns` (skipping internal `FollowUpSettingsExtension` and
+  `HeadphoneSettings`), plus third-party `.prefPane` bundles in `/Library/PreferencePanes` and
+  `~/Library/PreferencePanes`. Extracts English titles and Chinese aliases from `InfoPlist.loctable`
+  and `Localizable.loctable` (`alt_name`, polymorphic `representations` sidebar keys, and
+  `GeneralSettings.appex` `hosted_bundles`) with ASCII hyphen/whitespace normalization, augments
+  them with curated aliases and deep anchors (Privacy & Security, Network, Keyboard, Desktop & Dock,
+  Sharing), and opens panes via `Effect::OpenUrl`
+  (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or `Effect::OpenFile`.
+
+### Window Enumeration, Focus MRU, and Activation
+
+- **Hybrid CG + AX enumeration**: Combines `CGWindowListCopyWindowInfo` (layer-0 desktop discovery
+  across Spaces plus all-layer `kCGWindowName` titles and front-to-back z-order) with concurrent
+  per-process `AXWindows` queries via GCD `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads
+  and a 200ms per-element messaging timeout) when Accessibility is trusted, discovering minimized
+  and off-Space windows while filtering helper subroles. Because `kCGWindowOwnerName` follows the
+  active display locale, `windows.rs` resolves each PID's enclosing `.app` bundle via `proc_pidpath`
+  and caches bilingual names from `apps::inspect_app_bundle`.
+- **Screen Recording window titles**: When optional Screen Recording permission
+  (`CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under `General` ->
+  `Permissions`) is granted, native `kCGWindowName` titles override `AXTitle` so Chromium browsers
+  report clean page titles without screen-reader memory alerts or app suffixes, falling back to
+  `AXTitle` when ungranted or empty.
+- **Event-driven focus MRU and 45ms summon budget**: `WindowFocusTracker` observes app activation
+  and Space notifications plus a single dynamic `AXObserver` (`kAXFocusedWindowChangedNotification`
+  and `kAXMainWindowChangedNotification`) attached only to the frontmost PID on a coalesced serial
+  queue so typing and tab switches produce zero wakeups. `focused_window_id_for_pid` reads
+  `AXFocusedWindow` (filtering non-window roles, non-standard subroles, and negative desktop
+  `kCGWindowLayer` so Finder Desktop resolves to `None`) and falls back to the topmost on-screen
+  layer-0 `CGWindow` owner PID when Accessibility is untrusted. On summon, `LauncherController`
+  awaits full enumeration and focus calibration for up to 45ms, falling back to synchronous
+  `CGWindowList` closed-window pruning before display with async completion if a busy app exceeds
+  the budget.
+- **Window activation (`FocusWindow`)**: `ashley-platform::macos::windows::focus_window` locates the
+  target `AXUIElement` via `_AXUIElementGetWindow` (with synthetic ID fallback), applies the 200ms
+  messaging timeout, clears `AXMinimized`, sets `AXMain`, performs `AXRaise`, and sets `AXFrontmost`
+  on the owning application `AXUIElement`, after which `LauncherController` records the focused
+  window ID in MRU state.
+
+### Removable Disk Discovery and Ejection
+
+- **Enumeration**: `ashley-platform::macos::disks` enumerates mounted local browsable `/dev/disk*`
+  volumes via `getfsstat` (`MNT_LOCAL` without `MNT_DONTBROWSE`, skipping system paths,
+  `/Library/Developer` CoreSimulator runtimes, and hidden `/Volumes/.*` entries) and inspects both
+  the volume and its whole disk via `DiskArbitration` (`DADiskCopyDescription`), including external
+  drives (`DADeviceInternal == false`), removable/ejectable media, and virtual disk images.
+- **Catalog refresh and whole-disk ejection**: `LauncherController` refreshes the disk catalog on
+  `NSWorkspace` mount/unmount/rename notifications and `Effect::RefreshDisks`, and dispatches
+  `Effect::EjectDisk` / `Effect::EjectAllDisks` off `@MainActor` via `platformExecuteEffect` into
+  `ashley-platform::macos::disks`. In Rust, `eject_all_disks` deduplicates sibling volumes sharing a
+  `DADiskCopyWholeDisk` whole disk and re-checks mount status before invoking `/usr/sbin/diskutil
+  eject` (which resolves APFS synthesized containers back to their physical store or backing disk
+  image).
 
 ## System Dictionary
 
-`MacSystemDictionary` combines private `DictionaryServices` entry points
-(`DCSGetActiveDictionaries`, `DCSCopyActiveDictionaries`, `DCSCopyRecordsForSearchString`,
-`DCSRecordCopyData`, resolved via `dlsym` with fallback to public `DCSCopyTextDefinition`) and
-AppKit's public `NSSpellChecker` (`completions` and `guesses`).
+- `MacSystemDictionary` (`crates/ashley-platform/src/macos/dictionary.rs`) resolves private
+  `DictionaryServices` entry points (`DCSGetActiveDictionaries`, `DCSCopyActiveDictionaries`,
+  `DCSDictionaryIsNetworkService`, `DCSCopyRecordsForSearchString`, `DCSRecordCopyData`, and
+  headword accessors) via `dlsym` with fallback to public `DCSCopyTextDefinition`, and calls AppKit
+  `NSSpellChecker` (`completions` and `guesses`) directly from Rust via the Objective-C runtime.
+- Lookups deduplicate candidates across four ranked tiers: exact match first, frequency-ordered
+  single-word Latin completions from `NSSpellChecker` verified against offline entries, bilingual
+  trie prefix matches across active offline dictionaries in Dictionary.app priority order (skipping
+  network services), and spelling suggestions when no exact match exists.
+- `LauncherController` executes dictionary queries with zero debounce on a dedicated serial
+  `DictionaryLookupWorker` queue using latest-request coalescing, and calls
+  `MacSystemDictionary::warm_up()` at startup to prime active offline dictionary indices and
+  AppleSpell. In-flight `"No Definitions Found"` suppression lives in `ashley-core` (see
+  [architecture.md](architecture.md)).
 
-- Lookups rank candidates across four deduplicated tiers: exact match first, frequency-ordered Latin
-  completions from `NSSpellChecker`, bilingual trie prefix and phrase matches across active offline
-  dictionaries in Dictionary.app priority order (skipping network services), and spelling
-  suggestions when no exact match exists.
-- The macOS shell executes dictionary queries with zero debounce on a dedicated serial queue using
-  latest-request coalescing, warms active dictionary indices and AppleSpell on startup, and
-  suppresses `"No Definitions Found"` while a lookup is still in flight.
+## Packaging, Signing, and TCC
 
-## Packaging, Signing, and Deferred Keychain Helper
+### UniFFI Static Archive and DMG Packaging
 
-- **UniFFI binding pipeline**: `Scripts/build-rust.sh` builds `apps/macos/build/lib/libashley_ffi.a`
-  and runs `uniffi-bindgen` (`0.32.2`, aligning with `NordSecurity/uniffi-bindgen-cs` for future
-  Windows C# bindings) against the first single-architecture slice to emit `ashley_ffiFFI.h`,
-  `module.modulemap`, and `ashley_ffi.swift` under `apps/macos/build/generated/`. `Package.swift`
-  declares `ashley_ffiFFI`, `AshleyFFI` (linking `libashley_ffi.a`), `AshleyBridge`, and the
-  `Ashley` executable target.
-- **Self-signed certificate and keychain quirks**: `Scripts/sign-app.sh` signs nested Mach-O
-  executables inside-out before signing the outer bundle. `Scripts/create-signing-cert.sh` generates
-  a 100-year self-signed RSA-2048 code-signing certificate whose Designated Requirement is
-  `identifier "com.balthild.ashley" and certificate root = H"<sha1>"` (independent of `cdhash`), so
-  macOS TCC grants survive rebuilds without a paid Apple Developer account. When
-  `MACOS_SIGN_IDENTITY=auto`, `sign-app.sh` imports the `.p12` into a throwaway keychain, prepends
-  it to the user keychain search list (because `codesign --keychain` alone cannot find identities
-  outside the search list), extracts the SHA-1 hash with `security find-certificate -a -Z`
-  (self-signed certs do not appear under `find-identity -v`), and restores the original search list
-  in an `EXIT HUP INT TERM` trap.
-- **TCC `csreq` poisoning from in-place ad-hoc bundle overwrites**: On Apple Silicon, `swift build`
-  emits a linker-ad-hoc-signed executable (`designated => cdhash H"..."`). Running `make macos-app`
-  (`Scripts/bundle.sh`) replaces `apps/macos/build/Ashley.app` in place with that ad-hoc bundle
-  without stopping a running signed instance or running `sign-app.sh` (running `make macos-run`
-  without `MACOS_SIGN_IDENTITY=auto` produces the same ad-hoc bundle). Because `tccd` validates
-  static code requirements against the bundle on disk (logging `-67034` when disk and running code
-  diverge), any subsequent prompting TCC check from the running app (for example,
-  `kTCCServiceMediaLibrary` during `f ` file search) sees the ad-hoc `cdhash` and re-prompts.
-  Approving that prompt overwrites the stored TCC `csreq` with the ad-hoc `cdhash`, causing a second
-  re-prompt after the next self-signed `make macos-run` restores the `certificate root` requirement.
-  `kTCCServiceAccessibility` also fails validation while the on-disk bundle is ad-hoc, but it never
+- `Scripts/build-rust.sh` builds `apps/macos/build/lib/libashley_ffi.a` (`lipo` across `ARCHS`) and
+  runs `uniffi-bindgen` (`0.32.2`, aligned with `NordSecurity/uniffi-bindgen-cs` for Windows C#
+  bindings) against the first single-architecture slice to emit `CAshley` (`ashley_ffiFFI.h`,
+  `module.modulemap`) and `AshleyFFI` (`ashley_ffi.swift`) under `apps/macos/build/generated/`.
+  `Package.swift` links `libashley_ffi.a` and required Apple frameworks into `AshleyFFI`, wrapped by
+  `AshleyBridge` and the `Ashley` executable target.
+- `Scripts/package-dmg.sh` generates a Retina drag-to-install background via
+  `Scripts/dmg-background.swift` and invokes `mkdmg` to build
+  `apps/macos/build/dist/Ashley-v<semver>.dmg`.
+
+### Self-Signed Certificate, Keychain Quirks, and CI Releases
+
+- `Scripts/create-signing-cert.sh` generates a 100-year self-signed RSA-2048 code-signing
+  certificate whose Designated Requirement is `identifier "com.balthild.ashley" and certificate
+  root = H"<sha1>"` (independent of `cdhash`), so TCC grants survive both local rebuilds and
+  `.github/workflows/release.yml` DMG upgrades without a paid Apple Developer account.
+- `Scripts/sign-app.sh` signs flat Mach-O executables in `Contents/MacOS/*` before signing the outer
+  `.app` bundle. When `MACOS_SIGN_IDENTITY=auto`, it materializes the `.p12` from 1Password
+  (`SIGNING_SOURCE=op`, item `Ashley-Signing`) or environment variables (`SIGNING_SOURCE=env`,
+  `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD` in CI), imports it into a throwaway keychain, runs
+  `security set-key-partition-list -S apple-tool:,apple:,codesign: -s` so `codesign` never blocks on
+  a GUI authorization prompt, prepends the keychain to the user search list (because `codesign
+  --keychain` alone cannot locate identities outside the search list), extracts the SHA-1 hash with
+  `security find-certificate -a -Z` (self-signed certificates are omitted by `find-identity -v`),
+  and restores the original search list and deletes the keychain in an `EXIT HUP INT TERM` trap.
+
+### TCC `csreq` Poisoning from Ad-Hoc Overwrites
+
+- On Apple Silicon, `swift build` emits a linker-ad-hoc-signed executable (`designated => cdhash
+  H"..."`). Running `make macos-app` (`Scripts/bundle.sh`) replaces `apps/macos/build/Ashley.app` in
+  place with that ad-hoc bundle without stopping a running signed instance or running `sign-app.sh`
+  (running `make macos-run` without `MACOS_SIGN_IDENTITY=auto` produces the same ad-hoc bundle).
+- Because `tccd` validates static code requirements against the bundle on disk (logging `-67034`
+  when disk and running code diverge), any subsequent prompting TCC check from the running app (for
+  example, `kTCCServiceMediaLibrary` during `f ` file search walking `~/Music`) sees the ad-hoc
+  `cdhash` and re-prompts. Approving that prompt overwrites the stored TCC `csreq` with the ad-hoc
+  `cdhash`, causing a second re-prompt after the next self-signed `make macos-run` restores the
+  `certificate root` requirement.
+- `kTCCServiceAccessibility` also fails validation while the on-disk bundle is ad-hoc, but it never
   auto-prompts or overwrites its stored `csreq`, so it recovers once the self-signed bundle is
   restored. Routine verification therefore runs `make macos-build` instead of `make macos-app`.
+
+## Deferred macOS Designs
+
+### Deferred: Live Directory Watching
+
+Ashley does not run live filesystem watchers yet. Any future directory watcher (such as
+auto-refreshing `/Applications` or maintaining a persistent file index) must use `FSEvents` rather
+than `open()` + `DispatchSource`, because `open()` + `DispatchSource` hangs on File Provider
+directories (`iCloud Drive` and `~/Library/CloudStorage`). Watchers must also account for `FSEvents`
+semantics: `rename(2)` emits `Renamed` on both old and new paths, moves to Trash emit a single
+`Renamed` whose target no longer exists on disk (batched for multi-file drags), and callbacks arrive
+after `rename(2)` has completed on disk.
 
 ### Deferred: Keychain Helper
 
