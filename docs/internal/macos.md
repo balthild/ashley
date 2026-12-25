@@ -162,13 +162,18 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 ### Application and System Settings Discovery
 
 - **App roots, aliases, and bundle layouts**: Scans `/Applications`, `/System/Applications`,
-  `/System/Applications/Utilities`, `~/Applications`, and `Finder.app` (up to depth 2), resolving
-  both POSIX symlinks and Finder Aliases (`CFURL` bookmark resolution with `WithoutUIMask |
-  WithoutMountingMask` so offline volumes never prompt or hang) across folders and `.app` bundles
-  with link-cycle guards. Resolved target `.app` paths are stored in `payload.path` and `icon_key`
-  so icons load without alias badges. Bundle inspection supports standard deep bundles
-  (`Contents/Info.plist`), Apple Silicon wrapped iOS/iPadOS bundles (`WrappedBundle/Info.plist`),
-  and shallow root bundles (`Info.plist` at the bundle root).
+  `/System/Applications/Utilities`, `~/Applications`, `/System/Library/CoreServices/Applications`,
+  and `Finder.app` (up to depth 2), resolving both POSIX symlinks and Finder Aliases (`CFURL`
+  bookmark resolution with `WithoutUIMask | WithoutMountingMask` so offline volumes never prompt or
+  hang) across folders and `.app` bundles with link-cycle guards. For each discovered `.app` bundle,
+  non-recursively inspects standard nested companion app subdirectories (`Contents/Applications` and
+  `Contents/Developer/Applications`, surfacing tools such as Xcode's `Instruments.app` and
+  `Simulator.app`) while skipping `LSUIElement` helpers inside nested subdirectories and
+  `/System/Library/CoreServices/Applications` (top-level user roots keep `LSUIElement` menu-bar
+  apps). Resolved target `.app` paths are stored in `payload.path` and `icon_key` so icons load
+  without alias badges. Bundle inspection supports standard deep bundles (`Contents/Info.plist`),
+  Apple Silicon wrapped iOS/iPadOS bundles (`WrappedBundle/Info.plist`), and shallow root bundles
+  (`Info.plist` at the bundle root).
 - **Bilingual app naming**: Localization reads `Info.plist`, binary `InfoPlist.loctable`, and
   `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8 `.strings`) across
   `CFLocaleCopyPreferredLanguages` plus English and Chinese locales. Primary `title` resolves from

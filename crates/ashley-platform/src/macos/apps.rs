@@ -24,6 +24,13 @@ use plist::Value;
 /// Maximum number of chained symlinks or Finder Aliases followed per entry.
 const MAX_LINK_HOPS: usize = 8;
 
+/// Standard subdirectories inside a macOS `.app` bundle that can host
+/// user-launchable companion apps (for example, Xcode's Instruments and Simulator).
+const NESTED_APP_SUBDIRS: &[&str] = &["Contents/Applications", "Contents/Developer/Applications"];
+
+/// System CoreServices utility applications directory (omitted from Launchpad).
+const CORESERVICES_APPS_DIR: &str = "/System/Library/CoreServices/Applications";
+
 /// Curated bilingual aliases for macOS system apps covering historical renames
 /// (such as `System Preferences` and `iTunes`) and common everyday names that
 /// do not appear in bundle display-name localizations.
@@ -138,25 +145,52 @@ pub fn default_app_roots() -> Vec<PathBuf> {
 	roots
 }
 
-/// Discovers installed macOS `.app` bundles from [`default_app_roots`] plus
-/// core system apps (such as Finder).
+/// Discovers installed macOS `.app` bundles from [`default_app_roots`],
+/// standard nested bundle directories (`Contents/Applications` and
+/// `Contents/Developer/Applications`), `/System/Library/CoreServices/Applications`,
+/// and core system apps (such as Finder).
 pub fn discover_apps() -> Vec<IndexRecord> {
 	let preferred_languages = system_preferred_languages();
-	let mut records = discover_apps_in_for_languages(&default_app_roots(), &preferred_languages);
+	let mut ctx = ScanContext::new(&preferred_languages);
+
+	let top_level = ScanOptions {
+		max_depth: 2,
+		skip_ui_element: false,
+		scan_nested: true,
+	};
+	for root in default_app_roots() {
+		ctx.scan_dir(&root, 0, top_level);
+	}
+
+	let core_services_apps = Path::new(CORESERVICES_APPS_DIR);
+	if core_services_apps.is_dir() {
+		ctx.scan_dir(
+			core_services_apps,
+			0,
+			ScanOptions {
+				max_depth: 2,
+				skip_ui_element: true,
+				scan_nested: true,
+			},
+		);
+	}
 
 	let finder = Path::new("/System/Library/CoreServices/Finder.app");
 	if finder.is_dir()
-		&& let Some(record) = inspect_app_bundle_for_languages(finder, &preferred_languages)
-		&& !records.iter().any(|existing| existing.id == record.id)
+		&& let Some(record) = inspect_app_bundle_for_languages(finder, &preferred_languages, false)
+		&& ctx.seen_ids.insert(record.id.clone())
 	{
-		records.push(record);
+		ctx.out.push(record);
 	}
 
+	let mut records = ctx.out;
 	records.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.id.cmp(&b.id)));
 	records
 }
 
-/// Discovers `.app` bundles under the given root directories (up to depth 2).
+/// Discovers `.app` bundles under the given root directories (up to depth 2),
+/// including user-facing nested apps under `Contents/Applications` and
+/// `Contents/Developer/Applications`.
 pub fn discover_apps_in(roots: &[PathBuf]) -> Vec<IndexRecord> {
 	let preferred_languages = system_preferred_languages();
 	discover_apps_in_for_languages(roots, &preferred_languages)
@@ -166,87 +200,132 @@ fn discover_apps_in_for_languages(
 	roots: &[PathBuf],
 	preferred_languages: &[String],
 ) -> Vec<IndexRecord> {
-	let mut records = Vec::new();
-	let mut seen_ids: HashSet<String> = HashSet::new();
-	let mut seen_paths: HashSet<PathBuf> = HashSet::new();
-	let mut visited_dirs: HashMap<PathBuf, usize> = HashMap::new();
-
-	for root in roots {
-		scan_dir(
-			root,
-			0,
-			preferred_languages,
-			&mut records,
-			&mut seen_ids,
-			&mut seen_paths,
-			&mut visited_dirs,
-		);
-	}
-
-	records
+	discover_apps_in_with_options(
+		roots,
+		preferred_languages,
+		ScanOptions {
+			max_depth: 2,
+			skip_ui_element: false,
+			scan_nested: true,
+		},
+	)
 }
 
-fn scan_dir(
-	dir: &Path,
-	depth: usize,
+fn discover_apps_in_with_options(
+	roots: &[PathBuf],
 	preferred_languages: &[String],
-	out: &mut Vec<IndexRecord>,
-	seen_ids: &mut HashSet<String>,
-	seen_paths: &mut HashSet<PathBuf>,
-	visited_dirs: &mut HashMap<PathBuf, usize>,
-) {
-	if depth > 2 {
-		return;
+	options: ScanOptions,
+) -> Vec<IndexRecord> {
+	let mut ctx = ScanContext::new(preferred_languages);
+	for root in roots {
+		ctx.scan_dir(root, 0, options);
 	}
-	let Some(resolved_dir) = resolve_dir_target(dir) else {
-		return;
-	};
-	let canonical_dir = fs::canonicalize(&resolved_dir).unwrap_or_else(|_| resolved_dir.clone());
-	if let Some(&prev_depth) = visited_dirs.get(&canonical_dir)
-		&& prev_depth <= depth
-	{
-		return;
-	}
-	visited_dirs.insert(canonical_dir, depth);
+	ctx.out
+}
 
-	let Ok(entries) = fs::read_dir(&resolved_dir) else {
-		return;
-	};
+#[derive(Debug, Clone, Copy)]
+struct ScanOptions {
+	max_depth: usize,
+	skip_ui_element: bool,
+	scan_nested: bool,
+}
 
-	for entry in entries.flatten() {
-		let path = entry.path();
-		let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-			continue;
-		};
-		// Skip hidden dot-prefixed entries such as `.Karabiner-VirtualHIDDevice-Manager.app`.
-		if name.starts_with('.') {
-			continue;
+struct ScanContext<'a> {
+	preferred_languages: &'a [String],
+	out: Vec<IndexRecord>,
+	seen_ids: HashSet<String>,
+	seen_paths: HashSet<PathBuf>,
+	visited_dirs: HashMap<(PathBuf, bool), usize>,
+	scanned_nested_parents: HashSet<PathBuf>,
+}
+
+impl<'a> ScanContext<'a> {
+	fn new(preferred_languages: &'a [String]) -> Self {
+		Self {
+			preferred_languages,
+			out: Vec::new(),
+			seen_ids: HashSet::new(),
+			seen_paths: HashSet::new(),
+			visited_dirs: HashMap::new(),
+			scanned_nested_parents: HashSet::new(),
 		}
-		let Some(resolved) = resolve_dir_target(&path) else {
-			continue;
+	}
+
+	fn scan_dir(&mut self, dir: &Path, depth: usize, options: ScanOptions) {
+		if depth > options.max_depth {
+			return;
+		}
+		let Some(resolved_dir) = resolve_dir_target(dir) else {
+			return;
+		};
+		let canonical_dir = fs::canonicalize(&resolved_dir).unwrap_or_else(|_| resolved_dir.clone());
+		let visit_key = (canonical_dir, options.skip_ui_element);
+		if let Some(&prev_depth) = self.visited_dirs.get(&visit_key)
+			&& prev_depth <= depth
+		{
+			return;
+		}
+		self.visited_dirs.insert(visit_key, depth);
+
+		let Ok(entries) = fs::read_dir(&resolved_dir) else {
+			return;
 		};
 
-		if is_app_bundle_path(&resolved) || is_app_bundle_path(&path) {
-			let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
-			if !seen_paths.insert(canonical) {
+		for entry in entries.flatten() {
+			let path = entry.path();
+			let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+				continue;
+			};
+			// Skip hidden dot-prefixed entries such as `.Karabiner-VirtualHIDDevice-Manager.app`.
+			if name.starts_with('.') {
 				continue;
 			}
-			if let Some(record) = inspect_app_bundle_for_languages(&resolved, preferred_languages)
-				&& seen_ids.insert(record.id.clone())
-			{
-				out.push(record);
+			let Some(resolved) = resolve_dir_target(&path) else {
+				continue;
+			};
+
+			if is_app_bundle_path(&resolved) || is_app_bundle_path(&path) {
+				let canonical = fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+				let already_seen = self.seen_paths.contains(&canonical);
+				let mut inspected = false;
+
+				if !already_seen
+					&& let Some(record) = inspect_app_bundle_for_languages(
+						&resolved,
+						self.preferred_languages,
+						options.skip_ui_element,
+					) {
+					inspected = true;
+					self.seen_paths.insert(canonical.clone());
+					if self.seen_ids.insert(record.id.clone()) {
+						self.out.push(record);
+					}
+				}
+
+				if options.scan_nested
+					&& (already_seen || inspected)
+					&& self.scanned_nested_parents.insert(canonical)
+				{
+					self.scan_nested_apps(&resolved);
+				}
+			} else if depth < options.max_depth {
+				// Recurse into vendor subfolders (for example `/Applications/Adobe Photoshop 2024`).
+				self.scan_dir(&resolved, depth + 1, options);
 			}
-		} else if depth < 2 {
-			// Recurse into vendor subfolders (for example `/Applications/Adobe Photoshop 2024`).
-			scan_dir(
-				&resolved,
-				depth + 1,
-				preferred_languages,
-				out,
-				seen_ids,
-				seen_paths,
-				visited_dirs,
-			);
+		}
+	}
+
+	fn scan_nested_apps(&mut self, bundle_path: &Path) {
+		let nested_options = ScanOptions {
+			max_depth: 0,
+			skip_ui_element: true,
+			scan_nested: false,
+		};
+		for rel in NESTED_APP_SUBDIRS {
+			let subdir = bundle_path.join(rel);
+			if subdir.is_dir() {
+				self.scan_dir(&subdir, 0, nested_options);
+			}
 		}
 	}
 }
@@ -371,7 +450,7 @@ fn resolve_finder_alias(path: &Path) -> Option<PathBuf> {
 pub fn inspect_app_bundle(bundle_path: &Path) -> Option<IndexRecord> {
 	let preferred_languages = system_preferred_languages();
 	let resolved = resolve_dir_target(bundle_path)?;
-	inspect_app_bundle_for_languages(&resolved, &preferred_languages)
+	inspect_app_bundle_for_languages(&resolved, &preferred_languages, false)
 }
 
 /// Locates `(info_plist_path, resources_dir)` for standard macOS bundles,
@@ -400,12 +479,16 @@ fn resolve_bundle_layout(bundle_path: &Path) -> Option<(PathBuf, PathBuf)> {
 fn inspect_app_bundle_for_languages(
 	bundle_path: &Path,
 	preferred_languages: &[String],
+	skip_ui_element: bool,
 ) -> Option<IndexRecord> {
 	let (info_plist_path, resources_dir) = resolve_bundle_layout(bundle_path)?;
 	let info = Value::from_file(&info_plist_path).ok()?;
 	let dict = info.as_dictionary()?;
 
 	if is_truthy_plist_flag(dict.get("LSBackgroundOnly")) {
+		return None;
+	}
+	if skip_ui_element && is_truthy_plist_flag(dict.get("LSUIElement")) {
 		return None;
 	}
 
@@ -853,7 +936,10 @@ pub(crate) fn plist_string(dict: &plist::Dictionary, key: &str) -> Option<String
 pub(crate) fn is_truthy_plist_flag(value: Option<&Value>) -> bool {
 	match value {
 		Some(Value::Boolean(b)) => *b,
-		Some(Value::String(s)) => matches!(s.trim(), "1" | "true" | "TRUE" | "YES"),
+		Some(Value::String(s)) => {
+			let trimmed = s.trim();
+			trimmed == "1" || trimmed.eq_ignore_ascii_case("true") || trimmed.eq_ignore_ascii_case("yes")
+		}
 		Some(Value::Integer(i)) => i.as_signed().is_some_and(|n| n != 0),
 		_ => false,
 	}
@@ -1054,8 +1140,8 @@ mod tests {
 
 		let calc = Path::new("/System/Applications/Calculator.app");
 		if calc.is_dir() {
-			let zh_record =
-				inspect_app_bundle_for_languages(calc, &zh_hans).expect("Calculator.app should parse");
+			let zh_record = inspect_app_bundle_for_languages(calc, &zh_hans, false)
+				.expect("Calculator.app should parse");
 			assert_eq!(zh_record.title, "计算器");
 			assert_eq!(zh_record.subtitle.as_deref(), Some("Calculator"));
 			assert!(
@@ -1064,15 +1150,15 @@ mod tests {
 				zh_record.aliases
 			);
 
-			let tw_record =
-				inspect_app_bundle_for_languages(calc, &zh_hant).expect("Calculator.app should parse");
+			let tw_record = inspect_app_bundle_for_languages(calc, &zh_hant, false)
+				.expect("Calculator.app should parse");
 			assert_eq!(tw_record.title, "計算機");
 			assert_eq!(tw_record.subtitle.as_deref(), Some("Calculator"));
 
 			// When English is preferred first, Calculator omits `en` from its loctable
 			// and must resolve via `CFBundleDevelopmentRegion` rather than falling through to zh.
-			let en_record =
-				inspect_app_bundle_for_languages(calc, &en_first).expect("Calculator.app should parse");
+			let en_record = inspect_app_bundle_for_languages(calc, &en_first, false)
+				.expect("Calculator.app should parse");
 			assert_eq!(en_record.title, "Calculator");
 			assert_eq!(en_record.subtitle, None);
 			assert!(
@@ -1085,7 +1171,7 @@ mod tests {
 		let finder = Path::new("/System/Library/CoreServices/Finder.app");
 		if finder.is_dir() {
 			let zh_record =
-				inspect_app_bundle_for_languages(finder, &zh_hans).expect("Finder.app should parse");
+				inspect_app_bundle_for_languages(finder, &zh_hans, false).expect("Finder.app should parse");
 			assert_eq!(zh_record.title, "访达");
 			assert_eq!(zh_record.subtitle.as_deref(), Some("Finder"));
 			assert!(
@@ -1094,8 +1180,8 @@ mod tests {
 				zh_record.aliases
 			);
 
-			let en_record =
-				inspect_app_bundle_for_languages(finder, &en_first).expect("Finder.app should parse");
+			let en_record = inspect_app_bundle_for_languages(finder, &en_first, false)
+				.expect("Finder.app should parse");
 			assert_eq!(en_record.title, "Finder");
 			assert_eq!(en_record.subtitle, None);
 			assert!(
@@ -1112,7 +1198,7 @@ mod tests {
 
 		let sys_settings = Path::new("/System/Applications/System Settings.app");
 		if sys_settings.is_dir() {
-			let record = inspect_app_bundle_for_languages(sys_settings, &en_first)
+			let record = inspect_app_bundle_for_languages(sys_settings, &en_first, false)
 				.expect("System Settings.app should parse");
 			for expected in ["Preferences", "System Preferences", "系统偏好设置"] {
 				assert!(
@@ -1140,8 +1226,8 @@ mod tests {
 		);
 		let en_first = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
 
-		let record =
-			inspect_app_bundle_for_languages(&bundle, &en_first).expect("System Settings should parse");
+		let record = inspect_app_bundle_for_languages(&bundle, &en_first, false)
+			.expect("System Settings should parse");
 		assert_eq!(record.title, "System Settings");
 		for expected in [
 			"System Preferences",
@@ -1172,7 +1258,8 @@ mod tests {
 		let (root, bundle) = make_temp_bundle("Ghostty", info, &[]);
 		let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
 
-		let record = inspect_app_bundle_for_languages(&bundle, &zh_hans).expect("Ghostty should parse");
+		let record =
+			inspect_app_bundle_for_languages(&bundle, &zh_hans, false).expect("Ghostty should parse");
 		assert_eq!(record.title, "Ghostty");
 		assert_eq!(record.subtitle, None);
 
@@ -1191,7 +1278,8 @@ mod tests {
 		let (root, bundle) = make_temp_bundle("Visual Studio Code", info, &[]);
 		let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
 
-		let record = inspect_app_bundle_for_languages(&bundle, &zh_hans).expect("VS Code should parse");
+		let record =
+			inspect_app_bundle_for_languages(&bundle, &zh_hans, false).expect("VS Code should parse");
 		assert_eq!(record.title, "Visual Studio Code");
 		assert_eq!(record.subtitle, None);
 		assert_eq!(record.aliases, vec!["Code".to_owned()]);
@@ -1220,7 +1308,7 @@ mod tests {
 
 		let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
 		let zh_record =
-			inspect_app_bundle_for_languages(&bundle, &zh_hans).expect("bundle should parse");
+			inspect_app_bundle_for_languages(&bundle, &zh_hans, false).expect("bundle should parse");
 		assert_eq!(zh_record.title, "鸣潮");
 		assert_eq!(zh_record.subtitle.as_deref(), Some("Wuthering Waves"));
 		assert!(zh_record.aliases.iter().any(|a| a == "Wuthering Waves"));
@@ -1228,7 +1316,7 @@ mod tests {
 
 		let en_first = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
 		let en_record =
-			inspect_app_bundle_for_languages(&bundle, &en_first).expect("bundle should parse");
+			inspect_app_bundle_for_languages(&bundle, &en_first, false).expect("bundle should parse");
 		assert_eq!(en_record.title, "Wuthering Waves");
 		assert_eq!(en_record.subtitle, None);
 		assert!(en_record.aliases.iter().any(|a| a == "鸣潮"));
@@ -1490,6 +1578,164 @@ mod tests {
 				path: expected_wrapped_path,
 			}
 		);
+
+		let _ = fs::remove_dir_all(sandbox);
+	}
+
+	fn write_bundle_with_flags(
+		bundle_path: &Path,
+		bundle_id: &str,
+		display_name: &str,
+		ui_element: Option<&str>,
+		background_only: Option<&str>,
+	) {
+		let contents = bundle_path.join("Contents");
+		fs::create_dir_all(&contents).expect("create bundle Contents");
+		let mut extra = String::new();
+		if let Some(val) = ui_element {
+			extra.push_str(&format!("\n\t<key>LSUIElement</key>{val}"));
+		}
+		if let Some(val) = background_only {
+			extra.push_str(&format!("\n\t<key>LSBackgroundOnly</key>{val}"));
+		}
+		let info = format!(
+			r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>{bundle_id}</string>
+	<key>CFBundleDisplayName</key><string>{display_name}</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>{extra}
+</dict></plist>"#
+		);
+		fs::write(contents.join("Info.plist"), info).expect("write Info.plist");
+	}
+
+	#[test]
+	fn discovers_nested_companion_apps_and_filters_nested_ui_elements() {
+		use std::os::unix::fs::symlink;
+
+		let nonce = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.expect("system clock after epoch")
+			.as_nanos();
+		let sandbox = std::env::temp_dir().join(format!(
+			"ashley_nested_apps_test_{}_{}",
+			std::process::id(),
+			nonce
+		));
+		let apps_root = sandbox.join("Applications");
+		fs::create_dir_all(&apps_root).expect("create apps root");
+
+		// 1. Top-level menu-bar app (`LSUIElement = true`) must still be indexed.
+		write_bundle_with_flags(
+			&apps_root.join("MenuBarApp.app"),
+			"com.example.menubar",
+			"MenuBarApp",
+			Some("<true/>"),
+			None,
+		);
+
+		// 2. Outer app with standard nested companion apps, nested agent/background
+		// helpers, and non-application internal helper directories.
+		let ide_app = apps_root.join("DevIDE.app");
+		write_minimal_bundle(&ide_app, "com.example.devide", "DevIDE");
+
+		let instruments = ide_app.join("Contents/Applications/Instruments.app");
+		write_minimal_bundle(&instruments, "com.example.instruments", "Instruments");
+
+		let simulator = ide_app.join("Contents/Developer/Applications/Simulator.app");
+		write_minimal_bundle(&simulator, "com.example.simulator", "Simulator");
+
+		// Nested `LSUIElement` and `LSBackgroundOnly` helpers must be skipped.
+		write_bundle_with_flags(
+			&ide_app.join("Contents/Applications/HiddenAgent.app"),
+			"com.example.hiddenagent",
+			"HiddenAgent",
+			Some("<string>1</string>"),
+			None,
+		);
+		write_bundle_with_flags(
+			&ide_app.join("Contents/Applications/BgAgent.app"),
+			"com.example.bgagent",
+			"BgAgent",
+			None,
+			Some("<true/>"),
+		);
+
+		// Non-standard internal helper locations must never be scanned.
+		write_minimal_bundle(
+			&ide_app.join("Contents/Frameworks/Helper (GPU).app"),
+			"com.example.helper.gpu",
+			"Helper (GPU)",
+		);
+		write_minimal_bundle(
+			&ide_app.join("Contents/Helpers/Updater.app"),
+			"com.example.updater",
+			"Updater",
+		);
+		write_minimal_bundle(
+			&ide_app.join("Contents/SharedSupport/Reporter.app"),
+			"com.example.reporter",
+			"Reporter",
+		);
+
+		// 3. Explicit top-level symlink to a nested app (like Surge Dashboard) deduplicates cleanly.
+		symlink(&instruments, apps_root.join("Instruments.app"))
+			.expect("create top-level symlink to nested app");
+
+		// 4. Explicit top-level symlink to a nested `LSUIElement` app must still be discovered.
+		let promoted_agent = ide_app.join("Contents/Applications/PromotedAgent.app");
+		write_bundle_with_flags(
+			&promoted_agent,
+			"com.example.promotedagent",
+			"PromotedAgent",
+			Some("<true/>"),
+			None,
+		);
+		symlink(&promoted_agent, apps_root.join("PromotedAgent.app"))
+			.expect("create top-level symlink to nested UI element");
+
+		let records =
+			discover_apps_in_for_languages(std::slice::from_ref(&apps_root), &["en-US".to_owned()]);
+		let ids: HashSet<&str> = records.iter().map(|r| r.id.as_str()).collect();
+
+		assert_eq!(records.len(), 5, "unexpected records: {records:?}");
+		assert!(ids.contains("app:com.example.menubar"));
+		assert!(ids.contains("app:com.example.devide"));
+		assert!(ids.contains("app:com.example.instruments"));
+		assert!(ids.contains("app:com.example.simulator"));
+		assert!(ids.contains("app:com.example.promotedagent"));
+
+		// Verify `skip_ui_element = true` (used for `/System/Library/CoreServices/Applications`).
+		let core_dir = sandbox.join("CoreServicesApps");
+		fs::create_dir_all(&core_dir).expect("create core apps dir");
+		write_minimal_bundle(
+			&core_dir.join("Keychain Access.app"),
+			"com.example.keychain",
+			"Keychain Access",
+		);
+		write_bundle_with_flags(
+			&core_dir.join("About This Mac.app"),
+			"com.example.about",
+			"About This Mac",
+			Some("<true/>"),
+			None,
+		);
+		let core_records = discover_apps_in_with_options(
+			std::slice::from_ref(&core_dir),
+			&["en-US".to_owned()],
+			ScanOptions {
+				max_depth: 2,
+				skip_ui_element: true,
+				scan_nested: true,
+			},
+		);
+		assert_eq!(
+			core_records.len(),
+			1,
+			"unexpected core records: {core_records:?}"
+		);
+		assert_eq!(core_records[0].id, "app:com.example.keychain");
 
 		let _ = fs::remove_dir_all(sandbox);
 	}
