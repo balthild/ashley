@@ -210,7 +210,15 @@ final class WindowFocusTracker {
 				kAXMainWindowChangedNotification as CFString,
 				refcon
 			)
-			guard focusedErr == .success || mainErr == .success else { return }
+			let createdErr = AXObserverAddNotification(
+				observer,
+				appElement,
+				kAXWindowCreatedNotification as CFString,
+				refcon
+			)
+			guard focusedErr == .success || mainErr == .success || createdErr == .success else {
+				return
+			}
 
 			let source = AXObserverGetRunLoopSource(observer)
 			let prepared = PreparedObserver(
@@ -226,6 +234,11 @@ final class WindowFocusTracker {
 					}
 					self.activeObserver = prepared
 					CFRunLoopAddSource(CFRunLoopGetMain(), prepared.source, .defaultMode)
+					// Re-probe focus once attached so newly launched apps whose first window
+					// appeared right after activation are captured immediately.
+					if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+						self.refreshFocusedWindow(for: pid)
+					}
 				}
 			}
 		}

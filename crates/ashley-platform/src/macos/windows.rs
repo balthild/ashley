@@ -16,7 +16,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use ashley_core::{IndexRecord, ItemKind, ItemPayload};
+use ashley_core::{IndexRecord, ItemKind, ItemPayload, WindowFocusUpdate};
 use objc2_application_services::{
 	AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
 	AXUIElement, kAXTrustedCheckOptionPrompt,
@@ -26,12 +26,13 @@ use objc2_core_foundation::{
 };
 use objc2_core_graphics::{
 	CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CGWindowID,
-	CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer, kCGWindowName,
-	kCGWindowNumber, kCGWindowOwnerName, kCGWindowOwnerPID,
+	CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds,
+	kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowName, kCGWindowNumber, kCGWindowOwnerName,
+	kCGWindowOwnerPID,
 };
 
-use crate::SelfWindow;
 use crate::macos::apps::inspect_app_bundle;
+use crate::{QuickWindowSnapshot, SelfWindow};
 
 /// Upper bound on concurrent Accessibility worker iterations during window enumeration.
 const MAX_AX_ENUMERATION_WORKERS: usize = 12;
@@ -39,6 +40,15 @@ const MAX_AX_ENUMERATION_WORKERS: usize = 12;
 /// Per-element Accessibility IPC timeout in seconds so a hung application cannot
 /// stall enumeration for Apple's 6-second default.
 const AX_MESSAGING_TIMEOUT_SECS: f32 = 0.2;
+
+/// Tight per-element Accessibility IPC timeout in seconds used only on the
+/// synchronous `Cmd+Tab` mismatch calibration path so a frozen foreground app
+/// never stalls blind switching.
+const QUICK_SWITCHER_AX_TIMEOUT_SECS: f32 = 0.015;
+
+/// Minimum window width and height (in points) for a layer-0 `CGWindow` entry
+/// to be backfilled as a candidate user window before full AX enumeration runs.
+const MIN_QUICK_WINDOW_EXTENT: f64 = 50.0;
 
 /// Darwin `QOS_CLASS_USER_INITIATED` identifier for `dispatch_get_global_queue`.
 const QOS_CLASS_USER_INITIATED: isize = 0x19;
@@ -150,6 +160,239 @@ pub fn live_window_ids() -> Option<Vec<u64>> {
 		}
 	}
 	Some(ids)
+}
+
+/// Returns a fast WindowServer snapshot (~1–2 ms) for synchronous quick-switcher
+/// reconciliation (`Cmd+Tab`) before background AX enumeration finishes.
+///
+/// Uses a single `CGWindowListCopyWindowInfo` call to collect all live window IDs
+/// and candidate standard desktop windows (skipping transparent, tiny, and system
+/// UI helper windows). Runs zero Accessibility IPC on the common case where the
+/// topmost on-screen window already matches `tracked_focused_window_id`; on a
+/// mismatch (for example, a brand-new window opened milliseconds before `Cmd+Tab`,
+/// a modal sheet, or Finder Desktop), performs a single 15 ms-capped
+/// `AXFocusedWindow` probe on `frontmost_pid` to calibrate focus accurately.
+pub fn quick_window_snapshot(
+	frontmost_pid: Option<u32>,
+	frontmost_is_finder: bool,
+	tracked_focused_window_id: Option<u64>,
+	self_windows: &[SelfWindow],
+	focused_self_window_id: Option<u64>,
+) -> Option<QuickWindowSnapshot> {
+	let current_pid = std::process::id();
+	let list =
+		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)?;
+
+	let key_layer: &CFString = unsafe { kCGWindowLayer };
+	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+	let key_owner: &CFString = unsafe { kCGWindowOwnerName };
+	let key_name: &CFString = unsafe { kCGWindowName };
+	let key_number: &CFString = unsafe { kCGWindowNumber };
+	let key_alpha: &CFString = unsafe { kCGWindowAlpha };
+	let key_onscreen: &CFString = unsafe { kCGWindowIsOnscreen };
+	let key_bounds: &CFString = unsafe { kCGWindowBounds };
+
+	let count = list.count().max(0) as usize;
+	let mut live_window_ids = Vec::with_capacity(count + self_windows.len());
+	let mut candidate_windows = Vec::new();
+	let mut seen_candidate_ids = HashSet::new();
+	let mut all_window_meta: HashMap<u64, (u32, String, Option<String>)> = HashMap::new();
+	let mut first_onscreen_layer0: Option<(u64, u32)> = None;
+	let mut self_owner_name: Option<String> = None;
+
+	for idx in 0..list.count() {
+		let Some(dict) = cf_array_element::<CFDictionary>(&list, idx) else {
+			continue;
+		};
+		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
+			continue;
+		};
+		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
+			continue;
+		};
+		let wid = u64::from(window_id);
+
+		if pid == current_pid {
+			if self_owner_name.is_none()
+				&& let Some(owner) = cf_dict_string(&dict, key_owner)
+				&& !owner.trim().is_empty()
+			{
+				self_owner_name = Some(owner);
+			}
+			continue;
+		}
+
+		live_window_ids.push(wid);
+
+		let owner_name = cf_dict_string(&dict, key_owner)
+			.map(|s| s.trim().to_owned())
+			.filter(|s| !s.is_empty());
+		let cg_name = cf_dict_string(&dict, key_name)
+			.map(|s| s.trim().to_owned())
+			.filter(|s| !s.is_empty());
+
+		if let Some(owner) = &owner_name {
+			all_window_meta
+				.entry(wid)
+				.or_insert_with(|| (pid, owner.clone(), cg_name.clone()));
+		}
+
+		if cf_dict_i64(&dict, key_layer) != Some(0) {
+			continue;
+		}
+		if cf_dict_f64(&dict, key_alpha).is_some_and(|alpha| alpha <= 0.0) {
+			continue;
+		}
+		if let Some((width, height)) = cf_dict_bounds_size(&dict, key_bounds)
+			&& (width < MIN_QUICK_WINDOW_EXTENT || height < MIN_QUICK_WINDOW_EXTENT)
+		{
+			continue;
+		}
+		let Some(owner_name) = owner_name else {
+			continue;
+		};
+		if is_system_ui_owner(&owner_name) {
+			continue;
+		}
+
+		if first_onscreen_layer0.is_none() && cf_dict_bool(&dict, key_onscreen) == Some(true) {
+			first_onscreen_layer0 = Some((wid, pid));
+		}
+
+		if seen_candidate_ids.insert(wid) {
+			let title = cg_name.unwrap_or_else(|| owner_name.clone());
+			let aliases = build_window_aliases(&title, &owner_name, &[]);
+			candidate_windows.push(IndexRecord {
+				id: format!("win:{wid}"),
+				kind: ItemKind::Window,
+				title,
+				subtitle: Some(owner_name.clone()),
+				aliases,
+				icon_key: format!("pid:{pid}"),
+				payload: ItemPayload::Window {
+					window_id: wid,
+					app_name: owner_name,
+					pid,
+				},
+			});
+		}
+	}
+
+	let owner_for_self = self_owner_name.unwrap_or_else(|| "Ashley".to_owned());
+	for win in self_windows {
+		if win.window_id == 0 {
+			continue;
+		}
+		live_window_ids.push(win.window_id);
+		if seen_candidate_ids.insert(win.window_id) {
+			let title = resolve_window_title(Some(win.title.as_str()), None)
+				.unwrap_or_else(|| owner_for_self.clone());
+			let aliases = build_window_aliases(&title, &owner_for_self, &[]);
+			candidate_windows.push(IndexRecord {
+				id: format!("win:{}", win.window_id),
+				kind: ItemKind::Window,
+				title,
+				subtitle: Some(owner_for_self.clone()),
+				aliases,
+				icon_key: format!("pid:{current_pid}"),
+				payload: ItemPayload::Window {
+					window_id: win.window_id,
+					app_name: owner_for_self.clone(),
+					pid: current_pid,
+				},
+			});
+		}
+	}
+
+	let frontmost_cg_top = match (frontmost_pid, first_onscreen_layer0) {
+		(Some(fpid), Some((wid, pid))) if fpid != 0 && fpid != current_pid && pid == fpid => Some(wid),
+		_ => None,
+	};
+
+	let focus_update = match frontmost_pid {
+		Some(pid) if pid == current_pid => match focused_self_window_id.filter(|&id| id != 0) {
+			Some(wid) => WindowFocusUpdate::Window(wid),
+			None => WindowFocusUpdate::None,
+		},
+		None | Some(0) => WindowFocusUpdate::Unchanged,
+		Some(fpid) => {
+			if frontmost_cg_top.is_some() && frontmost_cg_top == tracked_focused_window_id {
+				// Fast path: WindowServer agrees with tracked focus (zero AX IPC).
+				WindowFocusUpdate::Unchanged
+			} else if frontmost_cg_top.is_none()
+				&& tracked_focused_window_id.is_none()
+				&& frontmost_is_finder
+			{
+				WindowFocusUpdate::Unchanged
+			} else if is_accessibility_trusted() {
+				match probe_focused_ax_window_id(fpid, QUICK_SWITCHER_AX_TIMEOUT_SECS) {
+					AxFocusProbe::Resolved(Some(wid)) => {
+						// If the topmost layer-0 CG window resolved to a different host window
+						// (for example, a modal sheet), exclude the transient child from backfill.
+						if let Some(top_id) = frontmost_cg_top
+							&& top_id != wid
+						{
+							candidate_windows.retain(|rec| {
+								!matches!(
+									rec.payload,
+									ItemPayload::Window { window_id, .. } if window_id == top_id
+								)
+							});
+						}
+						if seen_candidate_ids.insert(wid)
+							&& let Some((pid, owner_name, cg_name)) = all_window_meta.get(&wid)
+						{
+							let title = cg_name.clone().unwrap_or_else(|| owner_name.clone());
+							let aliases = build_window_aliases(&title, owner_name, &[]);
+							candidate_windows.insert(
+								0,
+								IndexRecord {
+									id: format!("win:{wid}"),
+									kind: ItemKind::Window,
+									title,
+									subtitle: Some(owner_name.clone()),
+									aliases,
+									icon_key: format!("pid:{pid}"),
+									payload: ItemPayload::Window {
+										window_id: wid,
+										app_name: owner_name.clone(),
+										pid: *pid,
+									},
+								},
+							);
+						}
+						WindowFocusUpdate::Window(wid)
+					}
+					AxFocusProbe::Resolved(None) => WindowFocusUpdate::None,
+					AxFocusProbe::TimedOut => match frontmost_cg_top {
+						Some(tid) if !frontmost_is_finder => WindowFocusUpdate::Window(tid),
+						_ => WindowFocusUpdate::Unchanged,
+					},
+				}
+			} else {
+				match frontmost_cg_top {
+					Some(tid) if !frontmost_is_finder || tracked_focused_window_id.is_some() => {
+						WindowFocusUpdate::Window(tid)
+					}
+					None => WindowFocusUpdate::None,
+					_ => WindowFocusUpdate::Unchanged,
+				}
+			}
+		}
+	};
+
+	Some(QuickWindowSnapshot {
+		live_window_ids,
+		candidate_windows,
+		focus_update,
+	})
+}
+
+fn is_system_ui_owner(owner_name: &str) -> bool {
+	matches!(
+		owner_name,
+		"Window Server" | "Dock" | "Control Center" | "Notification Center" | "Spotlight"
+	)
 }
 
 /// Enumerates open user windows across Spaces as [`IndexRecord`] items in
@@ -340,14 +583,33 @@ fn classify_focused_ax_element(
 	}
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AxFocusProbe {
+	Resolved(Option<u64>),
+	TimedOut,
+}
+
 fn focused_ax_window_id(pid: u32) -> Option<u64> {
+	match probe_focused_ax_window_id(pid, AX_MESSAGING_TIMEOUT_SECS) {
+		AxFocusProbe::Resolved(id) => id,
+		AxFocusProbe::TimedOut => None,
+	}
+}
+
+fn probe_focused_ax_window_id(pid: u32, timeout_secs: f32) -> AxFocusProbe {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
-	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+	let _ = unsafe { app_ax.set_messaging_timeout(timeout_secs) };
 
 	let focused_attr = CFString::from_str("AXFocusedWindow");
-	let focused_val = ax_copy_attribute(&app_ax, &focused_attr).ok()?;
-	let win_el = focused_val.downcast::<AXUIElement>().ok()?;
-	let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+	let focused_val = match ax_copy_attribute(&app_ax, &focused_attr) {
+		Ok(val) => val,
+		Err(err) if err == AXError::CannotComplete => return AxFocusProbe::TimedOut,
+		Err(_) => return AxFocusProbe::Resolved(None),
+	};
+	let Ok(win_el) = focused_val.downcast::<AXUIElement>() else {
+		return AxFocusProbe::Resolved(None);
+	};
+	let _ = unsafe { win_el.set_messaging_timeout(timeout_secs) };
 
 	let (role, subrole, ax_title) = read_ax_focus_window_meta(&win_el);
 	let mut cg_id: CGWindowID = 0;
@@ -365,25 +627,28 @@ fn focused_ax_window_id(pid: u32) -> Option<u64> {
 	)
 	.is_some();
 
-	match classify_focused_ax_element(role.as_deref(), subrole.as_deref(), has_title, layer) {
-		FocusedElementClassification::Reject => None,
-		FocusedElementClassification::DirectWindow => has_cg_id.then(|| u64::from(cg_id)),
-		FocusedElementClassification::MaybeStandaloneDialog => {
-			if let Some(parent_id) = resolve_parent_standard_window_id(&win_el) {
-				return Some(parent_id);
+	let resolved =
+		match classify_focused_ax_element(role.as_deref(), subrole.as_deref(), has_title, layer) {
+			FocusedElementClassification::Reject => None,
+			FocusedElementClassification::DirectWindow => has_cg_id.then(|| u64::from(cg_id)),
+			FocusedElementClassification::MaybeStandaloneDialog => {
+				if let Some(parent_id) = resolve_parent_standard_window_id(&win_el, timeout_secs) {
+					Some(parent_id)
+				} else if has_cg_id && ax_windows_contains_id(&app_ax, u64::from(cg_id), timeout_secs) {
+					Some(u64::from(cg_id))
+				} else {
+					resolve_main_window_id(&app_ax, timeout_secs)
+				}
 			}
-			if has_cg_id && ax_windows_contains_id(&app_ax, u64::from(cg_id)) {
-				return Some(u64::from(cg_id));
+			FocusedElementClassification::ResolveHostWindow => {
+				resolve_parent_standard_window_id(&win_el, timeout_secs)
+					.or_else(|| resolve_main_window_id(&app_ax, timeout_secs))
 			}
-			resolve_main_window_id(&app_ax)
-		}
-		FocusedElementClassification::ResolveHostWindow => {
-			resolve_parent_standard_window_id(&win_el).or_else(|| resolve_main_window_id(&app_ax))
-		}
-	}
+		};
+	AxFocusProbe::Resolved(resolved)
 }
 
-fn resolve_parent_standard_window_id(el: &AXUIElement) -> Option<u64> {
+fn resolve_parent_standard_window_id(el: &AXUIElement, timeout_secs: f32) -> Option<u64> {
 	let parent_key = CFString::from_str("AXParent");
 	let mut current = ax_copy_attribute(el, &parent_key)
 		.ok()?
@@ -391,7 +656,7 @@ fn resolve_parent_standard_window_id(el: &AXUIElement) -> Option<u64> {
 		.ok()?;
 
 	for _ in 0..4 {
-		let _ = unsafe { current.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+		let _ = unsafe { current.set_messaging_timeout(timeout_secs) };
 		let (role, subrole, _) = read_ax_focus_window_meta(&current);
 		if role.as_deref() == Some("AXApplication") {
 			return None;
@@ -410,13 +675,13 @@ fn resolve_parent_standard_window_id(el: &AXUIElement) -> Option<u64> {
 	None
 }
 
-fn resolve_main_window_id(app_ax: &AXUIElement) -> Option<u64> {
+fn resolve_main_window_id(app_ax: &AXUIElement, timeout_secs: f32) -> Option<u64> {
 	let main_key = CFString::from_str("AXMainWindow");
 	let main_el = ax_copy_attribute(app_ax, &main_key)
 		.ok()?
 		.downcast::<AXUIElement>()
 		.ok()?;
-	let _ = unsafe { main_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+	let _ = unsafe { main_el.set_messaging_timeout(timeout_secs) };
 	let (role, subrole, _) = read_ax_focus_window_meta(&main_el);
 	standard_ax_window_id(&main_el, role.as_deref(), subrole.as_deref())
 }
@@ -446,7 +711,7 @@ fn standard_ax_window_id(
 	Some(u64::from(cg_id))
 }
 
-fn ax_windows_contains_id(app_ax: &AXUIElement, target_window_id: u64) -> bool {
+fn ax_windows_contains_id(app_ax: &AXUIElement, target_window_id: u64, timeout_secs: f32) -> bool {
 	let windows_key = CFString::from_str("AXWindows");
 	let Ok(windows_val) = ax_copy_attribute(app_ax, &windows_key) else {
 		return false;
@@ -458,7 +723,7 @@ fn ax_windows_contains_id(app_ax: &AXUIElement, target_window_id: u64) -> bool {
 		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
 			continue;
 		};
-		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+		let _ = unsafe { win_el.set_messaging_timeout(timeout_secs) };
 		let mut cg_id: CGWindowID = 0;
 		if unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } == AXError::Success
 			&& u64::from(cg_id) == target_window_id
@@ -1127,6 +1392,30 @@ fn cf_dict_i64(dict: &CFDictionary, key: &CFString) -> Option<i64> {
 	let val = cf_dict_get_cf_type(dict, key)?;
 	let num = val.downcast::<CFNumber>().ok()?;
 	num.as_i64()
+}
+
+fn cf_dict_f64(dict: &CFDictionary, key: &CFString) -> Option<f64> {
+	let val = cf_dict_get_cf_type(dict, key)?;
+	let num = val.downcast::<CFNumber>().ok()?;
+	num.as_f64()
+}
+
+fn cf_dict_bool(dict: &CFDictionary, key: &CFString) -> Option<bool> {
+	let val = cf_dict_get_cf_type(dict, key)?;
+	match val.downcast::<CFBoolean>() {
+		Ok(flag) => Some(flag.as_bool()),
+		Err(val) => val.downcast::<CFNumber>().ok()?.as_i64().map(|v| v != 0),
+	}
+}
+
+fn cf_dict_bounds_size(dict: &CFDictionary, key: &CFString) -> Option<(f64, f64)> {
+	let val = cf_dict_get_cf_type(dict, key)?;
+	let bounds = val.downcast::<CFDictionary>().ok()?;
+	let width_key = CFString::from_str("Width");
+	let height_key = CFString::from_str("Height");
+	let width = cf_dict_f64(&bounds, &width_key)?;
+	let height = cf_dict_f64(&bounds, &height_key)?;
+	Some((width, height))
 }
 
 fn cf_dict_string(dict: &CFDictionary, key: &CFString) -> Option<String> {

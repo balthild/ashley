@@ -10,6 +10,8 @@ use std::ops::Range;
 use ashley_match::{MatchConfig, MatchProfile, Matcher, TextGraph};
 use serde::{Deserialize, Serialize};
 
+use crate::event::WindowFocusUpdate;
+
 /// Category of an indexed launcher item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
@@ -543,6 +545,48 @@ impl SearchIndex {
 			_ => true,
 		});
 		self.windows.len() != before
+	}
+
+	/// Reconciles cached open windows against a fast WindowServer snapshot.
+	///
+	/// Prunes closed windows absent from `live_window_ids`, preserves already-cached
+	/// records (retaining their AX titles and bilingual aliases), inserts newly opened
+	/// windows from `candidate_windows` that are not yet cached, and applies `focus_update`.
+	pub fn sync_windows_fast(
+		&mut self,
+		live_window_ids: &[u64],
+		candidate_windows: Vec<IndexRecord>,
+		focus_update: WindowFocusUpdate,
+	) -> bool {
+		let mut changed = self.prune_windows(live_window_ids);
+
+		let mut existing_ids: HashSet<u64> = self.windows.iter().filter_map(record_window_id).collect();
+		let mut newly_added = Vec::new();
+		for record in candidate_windows {
+			let ItemPayload::Window { window_id, .. } = record.payload else {
+				continue;
+			};
+			if existing_ids.insert(window_id) {
+				newly_added.push(CompiledRecord::compile(record));
+			}
+		}
+		if !newly_added.is_empty() {
+			newly_added.append(&mut self.windows);
+			self.windows = newly_added;
+			changed = true;
+		}
+
+		match focus_update {
+			WindowFocusUpdate::Unchanged => {}
+			WindowFocusUpdate::None => {
+				changed |= self.record_window_focus(None);
+			}
+			WindowFocusUpdate::Window(window_id) => {
+				changed |= self.record_window_focus(Some(window_id));
+			}
+		}
+
+		changed
 	}
 
 	/// Replaces the built-in command list.

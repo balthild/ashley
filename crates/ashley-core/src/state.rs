@@ -211,6 +211,11 @@ impl LauncherState {
 		}
 	}
 
+	/// Returns the currently tracked focused OS window identifier, if any.
+	pub fn focused_window_id(&self) -> Option<u64> {
+		self.index.focused_window_id()
+	}
+
 	/// Produces the current [`ViewState`] snapshot without mutating state.
 	pub fn view_state(&self) -> ViewState {
 		let spec = self.mode.spec();
@@ -436,6 +441,21 @@ impl LauncherState {
 			} => {
 				self.last_now_secs = now_secs;
 				if self.index.prune_windows(&live_window_ids)
+					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
+				{
+					self.recompute_entries(now_secs);
+				}
+			}
+			InputEvent::WindowsSynced {
+				live_window_ids,
+				candidate_windows,
+				focus_update,
+				now_secs,
+			} => {
+				self.last_now_secs = now_secs;
+				if self
+					.index
+					.sync_windows_fast(&live_window_ids, candidate_windows, focus_update)
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(now_secs);
@@ -4423,5 +4443,89 @@ mod tests {
 		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 101 });
 		assert!(!view.visible);
 		assert_eq!(effects, vec![Effect::HidePanel]);
+	}
+
+	#[test]
+	fn fast_window_sync_backfills_newly_opened_window_for_immediate_blind_roundtrip() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:1", "Editor", 1, 100),
+				window_record("win:2", "Browser", 2, 101),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(1) });
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(2) });
+
+		// User opens a brand-new window 3 and immediately presses Cmd+Tab before any
+		// async focus notification or full AX enumeration completes.
+		let _ = state.step(InputEvent::WindowsSynced {
+			live_window_ids: vec![1, 2, 3],
+			candidate_windows: vec![
+				window_record("win:3", "New Window", 3, 102),
+				window_record("win:2", "Stale CG Title", 2, 101),
+			],
+			focus_update: crate::WindowFocusUpdate::Window(3),
+			now_secs: 101,
+		});
+
+		// First blind Cmd+Tab switches from newly opened window 3 to previous window 2,
+		// while preserving existing cached titles (win:2 stays "Browser", not "Stale CG Title").
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| (r.id.as_str(), r.title.as_str()))
+				.collect::<Vec<_>>(),
+			vec![
+				("win:3", "New Window"),
+				("win:2", "Browser"),
+				("win:1", "Editor"),
+			]
+		);
+		assert_eq!(view.selected_index, Some(1));
+
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 101 });
+		assert_eq!(
+			effects,
+			vec![
+				Effect::FocusWindow {
+					window_id: 2,
+					pid: 101,
+				},
+				Effect::HidePanel,
+			]
+		);
+
+		// Immediate second blind Cmd+Tab toggles straight back to newly opened window 3.
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 102,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:2", "win:3", "win:1"]
+		);
+		assert_eq!(view.selected_index, Some(1));
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 102 });
+		assert_eq!(
+			effects,
+			vec![
+				Effect::FocusWindow {
+					window_id: 3,
+					pid: 102,
+				},
+				Effect::HidePanel,
+			]
+		);
 	}
 }

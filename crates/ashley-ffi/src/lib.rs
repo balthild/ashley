@@ -18,7 +18,7 @@ use ashley_platform::storage;
 
 use crate::abi::{
 	Config, DictEntry, Effect, ExchangeRates, FilePathMatchResult, IndexRecord, InputEvent,
-	InputSource, PlatformError, SelfWindow, StepOutput, ViewState,
+	InputSource, PlatformError, QuickWindowSnapshot, SelfWindow, StepOutput, ViewState,
 };
 
 uniffi::setup_scaffolding!();
@@ -102,6 +102,12 @@ impl LauncherSession {
 	pub fn config(&self) -> Config {
 		let state = self.state.lock().expect("launcher state mutex poisoned");
 		state.config().clone().into()
+	}
+
+	/// Returns the currently tracked focused OS window identifier, if any.
+	pub fn focused_window_id(&self) -> Option<u64> {
+		let state = self.state.lock().expect("launcher state mutex poisoned");
+		state.focused_window_id()
 	}
 
 	/// Feeds one [`InputEvent`] into the state machine and returns the updated
@@ -198,6 +204,42 @@ pub fn platform_live_window_ids() -> Option<Vec<u64>> {
 	}
 	#[cfg(not(target_os = "macos"))]
 	{
+		None
+	}
+}
+
+/// Returns a fast OS window snapshot (~1–2 ms) for synchronous quick-switcher
+/// reconciliation (`Cmd+Tab`) before background AX enumeration finishes.
+#[uniffi::export]
+pub fn platform_quick_window_snapshot(
+	frontmost_pid: Option<u32>,
+	frontmost_is_finder: bool,
+	tracked_focused_window_id: Option<u64>,
+	self_windows: Vec<SelfWindow>,
+	focused_self_window_id: Option<u64>,
+) -> Option<QuickWindowSnapshot> {
+	#[cfg(target_os = "macos")]
+	{
+		let mapped_self: Vec<ashley_platform::SelfWindow> =
+			self_windows.into_iter().map(Into::into).collect();
+		ashley_platform::macos::windows::quick_window_snapshot(
+			frontmost_pid,
+			frontmost_is_finder,
+			tracked_focused_window_id,
+			&mapped_self,
+			focused_self_window_id,
+		)
+		.map(Into::into)
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		let _ = (
+			frontmost_pid,
+			frontmost_is_finder,
+			tracked_focused_window_id,
+			self_windows,
+			focused_self_window_id,
+		);
 		None
 	}
 }

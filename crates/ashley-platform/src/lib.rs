@@ -24,3 +24,16 @@ pub struct SelfWindow {
 	/// Current window title.
 	pub title: String,
 }
+
+/// Fast OS window snapshot (~1-2 ms) used for synchronous quick-switcher
+/// reconciliation before background Accessibility enumeration completes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickWindowSnapshot {
+	/// All live OS window IDs across all layers (including allowlisted self windows).
+	pub live_window_ids: Vec<u64>,
+	/// Candidate standard desktop windows ordered front-to-back, used to backfill
+	/// newly opened windows absent from the cached window list.
+	pub candidate_windows: Vec<ashley_core::IndexRecord>,
+	/// Calibrated focus update resolved by the fast snapshot.
+	pub focus_update: ashley_core::WindowFocusUpdate,
+}

@@ -826,6 +826,66 @@ impl From<core::IndexRecord> for IndexRecord {
 	}
 }
 
+/// Focus calibration carried by a fast [`InputEvent::WindowsSynced`] snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum WindowFocusUpdate {
+	/// Keep the previously tracked focused window unchanged.
+	Unchanged,
+	/// Focus is confirmed to be outside standard user windows (for example, Finder Desktop).
+	None,
+	/// Focus is confirmed on the standard window with this OS identifier.
+	Window {
+		/// OS window identifier.
+		window_id: u64,
+	},
+}
+
+impl From<WindowFocusUpdate> for core::WindowFocusUpdate {
+	fn from(value: WindowFocusUpdate) -> Self {
+		match value {
+			WindowFocusUpdate::Unchanged => Self::Unchanged,
+			WindowFocusUpdate::None => Self::None,
+			WindowFocusUpdate::Window { window_id } => Self::Window(window_id),
+		}
+	}
+}
+
+impl From<core::WindowFocusUpdate> for WindowFocusUpdate {
+	fn from(value: core::WindowFocusUpdate) -> Self {
+		match value {
+			core::WindowFocusUpdate::Unchanged => Self::Unchanged,
+			core::WindowFocusUpdate::None => Self::None,
+			core::WindowFocusUpdate::Window(window_id) => Self::Window { window_id },
+		}
+	}
+}
+
+/// Fast OS window snapshot (~1-2 ms) used for synchronous quick-switcher
+/// reconciliation before background Accessibility enumeration completes.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QuickWindowSnapshot {
+	/// All live OS window IDs across all layers (including allowlisted self windows).
+	pub live_window_ids: Vec<u64>,
+	/// Candidate standard desktop windows ordered front-to-back.
+	pub candidate_windows: Vec<IndexRecord>,
+	/// Calibrated focus update resolved by the fast snapshot.
+	pub focus_update: WindowFocusUpdate,
+}
+
+impl From<ashley_platform::QuickWindowSnapshot> for QuickWindowSnapshot {
+	fn from(value: ashley_platform::QuickWindowSnapshot) -> Self {
+		Self {
+			live_window_ids: value.live_window_ids,
+			candidate_windows: value
+				.candidate_windows
+				.into_iter()
+				.map(Into::into)
+				.collect(),
+			focus_update: value.focus_update.into(),
+		}
+	}
+}
+
 /// Standard user window owned by Ashley itself (such as the Settings window)
 /// that should be included in window switching while floating launcher panels
 /// remain excluded.
@@ -1037,6 +1097,18 @@ pub enum InputEvent {
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
+	/// Platform adapter delivered a fast WindowServer snapshot that prunes closed
+	/// windows, backfills newly opened windows, and calibrates active focus.
+	WindowsSynced {
+		/// OS window identifiers confirmed to still exist across all layers.
+		live_window_ids: Vec<u64>,
+		/// Candidate standard desktop windows ordered front-to-back.
+		candidate_windows: Vec<IndexRecord>,
+		/// Calibrated focus state resolved by the fast snapshot.
+		focus_update: WindowFocusUpdate,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter observed a change in the OS focused user window.
 	WindowFocusChanged {
 		/// OS window identifier of the focused standard window, or `None` when
@@ -1158,6 +1230,17 @@ impl From<InputEvent> for core::InputEvent {
 				now_secs,
 			} => Self::WindowsPruned {
 				live_window_ids,
+				now_secs,
+			},
+			InputEvent::WindowsSynced {
+				live_window_ids,
+				candidate_windows,
+				focus_update,
+				now_secs,
+			} => Self::WindowsSynced {
+				live_window_ids,
+				candidate_windows: candidate_windows.into_iter().map(Into::into).collect(),
+				focus_update: focus_update.into(),
 				now_secs,
 			},
 			InputEvent::WindowFocusChanged { window_id } => Self::WindowFocusChanged { window_id },

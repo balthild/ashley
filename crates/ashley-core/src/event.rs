@@ -27,6 +27,17 @@ pub enum FilePathMatchKind {
 	NotFound,
 }
 
+/// Focus calibration carried by a fast [`InputEvent::WindowsSynced`] snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowFocusUpdate {
+	/// Keep the previously tracked focused window unchanged.
+	Unchanged,
+	/// Focus is confirmed to be outside standard user windows (for example, Finder Desktop).
+	None,
+	/// Focus is confirmed on the standard window with this OS identifier.
+	Window(u64),
+}
+
 /// Events delivered from native shells or platform adapters into [`crate::state::LauncherState`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
@@ -132,6 +143,21 @@ pub enum InputEvent {
 	WindowsPruned {
 		/// OS window identifiers confirmed to still exist.
 		live_window_ids: Vec<u64>,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
+	/// Platform adapter delivered a fast WindowServer snapshot that prunes closed
+	/// windows, backfills newly opened windows absent from the cache, and
+	/// optionally calibrates the active focused window before full AX enumeration
+	/// finishes.
+	WindowsSynced {
+		/// OS window identifiers confirmed to still exist across all layers.
+		live_window_ids: Vec<u64>,
+		/// Candidate standard desktop windows ordered front-to-back; records not yet
+		/// present in the cache are inserted immediately without overwriting existing entries.
+		candidate_windows: Vec<IndexRecord>,
+		/// Calibrated focus state resolved by the fast snapshot.
+		focus_update: WindowFocusUpdate,
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},

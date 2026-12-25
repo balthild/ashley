@@ -189,8 +189,7 @@ final class LauncherController {
 		workspaceVolumeObservers.removeAll()
 		windowFocusTracker?.stop()
 		windowFocusTracker = nil
-		refreshFocusTask?.cancel()
-		refreshFocusTask = nil
+		cancelWindowRefreshAndPendingShow()
 		quickSwitcherShowTask?.cancel()
 		quickSwitcherShowTask = nil
 		refreshDisksTask?.cancel()
@@ -307,7 +306,7 @@ final class LauncherController {
 		endQuickSwitcherState(notifyInterceptor: true)
 		clearMainPanelMouseDownState()
 		closeFooterMenu()
-		cancelWindowRefreshAndPendingShow()
+		cancelPendingShow()
 		cancelAsyncQueries()
 		if viewState.visible {
 			dispatch(.panelHidden)
@@ -319,20 +318,19 @@ final class LauncherController {
 
 	/// Steps the hold-and-release quick window switcher (`Cmd+Tab` / `Cmd+Shift+Tab`).
 	///
-	/// On the first press, prunes closed windows synchronously via WindowServer (~1 ms)
-	/// and defers displaying the panel for `quickSwitcherShowDelay` so rapid blind
-	/// switches complete without flashing UI. Subsequent steps reveal the panel immediately.
+	/// On the first press, reconciles closed windows, newly opened foreground windows,
+	/// and active focus synchronously via a ~1–2 ms WindowServer snapshot, and defers
+	/// displaying the panel for `quickSwitcherShowDelay` so rapid blind switches
+	/// complete without flashing UI. Subsequent steps reveal the panel immediately.
 	func stepQuickWindowSwitcher(delta: Int32) {
 		let now = Self.nowSecs()
 		if !quickSwitcherActive {
-			cancelWindowRefreshAndPendingShow()
+			cancelPendingShow()
 			cancelAsyncQueries()
 			quickSwitcherActive = true
 			quickSwitcherPanelShown = viewState.visible
 
-			if let liveIds = liveWindowIdsIncludingSelf() {
-				dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
-			}
+			syncWindowsFromFastSnapshot(includeFocus: true, now: now)
 			dispatch(.windowSwitcherStep(delta: delta, nowSecs: now))
 
 			if quickSwitcherPanelShown {
@@ -346,7 +344,8 @@ final class LauncherController {
 				}
 			}
 
-			// Refresh titles and newly opened windows in the background without delaying blind switches.
+			// Refresh titles, off-Space/minimized windows, and bilingual aliases in the
+			// background without delaying or being cancelled by blind switches.
 			refreshWindows()
 			return
 		}
@@ -359,7 +358,7 @@ final class LauncherController {
 	/// during a quick window switcher session.
 	func confirmQuickWindowSwitcher() {
 		guard quickSwitcherActive else { return }
-		cancelWindowRefreshAndPendingShow()
+		cancelPendingShow()
 		dispatch(.confirm(nowSecs: Self.nowSecs()))
 		if quickSwitcherActive {
 			let shouldHideWindow = quickSwitcherPanelShown
@@ -374,7 +373,7 @@ final class LauncherController {
 	/// without switching windows.
 	func cancelQuickWindowSwitcher() {
 		guard quickSwitcherActive else { return }
-		cancelWindowRefreshAndPendingShow()
+		cancelPendingShow()
 		dispatch(.cancel)
 		if quickSwitcherActive {
 			let shouldHideWindow = quickSwitcherPanelShown
@@ -570,7 +569,7 @@ final class LauncherController {
 			endQuickSwitcherState(notifyInterceptor: true)
 			clearMainPanelMouseDownState()
 			closeFooterMenu()
-			cancelWindowRefreshAndPendingShow()
+			cancelPendingShow()
 			cancelAsyncQueries()
 			if shouldHideWindow {
 				onPanelVisibilityChange?(false)
@@ -887,8 +886,8 @@ final class LauncherController {
 		}
 		if let freshWindows {
 			dispatch(.windowsUpdated(items: freshWindows, nowSecs: now))
-		} else if let liveIds = liveWindowIdsIncludingSelf() {
-			dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
+		} else {
+			syncWindowsFromFastSnapshot(includeFocus: resolvedFocus == nil, now: now)
 		}
 		dispatch(
 			.panelShown(
@@ -897,6 +896,35 @@ final class LauncherController {
 			)
 		)
 		onPanelVisibilityChange?(true)
+	}
+
+	private func syncWindowsFromFastSnapshot(includeFocus: Bool, now: UInt64) {
+		let frontmostApp = NSWorkspace.shared.frontmostApplication
+		let frontmostPid = frontmostApp?.processIdentifier
+		let ownPid = ProcessInfo.processInfo.processIdentifier
+		let frontmostIsFinder = frontmostApp?.bundleIdentifier == "com.apple.finder"
+		let selfWindows = openSelfWindowsSnapshot()
+		let focusedSelfWindowId = (frontmostPid == ownPid) ? focusedSelfWindowIdProvider?() : nil
+
+		if let snapshot = platformQuickWindowSnapshot(
+			frontmostPid: frontmostPid.flatMap { $0 > 0 ? UInt32($0) : nil },
+			frontmostIsFinder: frontmostIsFinder,
+			trackedFocusedWindowId: session.focusedWindowId(),
+			selfWindows: selfWindows,
+			focusedSelfWindowId: focusedSelfWindowId
+		) {
+			let focusUpdate: WindowFocusUpdate = includeFocus ? snapshot.focusUpdate : .unchanged
+			dispatch(
+				.windowsSynced(
+					liveWindowIds: snapshot.liveWindowIds,
+					candidateWindows: snapshot.candidateWindows,
+					focusUpdate: focusUpdate,
+					nowSecs: now
+				)
+			)
+		} else if let liveIds = liveWindowIdsIncludingSelf() {
+			dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
+		}
 	}
 
 	/// Synchronizes focus MRU and (optionally) the cached window list when an
@@ -1012,16 +1040,20 @@ final class LauncherController {
 		}
 	}
 
-	private func cancelWindowRefreshAndPendingShow() {
+	private func cancelPendingShow() {
 		pendingShowTask?.cancel()
 		pendingShowTask = nil
 		pendingShowGeneration = nil
 		pendingShowWindows = nil
 		pendingShowFocus = nil
-		refreshWindowsTask?.cancel()
-		refreshWindowsTask = nil
 		refreshFocusTask?.cancel()
 		refreshFocusTask = nil
+	}
+
+	private func cancelWindowRefreshAndPendingShow() {
+		cancelPendingShow()
+		refreshWindowsTask?.cancel()
+		refreshWindowsTask = nil
 		windowRefreshGeneration &+= 1
 	}
 
