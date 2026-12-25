@@ -94,6 +94,7 @@ pub struct LauncherState {
 	history_cursor: Option<usize>,
 	last_now_secs: u64,
 	visible: bool,
+	window_switcher_session: bool,
 	mode: ModeId,
 	query: String,
 	entries: Vec<ActiveEntry>,
@@ -159,6 +160,7 @@ impl LauncherState {
 			history_cursor: None,
 			last_now_secs: 0,
 			visible: false,
+			window_switcher_session: false,
 			mode: ModeId::Default,
 			query: String::new(),
 			entries: Vec::new(),
@@ -272,6 +274,7 @@ impl LauncherState {
 				self.last_now_secs = now_secs;
 				let was_visible = self.visible;
 				self.visible = true;
+				self.window_switcher_session = false;
 				self.close_action_menu();
 				self.history_cursor = None;
 				self.selection_pinned_by_user = false;
@@ -322,6 +325,8 @@ impl LauncherState {
 					}
 				} else if let Some(primary) = self.available_actions().into_iter().next() {
 					self.execute_action(&primary.id, now_secs, &mut effects);
+				} else if self.window_switcher_session {
+					self.hide_after_confirm(&mut effects);
 				}
 			}
 			InputEvent::CompleteSelection { now_secs } => {
@@ -438,10 +443,15 @@ impl LauncherState {
 			}
 			InputEvent::WindowFocusChanged { window_id } => {
 				if self.index.record_window_focus(window_id)
+					&& !self.window_switcher_session
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(self.last_now_secs);
 				}
+			}
+			InputEvent::WindowSwitcherStep { delta, now_secs } => {
+				self.last_now_secs = now_secs;
+				self.handle_window_switcher_step(delta, now_secs);
 			}
 			InputEvent::FileSearchResults {
 				request_id,
@@ -564,11 +574,61 @@ impl LauncherState {
 
 		if !self.entries.is_empty() {
 			let current = self.selected_index.unwrap_or(0);
-			let next = move_index(current, delta, self.entries.len());
+			let next = if self.window_switcher_session {
+				move_index_wrapping(current, delta, self.entries.len())
+			} else {
+				move_index(current, delta, self.entries.len())
+			};
 			if self.selected_index != Some(next) {
 				self.selected_index = Some(next);
 				self.selection_pinned_by_user = true;
 			}
+		}
+	}
+
+	fn handle_window_switcher_step(&mut self, delta: i32, now_secs: u64) {
+		if !self.window_switcher_session {
+			self.close_action_menu();
+			self.window_switcher_session = true;
+			self.visible = true;
+			self.mode = ModeId::Windows;
+			self.query.clear();
+			self.history_cursor = None;
+			self.selection_pinned_by_user = false;
+			self.clear_mode_async_state();
+			self.recompute_entries(now_secs);
+
+			if self.entries.is_empty() {
+				self.selected_index = None;
+			} else if self.entries.len() == 1 {
+				self.selected_index = Some(0);
+				self.selection_pinned_by_user = true;
+			} else {
+				let current_is_first = self.index.focused_window_id().is_some_and(|focused_id| {
+					matches!(
+						self.entries.first(),
+						Some(ActiveEntry::Indexed(hit))
+							if matches!(
+								hit.record.payload,
+								ItemPayload::Window { window_id, .. } if window_id == focused_id
+							)
+					)
+				});
+				let initial = if delta < 0 {
+					self.entries.len() - 1
+				} else if current_is_first {
+					1
+				} else {
+					0
+				};
+				self.selected_index = Some(initial);
+				self.selection_pinned_by_user = true;
+			}
+			return;
+		}
+
+		if delta != 0 {
+			self.handle_navigate(delta);
 		}
 	}
 
@@ -1040,16 +1100,25 @@ impl LauncherState {
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_FOCUS_WINDOW, ItemPayload::Window { window_id, pid, .. }) => {
-						self
-							.frecency
-							.record_use_for_query(&record.id, &self.query, now_secs);
+						let is_quick_switcher = self.window_switcher_session;
+						if is_quick_switcher {
+							// Optimistically advance MRU so back-to-back blind Cmd+Tab switches
+							// toggle cleanly even before async OS focus notifications arrive.
+							self.index.record_window_focus(Some(*window_id));
+						} else {
+							self
+								.frecency
+								.record_use_for_query(&record.id, &self.query, now_secs);
+						}
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::FocusWindow {
 							window_id: *window_id,
 							pid: *pid,
 						});
-						effects.push(Effect::PersistFrecency);
-						self.record_indexed_history(&record, effects);
+						if !is_quick_switcher {
+							effects.push(Effect::PersistFrecency);
+							self.record_indexed_history(&record, effects);
+						}
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_OPEN_FILE, ItemPayload::File { path, .. }) => {
@@ -1278,6 +1347,7 @@ impl LauncherState {
 
 	fn reset_transient_session(&mut self) {
 		self.close_action_menu();
+		self.window_switcher_session = false;
 		// Reset transient query and prefix mode so the next summon starts fresh.
 		self.query.clear();
 		self.mode = ModeId::Default;
@@ -1648,6 +1718,14 @@ fn move_index(current: usize, delta: i32, len: usize) -> usize {
 		return 0;
 	}
 	current.saturating_add_signed(delta as isize).min(len - 1)
+}
+
+fn move_index_wrapping(current: usize, delta: i32, len: usize) -> usize {
+	if len == 0 {
+		return 0;
+	}
+	let len_i = len as isize;
+	(current as isize + delta as isize).rem_euclid(len_i) as usize
 }
 
 fn is_file_path_query(query: &str) -> bool {
@@ -4215,5 +4293,135 @@ mod tests {
 				.collect::<Vec<_>>(),
 			vec!["win:3", "win:2", "win:1"]
 		);
+	}
+
+	#[test]
+	fn quick_window_switcher_wraps_skips_history_and_supports_blind_toggle() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				window_record("win:1", "Editor", 1, 100),
+				window_record("win:2", "Browser", 2, 101),
+				window_record("win:3", "Terminal", 3, 102),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(1) });
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(2) });
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: Some(3) });
+
+		// First Cmd+Tab enters Windows mode directly and selects index 1 (previous window).
+		let (view, effects) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert!(view.visible);
+		assert_eq!(view.mode, ModeId::Windows);
+		assert_eq!(view.selected_index, Some(1));
+		assert!(effects.is_empty());
+
+		// Stepping forward wraps around past the end back to index 0.
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(view.selected_index, Some(2));
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(view.selected_index, Some(0));
+
+		// Stepping backward wraps around from index 0 to the last item.
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: -1,
+			now_secs: 101,
+		});
+		assert_eq!(view.selected_index, Some(2));
+
+		// Confirming focuses the selected window, skips history/frecency persistence,
+		// and optimistically advances MRU for rapid back-to-back blind switching.
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 102 });
+		assert!(!view.visible);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::FocusWindow {
+					window_id: 1,
+					pid: 100,
+				},
+				Effect::HidePanel,
+			]
+		);
+		assert!(state.history().queries().is_empty());
+		assert!(state.frecency().get("win:1").is_none());
+
+		// Immediate second blind Cmd+Tab toggles back to window 3 without waiting on OS focus events.
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 103,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["win:1", "win:3", "win:2"]
+		);
+		assert_eq!(view.selected_index, Some(1));
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 103 });
+		assert_eq!(
+			effects,
+			vec![
+				Effect::FocusWindow {
+					window_id: 3,
+					pid: 102,
+				},
+				Effect::HidePanel,
+			]
+		);
+
+		// When focus is on Finder Desktop (`None`), first Cmd+Tab targets index 0 (most recent window).
+		let _ = state.step(InputEvent::WindowFocusChanged { window_id: None });
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 104,
+		});
+		assert_eq!(view.selected_index, Some(0));
+		let _ = state.step(InputEvent::Cancel);
+
+		// Normal summoning keeps wrap-around disabled (clamped at bounds).
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		assert_eq!(view.selected_index, Some(0));
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "w ".into(),
+			now_secs: 106,
+		});
+		assert_eq!(view.selected_index, Some(0));
+		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
+		assert_eq!(view.selected_index, Some(0));
+		let (view, _) = state.step(InputEvent::Navigate { delta: 10 });
+		assert_eq!(view.selected_index, Some(2));
+		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
+		assert_eq!(view.selected_index, Some(2));
+	}
+
+	#[test]
+	fn quick_window_switcher_confirms_cleanly_when_no_windows_exist() {
+		let mut state = LauncherState::default();
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 100,
+		});
+		assert!(view.visible);
+		assert_eq!(view.selected_index, None);
+
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 101 });
+		assert!(!view.visible);
+		assert_eq!(effects, vec![Effect::HidePanel]);
 	}
 }

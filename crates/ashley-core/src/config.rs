@@ -101,6 +101,8 @@ pub struct InputSource {
 pub struct Config {
 	/// Global hotkey chord used to toggle the launcher panel.
 	pub hotkey: String,
+	/// Whether to take over the OS window switcher shortcut (for example, `Cmd+Tab` on macOS).
+	pub replace_system_window_switcher: bool,
 	/// Optional OS input source ID selected automatically when the launcher panel opens.
 	pub panel_input_source: Option<String>,
 	/// Whether open windows appear when the default search field is empty.
@@ -137,6 +139,7 @@ impl Default for Config {
 	fn default() -> Self {
 		Self {
 			hotkey: "Alt+Space".into(),
+			replace_system_window_switcher: false,
 			panel_input_source: None,
 			show_windows_on_empty_query: true,
 			show_recent_on_empty_query: true,
@@ -342,6 +345,12 @@ impl Config {
 									kind: SettingKind::Hotkey,
 									value: SettingValue::Text(self.hotkey.clone()),
 								},
+								toggle_field(
+									"general.replace_system_window_switcher",
+									"Replace ⌘Tab Switcher",
+									"Use Ashley's window switcher instead of the system app switcher (requires Accessibility).",
+									self.replace_system_window_switcher,
+								),
 								SettingField {
 									key: "general.panel_input_source".into(),
 									label: "Input Source on Open".into(),
@@ -567,6 +576,9 @@ impl Config {
 				}
 				self.hotkey = v;
 			}
+			("general.replace_system_window_switcher", SettingValue::Bool(v)) => {
+				self.replace_system_window_switcher = v;
+			}
 			("general.panel_input_source", SettingValue::Text(v)) => {
 				let trimmed = v.trim();
 				self.panel_input_source = (!trimmed.is_empty()).then(|| trimmed.to_owned());
@@ -682,6 +694,7 @@ impl Config {
 			("files.excluded_paths", SettingValue::StringList(v)) => self.excluded_paths = v,
 			(
 				"general.hotkey"
+				| "general.replace_system_window_switcher"
 				| "general.panel_input_source"
 				| "general.show_windows_on_empty_query"
 				| "general.show_recent_on_empty_query"
@@ -1072,5 +1085,38 @@ mod tests {
 		assert_eq!(last.id, "about");
 		assert_eq!(last.title, "About");
 		assert!(last.sections.is_empty());
+	}
+
+	#[test]
+	fn replace_system_window_switcher_defaults_false_and_validates() {
+		let mut config = Config::default();
+		assert!(!config.replace_system_window_switcher);
+
+		config
+			.apply_setting(
+				"general.replace_system_window_switcher",
+				SettingValue::Bool(true),
+			)
+			.unwrap();
+		assert!(config.replace_system_window_switcher);
+
+		let schema = config.schema();
+		let field = schema
+			.groups
+			.iter()
+			.flat_map(|g| &g.sections)
+			.flat_map(|s| &s.fields)
+			.find(|f| f.key == "general.replace_system_window_switcher")
+			.unwrap();
+		assert_eq!(field.kind, SettingKind::Toggle);
+		assert_eq!(field.value, SettingValue::Bool(true));
+
+		let err = config
+			.apply_setting(
+				"general.replace_system_window_switcher",
+				SettingValue::Int(1),
+			)
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
 	}
 }

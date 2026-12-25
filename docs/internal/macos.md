@@ -103,8 +103,18 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 ## Hotkey, App Discovery, and Window Switching
 
-- **Global hotkey**: Uses Carbon `RegisterEventHotKey`, which fires over fullscreen Spaces without
-  requiring Accessibility or Input Monitoring permissions.
+- **Global hotkey and optional `Cmd+Tab` takeover**: The primary launcher hotkey uses Carbon
+  `RegisterEventHotKey`, which fires over fullscreen Spaces without requiring Accessibility or Input
+  Monitoring permissions. Because Carbon cannot intercept macOS Dock's reserved `Cmd+Tab` shortcut,
+  enabling `general.replace_system_window_switcher` activates `CmdTabInterceptor`, a session-level
+  active `CGEventTap` (`.cgSessionEventTap` / `.headInsertEventTap`, requiring Accessibility) that
+  strictly intercepts `Cmd+Tab` and `Cmd+Shift+Tab` (leaving `Cmd+Option+Tab`, `Cmd+Control+Tab`,
+  and `Cmd+Backtick` untouched), re-enables itself on `tapDisabledByTimeout`, tracks hold state
+  synchronously in the tap callback for FIFO blind-switch confirmation on `Cmd` release, and skips
+  showing `LauncherPanel` for 100ms on the first press so quick blind switches complete via
+  synchronous `CGWindowList` pruning (~1ms) and a serialized coalescing `WindowFocusExecutor`
+  without flashing UI. Under macOS Secure Event Input (password fields or Terminal Secure Keyboard
+  Entry), the OS bypasses third-party event taps and falls back to the native App Switcher.
 - **Bilingual app discovery**: Discovery scans `/Applications`, `/System/Applications`,
   `/System/Applications/Utilities`, `~/Applications`, and `Finder.app`, resolving both POSIX
   symlinks and macOS Finder Aliases (`CFURL` bookmark resolution with `WithoutUIMask |

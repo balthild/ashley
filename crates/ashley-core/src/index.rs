@@ -489,6 +489,12 @@ impl SearchIndex {
 		self.windows = items.into_iter().map(CompiledRecord::compile).collect();
 	}
 
+	/// Returns the currently focused OS window identifier, or `None` when no
+	/// standard user window holds focus.
+	pub fn focused_window_id(&self) -> Option<u64> {
+		self.focused_window_id
+	}
+
 	/// Records the currently focused OS window (or `None` when focus moved off
 	/// standard user windows, such as onto the macOS Finder Desktop).
 	///

@@ -145,6 +145,17 @@ pub enum InputEvent {
 		/// when no standard user window holds focus.
 		window_id: Option<u64>,
 	},
+	/// User triggered or stepped the hold-and-release quick window switcher
+	/// (for example, `Cmd+Tab` / `Cmd+Shift+Tab`).
+	///
+	/// Enters [`ModeId::Windows`] directly with wrap-around navigation and no
+	/// history recording; subsequent calls step selection by `delta`.
+	WindowSwitcherStep {
+		/// Signed step direction (`+1` forward, `-1` backward).
+		delta: i32,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter delivered file search results for a prior [`crate::effect::Effect::SearchFiles`].
 	FileSearchResults {
 		/// Monotonic request ID used to drop stale out-of-order responses.

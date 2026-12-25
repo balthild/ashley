@@ -43,6 +43,40 @@ private final class DictionaryLookupWorker: Sendable {
 	}
 }
 
+/// Dedicated serial worker for Accessibility window-focus actions.
+///
+/// Coalesces rapid back-to-back blind `Cmd+Tab` switches so an older queued
+/// focus request cannot race with or overwrite a newer target window.
+private final class WindowFocusExecutor: Sendable {
+	private let queue = DispatchQueue(
+		label: "com.balthild.ashley.window-focus-exec",
+		qos: .userInitiated
+	)
+	private let latestRequestId = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+
+	func execute(
+		effect: Effect,
+		completion: @escaping @Sendable (Error?) -> Void
+	) {
+		let requestId = latestRequestId.withLock { current -> UInt64 in
+			let next = current &+ 1
+			current = next
+			return next
+		}
+		queue.async { [latestRequestId] in
+			guard latestRequestId.withLock({ $0 == requestId }) else { return }
+			do {
+				try platformExecuteEffect(effect: effect)
+				guard latestRequestId.withLock({ $0 == requestId }) else { return }
+				completion(nil)
+			} catch {
+				guard latestRequestId.withLock({ $0 == requestId }) else { return }
+				completion(error)
+			}
+		}
+	}
+}
+
 /// Thin `@MainActor` coordinator bridging `LauncherSession` (Rust state machine)
 /// to native AppKit/SwiftUI views and `ashley-platform` background adapters.
 ///
@@ -54,10 +88,14 @@ final class LauncherController {
 	/// Maximum time `showPanel()` waits for a fresh window enumeration before
 	/// falling back to synchronous `CGWindowList` pruning and showing the panel.
 	private static let showRefreshBudget: Duration = .milliseconds(45)
+	/// Delay before displaying the panel on the first `Cmd+Tab` press so fast
+	/// blind switches (releasing `Cmd` quickly) complete without flashing UI.
+	private static let quickSwitcherShowDelay: Duration = .milliseconds(100)
 	private static let logger = Logger(subsystem: "com.balthild.ashley", category: "disks")
 
 	private let session: LauncherSession
 	private let dictionaryWorker = DictionaryLookupWorker()
+	private let windowFocusExecutor = WindowFocusExecutor()
 
 	private(set) var viewState: ViewState
 	private(set) var config: Config
@@ -73,12 +111,15 @@ final class LauncherController {
 	private var refreshFocusTask: Task<Void, Never>?
 	private var refreshDisksTask: Task<Void, Never>?
 	private var pendingShowTask: Task<Void, Never>?
+	private var quickSwitcherShowTask: Task<Void, Never>?
 	private var workspaceVolumeObservers: [NSObjectProtocol] = []
 	private var windowFocusTracker: WindowFocusTracker?
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
 	private var pendingShowWindows: [IndexRecord]?
 	private var pendingShowFocus: UInt64??
+	private var quickSwitcherActive = false
+	private var quickSwitcherPanelShown = false
 	private var actionMenuWasOpenOnPanelMouseDown = false
 	private var footerMenuWasOpenOnPanelMouseDown = false
 
@@ -87,6 +128,9 @@ final class LauncherController {
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
 	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
 	var onHotkeyChange: ((String) -> Void)?
+	var onReplaceWindowSwitcherChange: ((Bool) -> Void)?
+	var onQuickSwitcherSessionEnded: (() -> Void)?
+	var onAccessibilityTrustedChanged: ((Bool) -> Void)?
 	var onFooterMenuVisibilityChange: ((Bool) -> Void)?
 	var onSettingsOpen: ((String?) -> Void)?
 	var onSettingsClose: (() -> Void)?
@@ -130,6 +174,8 @@ final class LauncherController {
 		windowFocusTracker = nil
 		refreshFocusTask?.cancel()
 		refreshFocusTask = nil
+		quickSwitcherShowTask?.cancel()
+		quickSwitcherShowTask = nil
 		refreshDisksTask?.cancel()
 		refreshDisksTask = nil
 	}
@@ -148,6 +194,9 @@ final class LauncherController {
 	/// WindowServer (`CGWindowListCopyWindowInfo`) before showing, and the
 	/// full AX snapshot still updates the visible panel once it finishes.
 	func showPanel() {
+		if quickSwitcherActive {
+			endQuickSwitcherState(notifyInterceptor: true)
+		}
 		if viewState.visible {
 			refreshPermissions()
 			refreshWindows()
@@ -231,13 +280,86 @@ final class LauncherController {
 
 	/// Hides the launcher panel and updates Rust state.
 	func hidePanel() {
+		let wasQuickSwitcher = quickSwitcherActive
+		let wasPanelVisiblyShown = !wasQuickSwitcher || quickSwitcherPanelShown
+		endQuickSwitcherState(notifyInterceptor: true)
 		clearMainPanelMouseDownState()
 		closeFooterMenu()
 		cancelWindowRefreshAndPendingShow()
 		cancelAsyncQueries()
 		if viewState.visible {
 			dispatch(.panelHidden)
-			onPanelVisibilityChange?(false)
+			if wasPanelVisiblyShown {
+				onPanelVisibilityChange?(false)
+			}
+		}
+	}
+
+	/// Steps the hold-and-release quick window switcher (`Cmd+Tab` / `Cmd+Shift+Tab`).
+	///
+	/// On the first press, prunes closed windows synchronously via WindowServer (~1 ms)
+	/// and defers displaying the panel for `quickSwitcherShowDelay` so rapid blind
+	/// switches complete without flashing UI. Subsequent steps reveal the panel immediately.
+	func stepQuickWindowSwitcher(delta: Int32) {
+		let now = Self.nowSecs()
+		if !quickSwitcherActive {
+			cancelWindowRefreshAndPendingShow()
+			cancelAsyncQueries()
+			quickSwitcherActive = true
+			quickSwitcherPanelShown = viewState.visible
+
+			if let liveIds = platformLiveWindowIds() {
+				dispatch(.windowsPruned(liveWindowIds: liveIds, nowSecs: now))
+			}
+			dispatch(.windowSwitcherStep(delta: delta, nowSecs: now))
+
+			if quickSwitcherPanelShown {
+				onPanelLayoutChange?(viewState, config)
+			} else {
+				quickSwitcherShowTask?.cancel()
+				quickSwitcherShowTask = Task { @MainActor [weak self] in
+					try? await Task.sleep(for: Self.quickSwitcherShowDelay)
+					guard let self, !Task.isCancelled else { return }
+					self.revealQuickSwitcherPanelIfNeeded()
+				}
+			}
+
+			// Refresh titles and newly opened windows in the background without delaying blind switches.
+			refreshWindows()
+			return
+		}
+
+		dispatch(.windowSwitcherStep(delta: delta, nowSecs: now))
+		revealQuickSwitcherPanelIfNeeded()
+	}
+
+	/// Confirms the currently highlighted window when releasing `Cmd` (or pressing Return)
+	/// during a quick window switcher session.
+	func confirmQuickWindowSwitcher() {
+		guard quickSwitcherActive else { return }
+		cancelWindowRefreshAndPendingShow()
+		dispatch(.confirm(nowSecs: Self.nowSecs()))
+		if quickSwitcherActive {
+			let shouldHideWindow = quickSwitcherPanelShown
+			endQuickSwitcherState(notifyInterceptor: false)
+			if shouldHideWindow {
+				onPanelVisibilityChange?(false)
+			}
+		}
+	}
+
+	/// Cancels an active quick window switcher session (for example, on Escape)
+	/// without switching windows.
+	func cancelQuickWindowSwitcher() {
+		guard quickSwitcherActive else { return }
+		cancelWindowRefreshAndPendingShow()
+		dispatch(.cancel)
+		if quickSwitcherActive {
+			let shouldHideWindow = quickSwitcherPanelShown
+			endQuickSwitcherState(notifyInterceptor: false)
+			if shouldHideWindow {
+				onPanelVisibilityChange?(false)
+			}
 		}
 	}
 
@@ -270,6 +392,7 @@ final class LauncherController {
 		screenRecordingGranted = platformIsScreenRecordingGranted()
 		if !wasTrusted && accessibilityTrusted {
 			windowFocusTracker?.reattachIfNeeded()
+			onAccessibilityTrustedChanged?(true)
 		}
 	}
 
@@ -278,6 +401,7 @@ final class LauncherController {
 		accessibilityTrusted = platformRequestAccessibilityPermission()
 		if accessibilityTrusted {
 			windowFocusTracker?.reattachIfNeeded()
+			onAccessibilityTrustedChanged?(true)
 			refreshWindows()
 		}
 	}
@@ -384,6 +508,7 @@ final class LauncherController {
 	func dispatch(_ event: InputEvent) {
 		let wasVisible = viewState.visible
 		let previousHotkey = config.hotkey
+		let previousReplaceSwitcher = config.replaceSystemWindowSwitcher
 
 		let output = session.step(event: event)
 		self.viewState = output.view
@@ -398,12 +523,16 @@ final class LauncherController {
 		}
 
 		// Defer initial sizing on hidden -> visible transitions to `onPanelVisibilityChange(true)`
-		// so sizing and cursor-screen positioning coalesce into a single `setFrame`.
-		if wasVisible && output.view.visible {
+		// so sizing and cursor-screen positioning coalesce into a single `setFrame`, and skip
+		// offscreen layout work while a blind `Cmd+Tab` reveal is still deferred.
+		if wasVisible && output.view.visible && (!quickSwitcherActive || quickSwitcherPanelShown) {
 			onPanelLayoutChange?(output.view, self.config)
 		}
 		if self.config.hotkey != previousHotkey {
 			onHotkeyChange?(self.config.hotkey)
+		}
+		if self.config.replaceSystemWindowSwitcher != previousReplaceSwitcher {
+			onReplaceWindowSwitcherChange?(self.config.replaceSystemWindowSwitcher)
 		}
 
 		for effect in output.effects {
@@ -414,11 +543,16 @@ final class LauncherController {
 	private func handleEffect(_ effect: Effect) {
 		switch effect {
 		case .hidePanel:
+			let wasQuickSwitcher = quickSwitcherActive
+			let shouldHideWindow = !wasQuickSwitcher || quickSwitcherPanelShown
+			endQuickSwitcherState(notifyInterceptor: true)
 			clearMainPanelMouseDownState()
 			closeFooterMenu()
 			cancelWindowRefreshAndPendingShow()
 			cancelAsyncQueries()
-			onPanelVisibilityChange?(false)
+			if shouldHideWindow {
+				onPanelVisibilityChange?(false)
+			}
 
 		case .openSettingsWindow(let group):
 			onSettingsOpen?(group)
@@ -536,24 +670,22 @@ final class LauncherController {
 			}
 
 		case .focusWindow(let windowId, let pid):
-			// Run Accessibility window-focus IPC off `@MainActor` so `Effect::HidePanel`
-			// orders the panel out immediately without waiting on target-app IPC.
-			Task { @MainActor [weak self] in
-				let focusError: Error? = await Task.detached(priority: .userInitiated) {
-					do {
-						try platformExecuteEffect(effect: effect)
-						return nil
-					} catch {
-						return error
+			// Run Accessibility window-focus IPC off `@MainActor` on a serialized
+			// coalescing queue so `Effect::HidePanel` orders the panel out immediately
+			// and back-to-back blind `Cmd+Tab` switches never race out of order.
+			windowFocusExecutor.execute(effect: effect) { [weak self] focusError in
+				DispatchQueue.main.async {
+					MainActor.assumeIsolated {
+						guard let self else { return }
+						if let focusError {
+							if case PlatformError.AccessibilityRequired = focusError {
+								self.accessibilityTrusted = platformRequestAccessibilityPermission()
+							}
+							NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
+						} else {
+							self.recordWindowFocus(windowId)
+						}
 					}
-				}.value
-				if let focusError {
-					if case PlatformError.AccessibilityRequired = focusError {
-						self?.accessibilityTrusted = platformRequestAccessibilityPermission()
-					}
-					NSRunningApplication(processIdentifier: pid_t(pid))?.activate()
-				} else {
-					self?.recordWindowFocus(windowId)
 				}
 			}
 
@@ -793,6 +925,25 @@ final class LauncherController {
 				}
 			}
 			workspaceVolumeObservers.append(observer)
+		}
+	}
+
+	private func revealQuickSwitcherPanelIfNeeded() {
+		guard quickSwitcherActive, !quickSwitcherPanelShown, viewState.visible else { return }
+		quickSwitcherShowTask?.cancel()
+		quickSwitcherShowTask = nil
+		quickSwitcherPanelShown = true
+		onPanelVisibilityChange?(true)
+	}
+
+	private func endQuickSwitcherState(notifyInterceptor: Bool) {
+		let wasActive = quickSwitcherActive
+		quickSwitcherActive = false
+		quickSwitcherPanelShown = false
+		quickSwitcherShowTask?.cancel()
+		quickSwitcherShowTask = nil
+		if notifyInterceptor && wasActive {
+			onQuickSwitcherSessionEnded?()
 		}
 	}
 

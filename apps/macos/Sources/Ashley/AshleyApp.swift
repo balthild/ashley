@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 	private let controller = LauncherController()
 	private var panel: LauncherPanel?
 	private var hotKeyManager: HotKeyManager?
+	private var cmdTabInterceptor: CmdTabInterceptor?
 	private var statusBarController: StatusBarController?
 	private var settingsWindowController: SettingsWindowController?
 	private var globalClickMonitor: Any?
@@ -54,6 +55,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			self?.statusBarController?.updateHotkeyDisplay(newHotkey)
 		}
 
+		controller.onReplaceWindowSwitcherChange = { [weak self] enabled in
+			guard let self else { return }
+			let started = self.cmdTabInterceptor?.setEnabled(enabled) ?? false
+			if enabled && !started && !platformIsAccessibilityTrusted() {
+				self.controller.requestAccessibilityPermission()
+			}
+		}
+
+		controller.onQuickSwitcherSessionEnded = { [weak self] in
+			self?.cmdTabInterceptor?.endSession()
+		}
+
+		controller.onAccessibilityTrustedChanged = { [weak self] trusted in
+			if trusted {
+				self?.cmdTabInterceptor?.refreshIfEnabled()
+			}
+		}
+
 		controller.onFooterMenuVisibilityChange = { [weak self] open in
 			self?.panel?.syncFooterMenu(open: open)
 		}
@@ -77,6 +96,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		}
 		_ = manager.register(spec: controller.config.hotkey)
 		self.hotKeyManager = manager
+
+		let interceptor = CmdTabInterceptor(
+			onStep: { [weak self] delta in
+				self?.controller.stepQuickWindowSwitcher(delta: delta)
+			},
+			onConfirm: { [weak self] in
+				self?.controller.confirmQuickWindowSwitcher()
+			},
+			onCancel: { [weak self] in
+				self?.controller.cancelQuickWindowSwitcher()
+			}
+		)
+		self.cmdTabInterceptor = interceptor
+		_ = interceptor.setEnabled(controller.config.replaceSystemWindowSwitcher)
+
 		self.statusBarController = StatusBarController(controller: controller)
 
 		controller.bootstrapIndex()
@@ -90,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			controller.hidePanel()
 		}
 		hotKeyManager?.unregister()
+		cmdTabInterceptor?.stop()
 		panel?.teardown()
 		destroySettingsWindow()
 	}

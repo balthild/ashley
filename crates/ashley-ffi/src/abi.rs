@@ -315,6 +315,8 @@ impl From<InputSource> for core::InputSource {
 pub struct Config {
 	/// Global hotkey chord.
 	pub hotkey: String,
+	/// Whether to take over the OS window switcher shortcut (for example, `Cmd+Tab` on macOS).
+	pub replace_system_window_switcher: bool,
 	/// Optional OS input source ID selected when the launcher panel opens.
 	pub panel_input_source: Option<String>,
 	/// Whether open windows appear when the default search field is empty.
@@ -351,6 +353,7 @@ impl From<core::Config> for Config {
 	fn from(value: core::Config) -> Self {
 		Self {
 			hotkey: value.hotkey,
+			replace_system_window_switcher: value.replace_system_window_switcher,
 			panel_input_source: value.panel_input_source,
 			show_windows_on_empty_query: value.show_windows_on_empty_query,
 			show_recent_on_empty_query: value.show_recent_on_empty_query,
@@ -374,6 +377,7 @@ impl From<Config> for core::Config {
 	fn from(value: Config) -> Self {
 		Self {
 			hotkey: value.hotkey,
+			replace_system_window_switcher: value.replace_system_window_switcher,
 			panel_input_source: value.panel_input_source,
 			show_windows_on_empty_query: value.show_windows_on_empty_query,
 			show_recent_on_empty_query: value.show_recent_on_empty_query,
@@ -1019,6 +1023,13 @@ pub enum InputEvent {
 		/// focus moved off standard user windows (for example, Finder Desktop).
 		window_id: Option<u64>,
 	},
+	/// User triggered or stepped the hold-and-release quick window switcher.
+	WindowSwitcherStep {
+		/// Signed step direction (`+1` forward, `-1` backward).
+		delta: i32,
+		/// Current Unix timestamp in seconds.
+		now_secs: u64,
+	},
 	/// Platform adapter returned file search results.
 	FileSearchResults {
 		/// Request ID from [`Effect::SearchFiles`].
@@ -1130,6 +1141,9 @@ impl From<InputEvent> for core::InputEvent {
 				now_secs,
 			},
 			InputEvent::WindowFocusChanged { window_id } => Self::WindowFocusChanged { window_id },
+			InputEvent::WindowSwitcherStep { delta, now_secs } => {
+				Self::WindowSwitcherStep { delta, now_secs }
+			}
 			InputEvent::FileSearchResults {
 				request_id,
 				items,
