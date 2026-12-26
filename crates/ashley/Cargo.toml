@@ -14,10 +14,13 @@ ashley-calc = { workspace = true }
 ashley-match = { workspace = true }
 ashley-store = { workspace = true }
 clap = { workspace = true }
+crossterm = { workspace = true }
+ratatui = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
+unicode-width = { workspace = true }
 ureq = { workspace = true }
 
 [lints]

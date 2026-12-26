@@ -32,6 +32,18 @@ printf "2^3!\n100 km/h in m/s\n" | ashley calc
 ashley calc
 ```
 
+### Interactive Picker (`ashley pick`)
+
+Interactively filter and pick one or more lines from `stdin` (similar to `fzf`, with polyphone-aware
+Mandarin pinyin matching and shared `[fuzzy_pinyin]` settings from `config.toml`):
+
+```sh
+vim "$(fd | ashley pick --path)"
+git branch | ashley pick | xargs git checkout
+fd | ashley pick --multi
+find . -print0 | ashley pick -0 -m
+```
+
 ### Bilingual Fuzzy Filter (`ashley match`)
 
 Filter and rank lines from `stdin` using Latin fuzzy matching and polyphone-aware Mandarin pinyin

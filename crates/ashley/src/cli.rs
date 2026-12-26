@@ -16,6 +16,8 @@ pub(crate) enum Command {
 	/// Filter candidates using bilingual polyphone-aware pinyin fuzzy matching.
 	#[command(name = "match")]
 	Match(MatchArgs),
+	/// Interactively pick one or more candidates from stdin using bilingual fuzzy matching.
+	Pick(PickArgs),
 }
 
 #[derive(Debug, Args)]
@@ -52,11 +54,9 @@ pub(crate) enum ColorChoice {
 	Never,
 }
 
-#[derive(Debug, Args)]
-pub(crate) struct MatchArgs {
-	/// Query string used to filter and rank candidates from stdin.
-	pub(crate) query: String,
-
+/// Shared matching profile and fuzzy-pinyin configuration flags for `match` and `pick`.
+#[derive(Debug, Clone, Args)]
+pub(crate) struct MatchFilterArgs {
 	/// Use the path-oriented scoring profile (boosts path separator boundaries).
 	#[arg(short = 'p', long)]
 	pub(crate) path: bool,
@@ -77,6 +77,19 @@ pub(crate) struct MatchArgs {
 	#[arg(long, value_name = "PATH")]
 	pub(crate) config: Option<PathBuf>,
 
+	/// Read and write NUL-delimited records instead of newline-delimited lines.
+	#[arg(short = '0', long)]
+	pub(crate) zero: bool,
+}
+
+#[derive(Debug, Args)]
+pub(crate) struct MatchArgs {
+	/// Query string used to filter and rank candidates from stdin.
+	pub(crate) query: String,
+
+	#[command(flatten)]
+	pub(crate) filter: MatchFilterArgs,
+
 	/// Return at most N top-ranked matches.
 	#[arg(short = 'l', long, value_name = "N")]
 	pub(crate) limit: Option<usize>,
@@ -88,10 +101,24 @@ pub(crate) struct MatchArgs {
 	/// Control ANSI highlighting of matched spans.
 	#[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
 	pub(crate) color: ColorChoice,
+}
 
-	/// Read and write NUL-delimited records instead of newline-delimited lines.
-	#[arg(short = '0', long)]
-	pub(crate) zero: bool,
+#[derive(Debug, Args)]
+pub(crate) struct PickArgs {
+	/// Allow selecting multiple items with Tab / Shift+Tab / Alt+A.
+	#[arg(short = 'm', long)]
+	pub(crate) multi: bool,
+
+	/// Initial query string pre-filled in the search input.
+	#[arg(short = 'q', long, default_value = "")]
+	pub(crate) query: String,
+
+	/// Prompt prefix displayed before the search input.
+	#[arg(long, default_value = "> ")]
+	pub(crate) prompt: String,
+
+	#[command(flatten)]
+	pub(crate) filter: MatchFilterArgs,
 }
 
 #[cfg(test)]
@@ -109,7 +136,7 @@ mod tests {
 				assert!(!args.refresh_rates);
 				assert_eq!(args.expression, vec!["-2^2"]);
 			}
-			Command::Match(_) => panic!("expected calc subcommand"),
+			_ => panic!("expected calc subcommand"),
 		}
 	}
 
@@ -137,15 +164,38 @@ mod tests {
 		match cli.command {
 			Command::Match(args) => {
 				assert_eq!(args.query, "zhongwen");
-				assert!(args.path);
-				assert!(args.fuzzy);
+				assert!(args.filter.path);
+				assert!(args.filter.fuzzy);
 				assert!(args.scores);
 				assert_eq!(args.limit, Some(5));
 				assert_eq!(args.color, ColorChoice::Never);
-				assert!(args.zero);
+				assert!(args.filter.zero);
 			}
-			Command::Calc(_) => panic!("expected match subcommand"),
+			_ => panic!("expected match subcommand"),
 		}
+	}
+
+	#[test]
+	fn parses_pick_options_and_rejects_conflicts() {
+		let cli = Cli::try_parse_from([
+			"ashley", "pick", "-m", "-p", "-q", "zw", "--prompt", "λ ", "-0",
+		])
+		.unwrap();
+		match cli.command {
+			Command::Pick(args) => {
+				assert!(args.multi);
+				assert!(args.filter.path);
+				assert_eq!(args.query, "zw");
+				assert_eq!(args.prompt, "λ ");
+				assert!(args.filter.zero);
+			}
+			_ => panic!("expected pick subcommand"),
+		}
+
+		assert!(Cli::try_parse_from(["ashley", "pick", "--fuzzy", "--no-fuzzy"]).is_err());
+		assert!(
+			Cli::try_parse_from(["ashley", "pick", "--no-config", "--config", "config.toml"]).is_err()
+		);
 	}
 
 	#[test]
