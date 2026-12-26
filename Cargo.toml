@@ -3,18 +3,18 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 repository = "https://github.com/balthild/ashley"
 
 [workspace.dependencies]
-ashley-calc = { path = "crates/ashley-calc", version = "=0.2.2" }
+ashley-calc = { path = "crates/ashley-calc", version = "=0.2.3" }
 ashley-core = { path = "crates/ashley-core" }
 ashley-dict = { path = "crates/ashley-dict" }
 ashley-ffi = { path = "crates/ashley-ffi" }
-ashley-match = { path = "crates/ashley-match", version = "=0.2.2" }
+ashley-match = { path = "crates/ashley-match", version = "=0.2.3" }
 ashley-platform = { path = "crates/ashley-platform" }
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"
