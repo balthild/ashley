@@ -2,7 +2,8 @@ use std::io::{self, IsTerminal};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::Duration;
 use std::{fs, thread};
 
 use ashley_calc::ExchangeRates;
@@ -157,8 +158,10 @@ struct TuiLauncher {
 	action_menu_input: TextInput,
 	scroll: usize,
 	last_list_height: usize,
+	exit_requested: bool,
 	should_exit: bool,
-	exit_notice: Option<String>,
+	pending_editor_path: Option<PathBuf>,
+	toast_message: Option<String>,
 	tx: mpsc::Sender<LauncherMsg>,
 }
 
@@ -181,13 +184,45 @@ impl TuiLauncher {
 			action_menu_input: TextInput::default(),
 			scroll: 0,
 			last_list_height: 12,
+			exit_requested: false,
 			should_exit: false,
-			exit_notice: None,
+			pending_editor_path: None,
+			toast_message: None,
 			tx,
 		};
 		launcher.sync_inputs_from_view();
 		launcher.execute_effects(effects, now_secs);
 		launcher
+	}
+
+	fn reload_config_from_disk(&mut self, path: &Path) {
+		match load_full_config_strict(path) {
+			Ok(cfg) => {
+				self.state.replace_config(cfg);
+				self.view = self.state.view_state();
+				self.sync_inputs_from_view();
+				self.ensure_selected_visible();
+				self.toast_message = Some(format!("Reloaded {}", path.display()));
+			}
+			Err(err) => {
+				self.toast_message = Some(format!("Config reload failed: {err}"));
+			}
+		}
+	}
+
+	fn sync_journals(&mut self) {
+		if let Some(journal) = self.stores.frecency_journal.as_mut()
+			&& journal.sync().ok() == Some(true)
+		{
+			self.state.replace_frecency(journal.state().clone());
+		}
+		if let Some(journal) = self.stores.history_journal.as_mut()
+			&& journal.sync().ok() == Some(true)
+		{
+			let mut synced = journal.state().clone();
+			synced.retain_files(|f| Path::new(&f.path).exists());
+			self.state.replace_history(synced);
+		}
 	}
 
 	fn dispatch(&mut self, event: InputEvent, now_secs: u64) {
@@ -228,12 +263,14 @@ impl TuiLauncher {
 		if key.kind == KeyEventKind::Release {
 			return;
 		}
+		self.toast_message = None;
 
 		let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 		let alt = key.modifiers.contains(KeyModifiers::ALT);
 
 		// Ctrl+C always dismisses immediately.
 		if ctrl && key.code == KeyCode::Char('c') {
+			self.exit_requested = true;
 			self.dispatch(InputEvent::PanelHidden, now_secs);
 			self.should_exit = true;
 			return;
@@ -245,7 +282,10 @@ impl TuiLauncher {
 		}
 
 		match key.code {
-			KeyCode::Esc => self.dispatch(InputEvent::Cancel, now_secs),
+			KeyCode::Esc => {
+				self.exit_requested = true;
+				self.dispatch(InputEvent::Cancel, now_secs);
+			}
 			KeyCode::Enter => self.dispatch(InputEvent::Confirm { now_secs }, now_secs),
 			KeyCode::Tab => self.dispatch(InputEvent::CompleteSelection { now_secs }, now_secs),
 			KeyCode::Char('k') if ctrl => self.dispatch(InputEvent::ToggleActionMenu, now_secs),
@@ -351,6 +391,7 @@ impl TuiLauncher {
 	}
 
 	fn handle_paste(&mut self, raw: &str, now_secs: u64) {
+		self.toast_message = None;
 		if self.view.action_menu.open {
 			if self.action_menu_input.insert_str(raw) {
 				let text = self.action_menu_input.text().to_owned();
@@ -368,24 +409,23 @@ impl TuiLauncher {
 				Effect::PersistFrecency => self.stores.persist_frecency(&mut self.state),
 				Effect::PersistHistory => self.stores.persist_history(&mut self.state),
 				Effect::CopyText { text } => match effects::copy_to_clipboard(&text) {
-					Ok(()) => self.exit_notice = Some(format!("Copied: {text}")),
-					Err(err) => self.exit_notice = Some(format!("Copy failed ({err}): {text}")),
+					Ok(()) => self.toast_message = Some(format!("Copied: {text}")),
+					Err(err) => self.toast_message = Some(format!("Copy failed ({err}): {text}")),
 				},
 				Effect::OpenFile { path } | Effect::LaunchApp { path, .. } => {
-					if let Err(err) = effects::open_target(&path) {
-						self.exit_notice = Some(err);
+					match effects::open_target(&path) {
+						Ok(()) => self.toast_message = Some(format!("Opened {path}")),
+						Err(err) => self.toast_message = Some(err),
 					}
 				}
-				Effect::OpenUrl { url } => {
-					if let Err(err) = effects::open_target(&url) {
-						self.exit_notice = Some(err);
-					}
-				}
-				Effect::RevealFile { path } => {
-					if let Err(err) = effects::reveal_file(&path) {
-						self.exit_notice = Some(err);
-					}
-				}
+				Effect::OpenUrl { url } => match effects::open_target(&url) {
+					Ok(()) => self.toast_message = Some(format!("Opened {url}")),
+					Err(err) => self.toast_message = Some(err),
+				},
+				Effect::RevealFile { path } => match effects::reveal_file(&path) {
+					Ok(()) => self.toast_message = Some(format!("Revealed {path}")),
+					Err(err) => self.toast_message = Some(err),
+				},
 				Effect::SearchFiles {
 					request_id,
 					query,
@@ -468,17 +508,32 @@ impl TuiLauncher {
 					);
 				}
 				Effect::OpenSettingsWindow { .. } => {
-					let path_hint = self
-						.stores
-						.config_path
-						.as_ref()
-						.map(|p| p.display().to_string())
-						.unwrap_or_else(|| "config.toml".to_owned());
-					self.exit_notice = Some(format!("Edit Ashley settings at {path_hint}"));
+					if let Some(path) = self.stores.config_path.clone() {
+						if let Err(err) = ensure_config_file_exists(&path, self.state.config()) {
+							self.toast_message = Some(err);
+						} else {
+							self.pending_editor_path = Some(path);
+						}
+					} else {
+						self.toast_message = Some("Could not determine Ashley config directory".to_owned());
+					}
 					self.dispatch(InputEvent::CloseSettings, now_secs);
 				}
 				Effect::HidePanel => {
-					self.should_exit = true;
+					if self.exit_requested {
+						self.should_exit = true;
+					} else {
+						// Keep the TUI open after executing an action so the user can
+						// issue follow-up queries without re-invoking `ashley`.
+						self.sync_journals();
+						self.dispatch(
+							InputEvent::PanelShown {
+								now_secs,
+								current_input_source: None,
+							},
+							now_secs,
+						);
+					}
 				}
 				Effect::FocusWindow { .. }
 				| Effect::EjectDisk { .. }
@@ -634,6 +689,13 @@ impl TuiLauncher {
 			spans.push(Span::styled(
 				status.clone(),
 				Style::default().fg(Color::Yellow),
+			));
+		} else if let Some(toast) = &self.toast_message {
+			spans.push(Span::styled(
+				toast.clone(),
+				Style::default()
+					.fg(Color::Green)
+					.add_modifier(Modifier::BOLD),
 			));
 		} else if !self.view.footer_hints.is_empty() {
 			for (idx, hint) in self.view.footer_hints.iter().enumerate() {
@@ -1032,14 +1094,90 @@ fn format_bytes(bytes: u64) -> String {
 }
 
 fn load_full_config(path: &Path) -> Config {
-	let Ok(raw) = fs::read_to_string(path) else {
-		return Config::default();
+	load_full_config_strict(path).unwrap_or_default()
+}
+
+fn load_full_config_strict(path: &Path) -> Result<Config, String> {
+	let raw = match fs::read_to_string(path) {
+		Ok(raw) => raw,
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+		Err(err) => return Err(err.to_string()),
 	};
-	let Ok(mut cfg) = toml::from_str::<Config>(&raw) else {
-		return Config::default();
-	};
+	let mut cfg = toml::from_str::<Config>(&raw).map_err(|err| err.to_string())?;
 	cfg.normalize();
-	cfg
+	Ok(cfg)
+}
+
+fn ensure_config_file_exists(path: &Path, config: &Config) -> Result<(), String> {
+	if path.exists() {
+		return Ok(());
+	}
+	let body = toml::to_string_pretty(config)
+		.map_err(|err| format!("failed to serialize default config: {err}"))?;
+	ashley_store::write_atomic(path, body.as_bytes()).map_err(|err| err.to_string())
+}
+
+/// Synchronizes pausing/resuming the background terminal event reader so interactive
+/// child processes (such as `$VISUAL` / `$EDITOR`) get exclusive ownership of stdin/TTY.
+struct InputReaderGate {
+	state: Mutex<ReaderGateState>,
+	cv: Condvar,
+}
+
+#[derive(Default)]
+struct ReaderGateState {
+	pause_requested: bool,
+	paused: bool,
+	stop: bool,
+}
+
+impl InputReaderGate {
+	fn new() -> Arc<Self> {
+		Arc::new(Self {
+			state: Mutex::new(ReaderGateState::default()),
+			cv: Condvar::new(),
+		})
+	}
+
+	fn pause(&self) {
+		let mut guard = self.state.lock().expect("input gate mutex poisoned");
+		guard.pause_requested = true;
+		while !guard.paused && !guard.stop {
+			guard = self.cv.wait(guard).expect("input gate condvar poisoned");
+		}
+	}
+
+	fn resume(&self) {
+		let mut guard = self.state.lock().expect("input gate mutex poisoned");
+		guard.pause_requested = false;
+		self.cv.notify_all();
+	}
+
+	fn stop(&self) {
+		let mut guard = self.state.lock().expect("input gate mutex poisoned");
+		guard.stop = true;
+		guard.pause_requested = false;
+		self.cv.notify_all();
+	}
+
+	/// Blocks while paused; returns `false` when the reader thread should exit.
+	fn wait_if_paused(&self) -> bool {
+		let mut guard = self.state.lock().expect("input gate mutex poisoned");
+		while guard.pause_requested && !guard.stop {
+			guard.paused = true;
+			self.cv.notify_all();
+			guard = self.cv.wait(guard).expect("input gate condvar poisoned");
+		}
+		guard.paused = false;
+		!guard.stop
+	}
+
+	fn mark_stopped(&self) {
+		let mut guard = self.state.lock().expect("input gate mutex poisoned");
+		guard.stop = true;
+		guard.paused = true;
+		self.cv.notify_all();
+	}
 }
 
 fn open_frecency_journal(data_dir: &Path) -> Result<FrecencyJournal, ashley_store::StoreError> {
@@ -1089,46 +1227,74 @@ pub(crate) fn run() -> Result<ExitCode, String> {
 
 	let mut launcher = TuiLauncher::open(data_dir.as_deref(), tx.clone(), now_secs);
 	let mut terminal = TuiTerminal::enter()?;
+	let input_gate = InputReaderGate::new();
 
-	thread::spawn(move || {
-		loop {
-			match event::read() {
-				Ok(ev) => {
-					if tx.send(LauncherMsg::Terminal(ev)).is_err() {
+	let reader_gate = Arc::clone(&input_gate);
+	let reader_handle = thread::spawn(move || {
+		const POLL_INTERVAL: Duration = Duration::from_millis(25);
+		while reader_gate.wait_if_paused() {
+			match event::poll(POLL_INTERVAL) {
+				Ok(true) => match event::read() {
+					Ok(ev) => {
+						if tx.send(LauncherMsg::Terminal(ev)).is_err() {
+							break;
+						}
+					}
+					Err(err) => {
+						let _ = tx.send(LauncherMsg::TerminalError(err.to_string()));
 						break;
 					}
-				}
+				},
+				Ok(false) => {}
 				Err(err) => {
 					let _ = tx.send(LauncherMsg::TerminalError(err.to_string()));
 					break;
 				}
 			}
 		}
+		reader_gate.mark_stopped();
 	});
 
 	terminal.draw(|frame| launcher.render(frame))?;
 
-	while !launcher.should_exit {
-		let Ok(first) = rx.recv() else {
-			break;
-		};
-		let now = exchange_rates::now_unix_secs();
-		process_message(&mut launcher, first, now)?;
+	let loop_result: Result<(), String> = (|| {
 		while !launcher.should_exit {
-			let Ok(next) = rx.try_recv() else {
+			let Ok(first) = rx.recv() else {
 				break;
 			};
-			process_message(&mut launcher, next, now)?;
-		}
-		if !launcher.should_exit {
-			terminal.draw(|frame| launcher.render(frame))?;
-		}
-	}
+			let now = exchange_rates::now_unix_secs();
+			process_message(&mut launcher, first, now)?;
+			while !launcher.should_exit && launcher.pending_editor_path.is_none() {
+				let Ok(next) = rx.try_recv() else {
+					break;
+				};
+				process_message(&mut launcher, next, now)?;
+			}
 
+			if let Some(config_path) = launcher.pending_editor_path.take() {
+				input_gate.pause();
+				terminal.restore();
+				let editor_result = effects::run_editor_on_file(&config_path);
+				terminal = TuiTerminal::enter()?;
+				input_gate.resume();
+
+				match editor_result {
+					Ok(_) => launcher.reload_config_from_disk(&config_path),
+					Err(err) => launcher.toast_message = Some(err),
+				}
+			}
+
+			if !launcher.should_exit {
+				terminal.draw(|frame| launcher.render(frame))?;
+			}
+		}
+		Ok(())
+	})();
+
+	input_gate.stop();
+	let _ = reader_handle.join();
 	terminal.restore();
-	if let Some(notice) = launcher.exit_notice {
-		eprintln!("{notice}");
-	}
+	loop_result?;
 	Ok(ExitCode::SUCCESS)
 }
 
@@ -1221,12 +1387,55 @@ mod tests {
 		assert_eq!(launcher.view.results[0].kind, RowKind::Calculator);
 		assert_eq!(launcher.view.results[0].title, "7");
 
-		// Escape records default query history into the shared ashley-store journal and exits.
+		// Confirming an action keeps the TUI running, clears the query, and records history.
+		launcher.handle_key(key(KeyCode::Enter), now);
+		assert!(!launcher.should_exit);
+		assert_eq!(launcher.query_input.text(), "");
+		assert!(launcher.toast_message.is_some());
+
+		// Escape explicitly exits the TUI.
 		launcher.handle_key(key(KeyCode::Esc), now);
 		assert!(launcher.should_exit);
 
 		let reopened = open_history_journal(&dir).unwrap();
 		assert_eq!(reopened.state().queries(), &["1 + 2 * 3"]);
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn settings_command_creates_config_queues_editor_and_hot_reloads() {
+		let dir = unique_data_dir("settings-editor");
+		let (tx, _rx) = mpsc::channel();
+		let now = 1_700_000_000;
+
+		let mut launcher = TuiLauncher::open(Some(&dir), tx, now);
+		for ch in "ashley settings".chars() {
+			launcher.handle_key(key(KeyCode::Char(ch)), now);
+		}
+		launcher.handle_key(key(KeyCode::Enter), now);
+
+		// TUI stays alive, writes default config.toml, and schedules editor suspension.
+		assert!(!launcher.should_exit);
+		let config_path = launcher.pending_editor_path.take().unwrap();
+		assert_eq!(config_path, dir.join("config.toml"));
+		assert!(config_path.exists());
+
+		// Simulate user editing config.toml in $EDITOR and saving.
+		fs::write(
+			&config_path,
+			"file_mode_prefix = \"ff\"\n[fuzzy_pinyin]\nzh_z = true\n",
+		)
+		.unwrap();
+		launcher.reload_config_from_disk(&config_path);
+		assert_eq!(launcher.state.config().file_mode_prefix, "ff");
+		assert!(launcher.state.config().fuzzy_pinyin.zh_z);
+		assert!(
+			launcher
+				.toast_message
+				.as_deref()
+				.is_some_and(|msg| msg.starts_with("Reloaded "))
+		);
 
 		let _ = fs::remove_dir_all(&dir);
 	}

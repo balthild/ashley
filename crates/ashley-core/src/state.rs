@@ -198,6 +198,16 @@ impl LauncherState {
 		&self.config
 	}
 
+	/// Replaces the active configuration (for example, after reloading `config.toml`)
+	/// and recomputes visible entries when the panel is open.
+	pub fn replace_config(&mut self, mut config: Config) {
+		config.normalize();
+		self.config = config;
+		if self.visible {
+			self.recompute_entries(self.last_now_secs);
+		}
+	}
+
 	/// Returns the current transparent frecency store.
 	pub fn frecency(&self) -> &FrecencyStore {
 		&self.frecency
