@@ -7,6 +7,8 @@ terminal workflows.
 ## Installation
 
 ```sh
+cargo binstall ashley
+# or build from source:
 cargo install ashley
 ```
 

@@ -93,9 +93,10 @@ Current files in `docs/internal/`:
   `ashley-store`), create a single release commit and `v<version>` tag, and push. Publish the public
   crates (`ashley-calc`, `ashley-match`, `ashley-store`, `ashley`) to crates.io in lockstep with
   `cargo publish --workspace`. `.github/workflows/release.yml` builds and signs the `arm64` macOS
-  DMG on `macos-26` (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`), publishes the GitHub
-  Release with `SHA256SUMS.txt`, and dispatches `balthild/homebrew-tap`'s `update-cask.yml` via
-  `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
+  DMG on `macos-26` (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`) in parallel with 6-target
+  `ashley` CLI binaries (`ashley-<target>[.exe]` for zero-config `cargo-binstall`), publishes them
+  together to the GitHub Release with `SHA256SUMS.txt`, and dispatches `balthild/homebrew-tap`'s
+  `update-cask.yml` via `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
 - **TCC and signing**: Window switching requires macOS Accessibility permission, and native window
