@@ -50,9 +50,11 @@ Staged roadmap targeting an interactive terminal shell while starting with compo
 - **Dedicated calculator card UI**: Default mode currently renders inline `RowKind::Calculator`
   results using standard `ResultRow` cells. A dedicated Raycast-style split expression/result card
   can be layered on later without changing `ashley-calc`.
-- **Live filesystem and catalog watching**: Background auto-refresh for application directories or a
-  persistent file index. On macOS, use `FSEvents` rather than `open()` + `DispatchSource`. See
-  [macos.md](macos.md#deferred-live-directory-watching).
+- **Persistent file-index watching**: Live macOS application-directory watching is implemented via
+  `FSEvents` ([macos.md](macos.md#application-and-system-settings-discovery)); live watching for a
+  persistent file index (and Windows `ReadDirectoryChangesW` app-directory parity) remains deferred.
+  On macOS, any future file-index watcher must likewise use `FSEvents` rather than `open()` +
+  `DispatchSource` ([macos.md](macos.md#deferred-persistent-file-index-watching)).
 - **macOS Keychain secret storage**: Deferred until Ashley stores secrets. Follow the standalone C
   helper design in [macos.md](macos.md#deferred-keychain-helper).
 - **Third-party transparent overlays vs. IME outside-click guard**:

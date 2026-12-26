@@ -281,6 +281,70 @@ impl LauncherSession {
 	}
 }
 
+// MARK: Application directory watcher
+
+/// Foreign callback notified when watched OS application directories change.
+#[uniffi::export(with_foreign)]
+pub trait AppChangeObserver: Send + Sync {
+	/// Invoked on a background thread after relevant filesystem changes settle.
+	///
+	/// `changed_app_paths` lists specific affected `.app` bundle paths when known;
+	/// `full_rescan` is `true` when a directory, symlink, Finder Alias, or
+	/// stream-level rescan flag changed so callers should invalidate all cached
+	/// app icons.
+	fn on_apps_changed(&self, changed_app_paths: Vec<String>, full_rescan: bool);
+}
+
+/// Live OS filesystem watcher for installed application directories.
+#[derive(uniffi::Object)]
+pub struct AppDirectoryWatcher {
+	#[cfg(target_os = "macos")]
+	inner: Mutex<Option<ashley_platform::macos::app_watcher::AppWatcher>>,
+}
+
+#[uniffi::export]
+impl AppDirectoryWatcher {
+	/// Starts watching standard OS application directories and notifies
+	/// `observer` whenever relevant changes settle.
+	#[uniffi::constructor]
+	pub fn start(observer: Arc<dyn AppChangeObserver>) -> Result<Arc<Self>, PlatformError> {
+		#[cfg(target_os = "macos")]
+		{
+			let watcher = ashley_platform::macos::app_watcher::AppWatcher::start_default(move |event| {
+				let paths = event
+					.changed_app_paths
+					.into_iter()
+					.map(|path| path.to_string_lossy().into_owned())
+					.collect();
+				observer.on_apps_changed(paths, event.full_rescan);
+			})
+			.map_err(|err| PlatformError::Message {
+				detail: err.to_string(),
+			})?;
+			Ok(Arc::new(Self {
+				inner: Mutex::new(Some(watcher)),
+			}))
+		}
+		#[cfg(not(target_os = "macos"))]
+		{
+			let _ = observer;
+			Ok(Arc::new(Self {}))
+		}
+	}
+
+	/// Stops watching application directories and releases OS resources.
+	pub fn stop(&self) {
+		#[cfg(target_os = "macos")]
+		{
+			if let Ok(mut guard) = self.inner.lock()
+				&& let Some(mut watcher) = guard.take()
+			{
+				watcher.stop();
+			}
+		}
+	}
+}
+
 // MARK: Platform adapters
 
 /// Discovers installed applications with localised bilingual aliases on the current OS.

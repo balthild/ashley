@@ -1769,8 +1769,26 @@ fn enclosing_app_bundle_path(executable_path: &Path) -> Option<PathBuf> {
 	None
 }
 
+static BUNDLE_ALIAS_CACHE: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
+
+/// Drops cached bilingual window-app aliases after installed bundles change on disk.
+pub(crate) fn invalidate_bundle_alias_cache(changed_paths: &[PathBuf], invalidate_all: bool) {
+	let Some(cache) = BUNDLE_ALIAS_CACHE.get() else {
+		return;
+	};
+	let Ok(mut guard) = cache.lock() else {
+		return;
+	};
+	if invalidate_all {
+		guard.clear();
+	} else {
+		for path in changed_paths {
+			guard.remove(path);
+		}
+	}
+}
+
 fn bilingual_aliases_for_bundle(bundle_path: &Path) -> Vec<String> {
-	static BUNDLE_ALIAS_CACHE: OnceLock<Mutex<HashMap<PathBuf, Vec<String>>>> = OnceLock::new();
 	let cache = BUNDLE_ALIAS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
 	if let Ok(guard) = cache.lock()

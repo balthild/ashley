@@ -49,6 +49,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false, features 
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow"] }
 objc2-core-services = { version = "0.3.2", default-features = false, features = [
 	"DictionaryServices",
+	"FSEvents",
 ] }
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 plist = { version = "1.11.0", default-features = false }

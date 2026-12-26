@@ -165,6 +165,20 @@ private final class InputSourceObserver: NSObject {
 	}
 }
 
+/// Bridges background `FSEvents` application-directory notifications from Rust
+/// (`AppDirectoryWatcher`) onto `@MainActor`.
+private final class AppDirectoryChangeBridge: AppChangeObserver {
+	private let onChange: @Sendable ([String], Bool) -> Void
+
+	init(onChange: @escaping @Sendable ([String], Bool) -> Void) {
+		self.onChange = onChange
+	}
+
+	func onAppsChanged(changedAppPaths: [String], fullRescan: Bool) {
+		onChange(changedAppPaths, fullRescan)
+	}
+}
+
 /// Thin `@MainActor` coordinator bridging `LauncherSession` (Rust state machine)
 /// to native AppKit/SwiftUI views and `ashley-platform` background adapters.
 ///
@@ -179,7 +193,7 @@ final class LauncherController {
 	/// Delay before displaying the panel on the first `Cmd+Tab` press so fast
 	/// blind switches (releasing `Cmd` quickly) complete without flashing UI.
 	private static let quickSwitcherShowDelay: Duration = .milliseconds(100)
-	private static let logger = Logger(subsystem: "com.balthild.ashley", category: "disks")
+	private static let logger = Logger(subsystem: "com.balthild.ashley", category: "launcher")
 
 	private let session: LauncherSession
 	private let dictionaryWorker = DictionaryLookupWorker()
@@ -201,6 +215,7 @@ final class LauncherController {
 	private var pendingShowTask: Task<Void, Never>?
 	private var quickSwitcherShowTask: Task<Void, Never>?
 	private var workspaceVolumeObservers: [NSObjectProtocol] = []
+	private var appDirectoryWatcher: AppDirectoryWatcher?
 	private var windowFocusTracker: WindowFocusTracker?
 	private var inputSourceObserver: InputSourceObserver?
 	private var windowRefreshGeneration: UInt64 = 0
@@ -244,9 +259,11 @@ final class LauncherController {
 	}
 
 	/// Performs initial discovery of installed applications, system settings, open windows,
-	/// removable disks, and input sources, and pre-warms offline dictionary indices in the background.
+	/// removable disks, and input sources, starts live directory/focus/volume monitoring,
+	/// and pre-warms offline dictionary indices in the background.
 	func bootstrapIndex() {
 		installVolumeObservers()
+		startAppDirectoryWatching()
 		startWindowFocusTracking()
 		refreshInputSources()
 		refreshApps()
@@ -256,12 +273,14 @@ final class LauncherController {
 		dictionaryWorker.warmUp()
 	}
 
-	/// Stops workspace observers and cancels background refresh tasks before termination.
+	/// Stops workspace/filesystem observers and cancels background refresh tasks before termination.
 	func stopMonitoring() {
 		for observer in workspaceVolumeObservers {
 			NSWorkspace.shared.notificationCenter.removeObserver(observer)
 		}
 		workspaceVolumeObservers.removeAll()
+		appDirectoryWatcher?.stop()
+		appDirectoryWatcher = nil
 		windowFocusTracker?.stop()
 		windowFocusTracker = nil
 		stopInputSourceMonitoring()
@@ -269,6 +288,10 @@ final class LauncherController {
 		cancelWindowRefreshAndPendingShow()
 		quickSwitcherShowTask?.cancel()
 		quickSwitcherShowTask = nil
+		refreshAppsTask?.cancel()
+		refreshAppsTask = nil
+		refreshSystemSettingsTask?.cancel()
+		refreshSystemSettingsTask = nil
 		refreshDisksTask?.cancel()
 		refreshDisksTask = nil
 	}
@@ -685,6 +708,7 @@ final class LauncherController {
 			onSettingsClose?()
 
 		case .refreshIndex:
+			IconCache.shared.invalidateAllApps()
 			refreshApps()
 			refreshSystemSettings()
 			refreshWindows()
@@ -887,6 +911,30 @@ final class LauncherController {
 			let appURL = workspace.urlForApplication(withBundleIdentifier: bundleId)
 		{
 			workspace.openApplication(at: appURL, configuration: openConfig)
+		}
+	}
+
+	private func startAppDirectoryWatching() {
+		guard appDirectoryWatcher == nil else { return }
+		let observer = AppDirectoryChangeBridge { [weak self] changedAppPaths, fullRescan in
+			DispatchQueue.main.async {
+				MainActor.assumeIsolated {
+					guard let self else { return }
+					if fullRescan {
+						IconCache.shared.invalidateAllApps()
+					} else {
+						IconCache.shared.invalidateApps(paths: changedAppPaths)
+					}
+					self.refreshApps()
+				}
+			}
+		}
+		do {
+			appDirectoryWatcher = try AppDirectoryWatcher.start(observer: observer)
+		} catch {
+			Self.logger.error(
+				"Failed to start app directory watcher: \(error.localizedDescription, privacy: .public)"
+			)
 		}
 	}
 

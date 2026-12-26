@@ -24,12 +24,16 @@ use plist::Value;
 /// Maximum number of chained symlinks or Finder Aliases followed per entry.
 const MAX_LINK_HOPS: usize = 8;
 
+/// Maximum directory recursion depth beneath each application root.
+pub(crate) const DEFAULT_APP_SCAN_MAX_DEPTH: usize = 2;
+
 /// Standard subdirectories inside a macOS `.app` bundle that can host
 /// user-launchable companion apps (for example, Xcode's Instruments and Simulator).
-const NESTED_APP_SUBDIRS: &[&str] = &["Contents/Applications", "Contents/Developer/Applications"];
+pub(crate) const NESTED_APP_SUBDIRS: &[&str] =
+	&["Contents/Applications", "Contents/Developer/Applications"];
 
 /// System CoreServices utility applications directory (omitted from Launchpad).
-const CORESERVICES_APPS_DIR: &str = "/System/Library/CoreServices/Applications";
+pub(crate) const CORESERVICES_APPS_DIR: &str = "/System/Library/CoreServices/Applications";
 
 /// Curated bilingual aliases for macOS system apps covering historical renames
 /// (such as `System Preferences` and `iTunes`) and common everyday names that
@@ -145,6 +149,39 @@ pub fn default_app_roots() -> Vec<PathBuf> {
 	roots
 }
 
+/// Application root directories monitored by [`crate::macos::app_watcher::AppWatcher`].
+///
+/// Includes `~/Applications` even when it does not exist yet so creating it
+/// later triggers live indexing, omits `/System/Applications/Utilities` because
+/// `/System/Applications` is watched recursively, and adds resolved targets
+/// when a root itself is a symlink or Finder Alias.
+pub fn watched_app_roots() -> Vec<PathBuf> {
+	let mut candidates = vec![
+		PathBuf::from("/Applications"),
+		PathBuf::from("/System/Applications"),
+		PathBuf::from(CORESERVICES_APPS_DIR),
+	];
+	if let Ok(home) = std::env::var("HOME")
+		&& !home.is_empty()
+	{
+		candidates.push(PathBuf::from(home).join("Applications"));
+	}
+
+	let mut roots = Vec::with_capacity(candidates.len());
+	let mut seen = HashSet::new();
+	for path in candidates {
+		if seen.insert(path.clone()) {
+			roots.push(path.clone());
+		}
+		if let Some(resolved) = resolve_dir_target(&path)
+			&& seen.insert(resolved.clone())
+		{
+			roots.push(resolved);
+		}
+	}
+	roots
+}
+
 /// Discovers installed macOS `.app` bundles from [`default_app_roots`],
 /// standard nested bundle directories (`Contents/Applications` and
 /// `Contents/Developer/Applications`), `/System/Library/CoreServices/Applications`,
@@ -154,7 +191,7 @@ pub fn discover_apps() -> Vec<IndexRecord> {
 	let mut ctx = ScanContext::new(&preferred_languages);
 
 	let top_level = ScanOptions {
-		max_depth: 2,
+		max_depth: DEFAULT_APP_SCAN_MAX_DEPTH,
 		skip_ui_element: false,
 		scan_nested: true,
 	};
@@ -168,7 +205,7 @@ pub fn discover_apps() -> Vec<IndexRecord> {
 			core_services_apps,
 			0,
 			ScanOptions {
-				max_depth: 2,
+				max_depth: DEFAULT_APP_SCAN_MAX_DEPTH,
 				skip_ui_element: true,
 				scan_nested: true,
 			},
@@ -357,7 +394,7 @@ impl<'a> ScanContext<'a> {
 	}
 }
 
-fn is_app_bundle_path(path: &Path) -> bool {
+pub(crate) fn is_app_bundle_path(path: &Path) -> bool {
 	path
 		.extension()
 		.and_then(|ext| ext.to_str())
@@ -370,7 +407,7 @@ fn is_app_bundle_path(path: &Path) -> bool {
 ///
 /// Regular directories are returned unchanged without calling CoreFoundation or
 /// canonicalizing APFS firmlinks.
-fn resolve_dir_target(path: &Path) -> Option<PathBuf> {
+pub(crate) fn resolve_dir_target(path: &Path) -> Option<PathBuf> {
 	let mut current = path.to_path_buf();
 	for _ in 0..MAX_LINK_HOPS {
 		let file_type = fs::symlink_metadata(&current).ok()?.file_type();

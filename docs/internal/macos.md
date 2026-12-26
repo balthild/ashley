@@ -118,7 +118,9 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 - **`IconCache`**: Resolves `NSCache` memory hits, `symbol:`, and `pid:` keys synchronously on
   `@MainActor`, while moving filesystem `stat`, disk PNG cache I/O, 128 px CoreGraphics thumbnail
   rendering, and ImageIO PNG encoding off `@MainActor`. Volume icons (`volume:`) stay memory-only
-  and are invalidated on mount/unmount/rename notifications.
+  and are invalidated on mount/unmount/rename notifications, and app icons (`app:`) invalidate in
+  memory when live app-directory events report affected bundles (or all `app:` keys on root/symlink
+  changes and manual index refreshes).
 
 ### Settings Window Lifecycle and Chrome
 
@@ -192,6 +194,22 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   distinct bundle names and curated `CFBundleIdentifier` aliases (historical renames such as `System
   Preferences` / `iTunes` and cross-platform terms such as `Task Manager` / `Notepad`) remain
   searchable without ingesting noisy Spotlight `MDItemKeywords`.
+- **Live application directory watching**: `ashley-platform::macos::app_watcher::AppWatcher`
+  monitors `watched_app_roots()` (`/Applications`, `/System/Applications`,
+  `/System/Library/CoreServices/Applications`, `~/Applications` even before it exists, and resolved
+  symlink/alias targets) via `CoreServices` `FSEvents` (`kFSEventStreamCreateFlagFileEvents |
+  kFSEventStreamCreateFlagWatchRoot`) scheduled on a serial `QOS_CLASS_UTILITY` GCD queue with
+  `FSEventStreamSetDispatchQueue` (zero idle threads, safe on File Provider paths where `open()` +
+  `DispatchSource` hangs). Event filtering ignores dot-prefixed entries (`.DS_Store`, `.localized`,
+  hidden staging bundles), entries deeper than `max_depth = 2`, and irrelevant bundle internals
+  while retaining `.app` bundle create/remove/rename/replace events (including Finder Trash
+  `Renamed` events and APFS `/System/Volumes/Data` prefixes), `Info.plist`, `InfoPlist.loctable`,
+  `*.lproj/InfoPlist.strings`, `Icon\r`, nested companion app subdirs, vendor subfolders, symlinks,
+  Finder Aliases, and stream-level rescan flags (`MustScanSubDirs`, `RootChanged`, `Mount`,
+  `Unmount`). Relevant batches coalesce behind a 400ms trailing debounce, invalidate
+  `BUNDLE_ALIAS_CACHE` in `windows.rs`, and notify both `apps/macos` (via UniFFI
+  `AppDirectoryWatcher` / `AppChangeObserver`, invalidating affected `IconCache` entries and
+  triggering `refreshApps()`) and the `ashley` TUI.
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles
   (`allowsXAppleSystemPreferencesURLScheme`) under `/System/Library/ExtensionKit/Extensions` and
   `System Settings.app/Contents/PlugIns` (skipping internal `FollowUpSettingsExtension` and
@@ -362,15 +380,16 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 ## Deferred macOS Designs
 
-### Deferred: Live Directory Watching
+### Deferred: Persistent File-Index Watching
 
-Ashley does not run live filesystem watchers yet. Any future directory watcher (such as
-auto-refreshing `/Applications` or maintaining a persistent file index) must use `FSEvents` rather
-than `open()` + `DispatchSource`, because `open()` + `DispatchSource` hangs on File Provider
-directories (`iCloud Drive` and `~/Library/CloudStorage`). Watchers must also account for `FSEvents`
-semantics: `rename(2)` emits `Renamed` on both old and new paths, moves to Trash emit a single
-`Renamed` whose target no longer exists on disk (batched for multi-file drags), and callbacks arrive
-after `rename(2)` has completed on disk.
+Live application-directory watching is implemented via `FSEvents` (see
+[Application and System Settings Discovery](#application-and-system-settings-discovery)). Any future
+persistent file-index watcher covering user folders must likewise use `FSEvents` rather than
+`open()` + `DispatchSource`, because `open()` + `DispatchSource` hangs on File Provider directories
+(`iCloud Drive` and `~/Library/CloudStorage`). Watchers must also account for `FSEvents` semantics:
+`rename(2)` emits `Renamed` on both old and new paths, moves to Trash emit a single `Renamed` whose
+target no longer exists on disk (batched for multi-file drags), and callbacks arrive after
+`rename(2)` has completed on disk.
 
 ### Deferred: Keychain Helper
 

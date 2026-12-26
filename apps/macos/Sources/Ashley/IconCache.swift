@@ -28,8 +28,10 @@ final class IconCache {
 		?? appPlaceholderIcon
 
 	private let memoryCache = NSCache<NSString, NSImage>()
+	private var cachedAppKeys: Set<String> = []
 	private var cachedVolumeKeys: Set<String> = []
 	private var inFlightTasks: [String: Task<NSImage, Never>] = [:]
+	private var appGeneration: UInt64 = 0
 	private var volumeGeneration: UInt64 = 0
 	private let diskCacheDirectory: URL
 
@@ -95,7 +97,9 @@ final class IconCache {
 		}
 
 		let diskCacheDir = self.diskCacheDirectory
+		let isApp = key.hasPrefix("app:")
 		let isVolume = key.hasPrefix("volume:")
+		let capturedAppGen = self.appGeneration
 		let capturedVolumeGen = self.volumeGeneration
 		let placeholder = placeholderIcon(forKey: key)
 
@@ -126,11 +130,16 @@ final class IconCache {
 					)
 				} ?? placeholder
 
-			// Do not repopulate a stale volume icon if volumes changed while loading.
+			// Do not repopulate a stale volume or app icon if its catalog changed while loading.
 			if isVolume {
 				if self.volumeGeneration == capturedVolumeGen {
 					self.memoryCache.setObject(image, forKey: key as NSString)
 					self.cachedVolumeKeys.insert(key)
+				}
+			} else if isApp {
+				if self.appGeneration == capturedAppGen {
+					self.memoryCache.setObject(image, forKey: key as NSString)
+					self.cachedAppKeys.insert(key)
 				}
 			} else {
 				self.memoryCache.setObject(image, forKey: key as NSString)
@@ -140,6 +149,30 @@ final class IconCache {
 
 		inFlightTasks[key] = task
 		return await task.value
+	}
+
+	/// Clears cached app icons for specific `.app` bundle paths after live directory changes.
+	func invalidateApps(paths: [String]) {
+		guard !paths.isEmpty else { return }
+		appGeneration &+= 1
+		for path in paths {
+			let key = "app:\(path)"
+			memoryCache.removeObject(forKey: key as NSString)
+			cachedAppKeys.remove(key)
+			inFlightTasks.removeValue(forKey: key)?.cancel()
+		}
+	}
+
+	/// Clears all cached in-memory app icons (for example, on manual refresh or root/symlink changes).
+	func invalidateAllApps() {
+		appGeneration &+= 1
+		for key in cachedAppKeys {
+			memoryCache.removeObject(forKey: key as NSString)
+		}
+		cachedAppKeys.removeAll(keepingCapacity: true)
+		for key in Array(inFlightTasks.keys) where key.hasPrefix("app:") {
+			inFlightTasks.removeValue(forKey: key)?.cancel()
+		}
 	}
 
 	/// Clears cached volume icons when removable disks mount, unmount, or rename.
@@ -157,6 +190,7 @@ final class IconCache {
 	/// Clears the in-memory cache while preserving on-disk PNG thumbnails.
 	func clearMemory() {
 		memoryCache.removeAllObjects()
+		cachedAppKeys.removeAll(keepingCapacity: true)
 		cachedVolumeKeys.removeAll(keepingCapacity: true)
 	}
 

@@ -33,7 +33,12 @@ enum LauncherMsg {
 	Terminal(Event),
 	TerminalError(String),
 	#[cfg(target_os = "macos")]
-	AppsUpdated(Vec<IndexRecord>),
+	AppsUpdated {
+		generation: u64,
+		items: Vec<IndexRecord>,
+	},
+	#[cfg(target_os = "macos")]
+	AppsDirectoryChanged,
 	#[cfg(target_os = "macos")]
 	SystemSettingsUpdated(Vec<IndexRecord>),
 	#[cfg(target_os = "macos")]
@@ -175,6 +180,8 @@ struct TuiLauncher {
 	last_list_height: usize,
 	exit_requested: bool,
 	should_exit: bool,
+	#[cfg(target_os = "macos")]
+	apps_refresh_generation: u64,
 	pending_editor: Option<PendingEditor>,
 	toast_message: Option<String>,
 	tx: mpsc::Sender<LauncherMsg>,
@@ -201,6 +208,8 @@ impl TuiLauncher {
 			last_list_height: 12,
 			exit_requested: false,
 			should_exit: false,
+			#[cfg(target_os = "macos")]
+			apps_refresh_generation: 0,
 			pending_editor: None,
 			toast_message: None,
 			tx,
@@ -210,14 +219,10 @@ impl TuiLauncher {
 		launcher
 	}
 
-	fn spawn_platform_discovery(&self) {
+	fn spawn_platform_discovery(&mut self) {
 		#[cfg(target_os = "macos")]
 		{
-			let tx_apps = self.tx.clone();
-			thread::spawn(move || {
-				let items = ashley_platform::macos::apps::discover_apps();
-				let _ = tx_apps.send(LauncherMsg::AppsUpdated(items));
-			});
+			self.spawn_apps_refresh();
 
 			let tx_settings = self.tx.clone();
 			thread::spawn(move || {
@@ -231,6 +236,17 @@ impl TuiLauncher {
 				ashley_platform::macos::dictionary::MacSystemDictionary::warm_up();
 			});
 		}
+	}
+
+	#[cfg(target_os = "macos")]
+	fn spawn_apps_refresh(&mut self) {
+		self.apps_refresh_generation = self.apps_refresh_generation.wrapping_add(1);
+		let generation = self.apps_refresh_generation;
+		let tx_apps = self.tx.clone();
+		thread::spawn(move || {
+			let items = ashley_platform::macos::apps::discover_apps();
+			let _ = tx_apps.send(LauncherMsg::AppsUpdated { generation, items });
+		});
 	}
 
 	fn spawn_window_refresh(&self) {
@@ -1364,6 +1380,15 @@ pub(crate) fn run() -> Result<ExitCode, String> {
 	let mut launcher = TuiLauncher::open(data_dir.as_deref(), tx.clone(), now_secs);
 	launcher.spawn_platform_discovery();
 
+	#[cfg(target_os = "macos")]
+	let _app_watcher = {
+		let tx_watch = tx.clone();
+		ashley_platform::macos::app_watcher::AppWatcher::start_default(move |_| {
+			let _ = tx_watch.send(LauncherMsg::AppsDirectoryChanged);
+		})
+		.ok()
+	};
+
 	let mut terminal = TuiTerminal::enter()?;
 	let input_gate = InputReaderGate::new();
 
@@ -1453,8 +1478,14 @@ fn process_message(
 		LauncherMsg::Terminal(Event::Resize(_, _)) | LauncherMsg::Terminal(_) => {}
 		LauncherMsg::TerminalError(err) => return Err(format!("terminal input error: {err}")),
 		#[cfg(target_os = "macos")]
-		LauncherMsg::AppsUpdated(items) => {
-			launcher.dispatch(InputEvent::AppsUpdated { items, now_secs }, now_secs);
+		LauncherMsg::AppsUpdated { generation, items } => {
+			if generation == launcher.apps_refresh_generation {
+				launcher.dispatch(InputEvent::AppsUpdated { items, now_secs }, now_secs);
+			}
+		}
+		#[cfg(target_os = "macos")]
+		LauncherMsg::AppsDirectoryChanged => {
+			launcher.spawn_apps_refresh();
 		}
 		#[cfg(target_os = "macos")]
 		LauncherMsg::SystemSettingsUpdated(items) => {

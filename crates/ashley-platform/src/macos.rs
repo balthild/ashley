@@ -5,6 +5,7 @@
 //! (`AXUIElement`), system dictionary lookups via `DictionaryServices` and
 //! `NSSpellChecker`, Carbon TIS input source switching, and side-effect execution.
 
+pub mod app_watcher;
 pub mod apps;
 pub mod dictionary;
 pub mod disks;
