@@ -356,7 +356,7 @@ impl PickerState {
 		self.last_viewport_height = list_height;
 		self.ensure_cursor_visible();
 
-		let prefix_width = if self.multi { 4usize } else { 2usize };
+		let prefix_width = if self.multi { 6usize } else { 2usize };
 		let text_budget = usize::from(chunks[2].width).saturating_sub(prefix_width);
 
 		let items: Vec<ListItem<'static>> = self
@@ -395,11 +395,14 @@ impl PickerState {
 				));
 
 				if self.multi {
-					let marker = if is_marked { "✓ " } else { "  " };
-					spans.push(Span::styled(
-						marker.to_owned(),
-						row_bg.fg(Color::Green).add_modifier(Modifier::BOLD),
-					));
+					let (marker, marker_style) = if is_marked {
+						("[x] ", row_bg.fg(Color::Green).add_modifier(Modifier::BOLD))
+					} else if is_active {
+						("[ ] ", row_bg.fg(Color::Gray))
+					} else {
+						("[ ] ", Style::default().fg(Color::DarkGray))
+					};
+					spans.push(Span::styled(marker.to_owned(), marker_style));
 				}
 
 				let text = &self.candidates[item.candidate_id].text;
