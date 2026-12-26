@@ -260,15 +260,13 @@ impl TuiLauncher {
 		}
 	}
 
+	#[cfg(target_os = "macos")]
 	fn spawn_disk_refresh(&self) {
-		#[cfg(target_os = "macos")]
-		{
-			let tx = self.tx.clone();
-			thread::spawn(move || {
-				let items = ashley_platform::macos::disks::enumerate_ejectable_disks();
-				let _ = tx.send(LauncherMsg::DisksUpdated(items));
-			});
-		}
+		let tx = self.tx.clone();
+		thread::spawn(move || {
+			let items = ashley_platform::macos::disks::enumerate_ejectable_disks();
+			let _ = tx.send(LauncherMsg::DisksUpdated(items));
+		});
 	}
 
 	fn reload_config_from_disk(&mut self, path: &Path) {
