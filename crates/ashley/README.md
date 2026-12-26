@@ -1,8 +1,41 @@
 # ashley
 
 Cross-platform CLI for [Ashley](https://github.com/balthild/ashley), exposing Ashley's dimensional
-calculator (`ashley-calc`) and bilingual pinyin fuzzy matcher (`ashley-match`) for terminal
-workflows.
+calculator (`ashley-calc`) and bilingual polyphone-aware pinyin fuzzy matcher (`ashley-match`) for
+terminal workflows.
+
+## Installation
+
+```sh
+cargo install ashley
+```
+
+## Usage
+
+### Calculator (`ashley calc`)
+
+Evaluate mathematical, SI/IEC unit, and whitespace-sensitive expressions, or launch an interactive
+REPL when called without arguments:
+
+```sh
+ashley calc "5000 MiB / 50 Mbps"
+ashley calc "sin 2pi"
+ashley calc -d "sin 90"
+ashley calc -n "100 km/h in m/s"
+printf "2^3!\n100 km/h in m/s\n" | ashley calc
+ashley calc
+```
+
+### Bilingual Fuzzy Filter (`ashley match`)
+
+Filter and rank lines from `stdin` using Latin fuzzy matching and polyphone-aware Mandarin pinyin
+syllable graphs:
+
+```sh
+printf "系统设置\n重启电脑\nSafari\n" | ashley match chongqi
+fd | ashley match --path --fuzzy zongwen
+find . -print0 | ashley match -0 --limit 10 wz
+```
 
 ## License
 

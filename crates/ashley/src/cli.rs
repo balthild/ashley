@@ -1,4 +1,4 @@
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
 #[command(name = "ashley", version, about = "Cross-platform CLI for Ashley")]
@@ -18,12 +18,95 @@ pub(crate) enum Command {
 
 #[derive(Debug, Args)]
 pub(crate) struct CalcArgs {
-	/// Expression to evaluate. Starts an interactive REPL when omitted.
+	/// Interpret dimensionless trigonometric arguments as degrees instead of radians.
+	#[arg(short = 'd', long)]
+	pub(crate) degrees: bool,
+
+	/// Print only the numeric portion of the result without unit symbols.
+	#[arg(short = 'n', long)]
+	pub(crate) number_only: bool,
+
+	/// Expression to evaluate. Reads from stdin or starts a REPL when omitted.
+	#[arg(trailing_var_arg = true, allow_hyphen_values = true)]
 	pub(crate) expression: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ColorChoice {
+	/// Highlight matches when stdout is a terminal and NO_COLOR is unset.
+	#[default]
+	Auto,
+	/// Always emit ANSI highlight sequences.
+	Always,
+	/// Never emit ANSI highlight sequences.
+	Never,
 }
 
 #[derive(Debug, Args)]
 pub(crate) struct MatchArgs {
 	/// Query string used to filter and rank candidates from stdin.
 	pub(crate) query: String,
+
+	/// Use the path-oriented scoring profile (boosts path separator boundaries).
+	#[arg(short = 'p', long)]
+	pub(crate) path: bool,
+
+	/// Enable Mandarin fuzzy-sound (zh/z, ch/c, sh/s, l/n, f/h, an/ang, en/eng, in/ing) matching.
+	#[arg(short = 'f', long)]
+	pub(crate) fuzzy: bool,
+
+	/// Return at most N top-ranked matches.
+	#[arg(short = 'l', long, value_name = "N")]
+	pub(crate) limit: Option<usize>,
+
+	/// Prefix each matched line with its numeric score and a tab.
+	#[arg(short = 's', long)]
+	pub(crate) scores: bool,
+
+	/// Control ANSI highlighting of matched spans.
+	#[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+	pub(crate) color: ColorChoice,
+
+	/// Read and write NUL-delimited records instead of newline-delimited lines.
+	#[arg(short = '0', long)]
+	pub(crate) zero: bool,
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn parses_calc_flags_before_negative_expression() {
+		let cli = Cli::try_parse_from(["ashley", "calc", "-n", "-d", "-2^2"]).unwrap();
+		match cli.command {
+			Command::Calc(args) => {
+				assert!(args.number_only);
+				assert!(args.degrees);
+				assert_eq!(args.expression, vec!["-2^2"]);
+			}
+			Command::Match(_) => panic!("expected calc subcommand"),
+		}
+	}
+
+	#[test]
+	fn parses_match_options() {
+		let cli = Cli::try_parse_from([
+			"ashley", "match", "--path", "--fuzzy", "--scores", "--limit", "5", "--color", "never", "-0",
+			"zhongwen",
+		])
+		.unwrap();
+		match cli.command {
+			Command::Match(args) => {
+				assert_eq!(args.query, "zhongwen");
+				assert!(args.path);
+				assert!(args.fuzzy);
+				assert!(args.scores);
+				assert_eq!(args.limit, Some(5));
+				assert_eq!(args.color, ColorChoice::Never);
+				assert!(args.zero);
+			}
+			Command::Calc(_) => panic!("expected match subcommand"),
+		}
+	}
 }
