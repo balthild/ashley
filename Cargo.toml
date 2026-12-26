@@ -15,7 +15,7 @@ ashley-core = { path = "crates/ashley-core", version = "=0.2.3" }
 ashley-dict = { path = "crates/ashley-dict", version = "=0.2.3" }
 ashley-ffi = { path = "crates/ashley-ffi" }
 ashley-match = { path = "crates/ashley-match", version = "=0.2.3" }
-ashley-platform = { path = "crates/ashley-platform" }
+ashley-platform = { path = "crates/ashley-platform", version = "=0.2.3" }
 ashley-store = { path = "crates/ashley-store", version = "=0.2.3" }
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = { version = "0.29.0", default-features = false, features = [

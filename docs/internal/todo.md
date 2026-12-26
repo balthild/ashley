@@ -17,10 +17,11 @@ Staged roadmap targeting an interactive terminal shell while starting with compo
   - Optional companion subcommands (`dict`, `explain`, `config`) once the core commands settle.
 - **Stage 2 (Interactive TUI shell)**:
   - Standalone terminal launcher (`ashley`) driving `ashley-core` (`InputEvent` -> `(ViewState,
-    Vec<Effect>)`) with prefix modes, cross-platform file search and `Tab` path completion, split
-    detail panes, `Ctrl+K` action menus, shared `exchange_rates.json`, and shared `ashley-store`
-    journals (implemented; offline dictionary integration follows the cross-platform dictionary
-    provider below).
+    Vec<Effect>)`) and `ashley-platform` with prefix modes, cross-platform file search and `Tab`
+    path completion, split detail panes, `Ctrl+K` action menus, `$VISUAL`/`$EDITOR` integration,
+    shared `exchange_rates.json`, shared `ashley-store` journals, and macOS apps, system settings,
+    windows, system dictionary, and removable disks (implemented; non-macOS offline dictionary
+    follows the cross-platform dictionary provider below).
 
 ## Windows Support
 

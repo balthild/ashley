@@ -64,10 +64,10 @@ Current files in `docs/internal/`:
 | `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `Scripts/bundle.sh`. |
 
 - **One-way dependencies**: `calc`, `match`, `store`, and `dict` are leaves, `core` depends on
-  `calc`, `match`, and `dict`, `ashley` depends on `calc`, `match`, `store`, `dict`, and `core`,
-  `platform` depends on `core`, `dict`, and `store`, and `ffi` depends on `core` and `platform`.
-  Workspace `unused_dependencies` is allowed because layering edges are declared ahead of code. Do
-  not remove them.
+  `calc`, `match`, and `dict`, `platform` depends on `core`, `dict`, and `store`, `ashley` depends
+  on `calc`, `match`, `store`, `dict`, `core`, and `platform`, and `ffi` depends on `core` and
+  `platform`. Workspace `unused_dependencies` is allowed because layering edges are declared ahead
+  of code. Do not remove them.
 - **Nightly Rust**: Selected by `rust-toolchain.toml`. Enable unstable features per crate with
   `#![feature(..)]` where genuinely helpful. Do not add `.cargo/config.toml` for this.
 - **Dev environment**: `flake.nix` (loaded by `direnv`) provides `dprint`, `rustup`, `cargo-deny`,
@@ -90,14 +90,14 @@ Current files in `docs/internal/`:
   `apps/macos/build/dist/Ashley-v<version>.dmg`. Bare `swift build` does not rebuild Rust.
 - **Releases**: Run `cargo release <level|version> --execute` locally to bump `Cargo.toml` (shared
   workspace version and exact `=X` workspace dependencies for `ashley-calc`, `ashley-match`,
-  `ashley-store`, `ashley-dict`, and `ashley-core`), create a single release commit and `v<version>`
-  tag, and push. Publish the public crates (`ashley-calc`, `ashley-match`, `ashley-store`,
-  `ashley-dict`, `ashley-core`, `ashley`) to crates.io in lockstep with `cargo publish --workspace`.
-  `.github/workflows/release.yml` builds and signs the `arm64` macOS DMG on `macos-26` (using
-  `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`) in parallel with 6-target `ashley` CLI binaries
-  (`ashley-<target>[.exe]` for zero-config `cargo-binstall`), publishes them together to the GitHub
-  Release with `SHA256SUMS.txt`, and dispatches `balthild/homebrew-tap`'s `update-cask.yml` via
-  `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
+  `ashley-store`, `ashley-dict`, `ashley-core`, and `ashley-platform`), create a single release
+  commit and `v<version>` tag, and push. Publish the public crates (`ashley-calc`, `ashley-match`,
+  `ashley-store`, `ashley-dict`, `ashley-core`, `ashley-platform`, `ashley`) to crates.io in
+  lockstep with `cargo publish --workspace`. `.github/workflows/release.yml` builds and signs the
+  `arm64` macOS DMG on `macos-26` (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`) in parallel
+  with 6-target `ashley` CLI binaries (`ashley-<target>[.exe]` for zero-config `cargo-binstall`),
+  publishes them together to the GitHub Release with `SHA256SUMS.txt`, and dispatches
+  `balthild/homebrew-tap`'s `update-cask.yml` via `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
 - **TCC and signing**: Window switching requires macOS Accessibility permission, and native window

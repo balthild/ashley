@@ -41,11 +41,10 @@ dependencies are strictly one-way (`calc`, `match`, `store`, and `dict` are leav
 
 ```text
 ashley-calc  ──┐
-ashley-match ──┼─> ashley-core ──┬──────────────┐
-ashley-dict  ──┘        │        ├─> ashley (CLI/TUI)
-                        │        │      ▲
-                        ├─> ashley-platform ──> ashley-ffi
-ashley-store ───────────┴───────────────┘
+ashley-match ──┼─> ashley-core ────────────────┐
+ashley-dict  ──┘        │                      ├─> ashley-ffi
+     └──────────────────┼──> ashley-platform ──┼─> ashley (CLI/TUI)
+ashley-store ───────────┘
 ```
 
 | Crate | Must not |

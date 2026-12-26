@@ -17,13 +17,17 @@ cargo install ashley
 ### Terminal Launcher (`ashley`)
 
 Run `ashley` with no subcommand inside a terminal to launch the standalone TUI shell powered by
-`ashley-core`:
+`ashley-core` and `ashley-platform`:
 
+- Bilingual app launching, OS system settings, window switching (`w `), system dictionary (`d `),
+  and removable disk ejection (`e `) on macOS (cross-platform engines expand as platform backends
+  land)
 - Inline dimensional and currency calculator (sharing `exchange_rates.json` with Ashley desktop)
-- `f <query>` cross-platform file search and `f ~/` / `f /` path navigation with `Tab` completion
-- Horizontal split detail pane, `Ctrl+K` context action menu, and `↑`/`↓` query history recall
-- Shared multi-process `frecency/` and `history/` journals (`ashley-store`) and read-only
-  `config.toml`
+- `f <query>` cross-platform file search, `f ~/` / `f /` path navigation with `Tab` completion, and
+  `Ctrl+O` to edit the selected file in `$VISUAL` / `$EDITOR`
+- Horizontal split detail pane, `Ctrl+K` context action menu, `↑`/`↓` query history recall, and
+  `Ashley Settings` editing in `$VISUAL` / `$EDITOR` with live config reload
+- Shared multi-process `frecency/` and `history/` journals (`ashley-store`) and `config.toml`
 
 ```sh
 ashley

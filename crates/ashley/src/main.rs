@@ -7,7 +7,6 @@ mod commands;
 mod config;
 mod effects;
 mod exchange_rates;
-mod files;
 mod tui;
 
 use std::process::ExitCode;

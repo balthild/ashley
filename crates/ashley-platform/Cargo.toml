@@ -3,7 +3,8 @@ name = "ashley-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+publish = true
+repository.workspace = true
 description = "OS-specific discovery, window switching, dictionary, and effect adapters"
 
 [dependencies]

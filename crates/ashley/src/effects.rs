@@ -24,14 +24,8 @@ pub(crate) fn copy_to_clipboard(text: &str) -> Result<(), String> {
 }
 
 /// Opens a file, directory, application bundle, or URL with the OS default handler.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn open_target(target: &str) -> Result<(), String> {
-	#[cfg(target_os = "macos")]
-	let mut cmd = {
-		let mut c = Command::new("open");
-		c.arg(target);
-		c
-	};
-
 	#[cfg(target_os = "windows")]
 	let mut cmd = {
 		let mut c = Command::new("cmd");
@@ -39,7 +33,7 @@ pub(crate) fn open_target(target: &str) -> Result<(), String> {
 		c
 	};
 
-	#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+	#[cfg(not(target_os = "windows"))]
 	let mut cmd = {
 		let mut c = Command::new("xdg-open");
 		c.arg(target);
@@ -49,15 +43,9 @@ pub(crate) fn open_target(target: &str) -> Result<(), String> {
 	spawn_detached(&mut cmd, target)
 }
 
-/// Reveals `path` in the OS file manager (Finder / Explorer / default file manager).
+/// Reveals `path` in the OS file manager (Explorer / default file manager).
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn reveal_file(path: &str) -> Result<(), String> {
-	#[cfg(target_os = "macos")]
-	let mut cmd = {
-		let mut c = Command::new("open");
-		c.args(["-R", path]);
-		c
-	};
-
 	#[cfg(target_os = "windows")]
 	let mut cmd = {
 		let mut c = Command::new("explorer");
@@ -65,7 +53,7 @@ pub(crate) fn reveal_file(path: &str) -> Result<(), String> {
 		c
 	};
 
-	#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+	#[cfg(not(target_os = "windows"))]
 	let mut cmd = {
 		let target = Path::new(path)
 			.parent()
@@ -173,6 +161,7 @@ fn split_command_line(input: &str) -> Vec<String> {
 	tokens
 }
 
+#[cfg(not(target_os = "macos"))]
 fn spawn_detached(cmd: &mut Command, target: &str) -> Result<(), String> {
 	cmd
 		.stdin(Stdio::null())

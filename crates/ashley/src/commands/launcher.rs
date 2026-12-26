@@ -3,17 +3,19 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
-use std::{fs, thread};
 
 use ashley_calc::ExchangeRates;
 use ashley_core::{
-	Config, DetailPane, Effect, FilePathMatchKind, FrecencyEvent, FrecencyStore, HistoryEvent,
-	HistoryStore, IndexRecord, InputEvent, LauncherState, ResultRow, RowKind, ViewState,
+	Config, DetailPane, Effect, FilePathMatchKind, FrecencyStore, HistoryStore, IndexRecord,
+	InputEvent, LauncherState, ResultRow, RowKind, ViewState,
 };
 use ashley_dict::DictEntry;
-use ashley_match::{MatchConfig, MatchProfile};
-use ashley_store::{JournalOptions, JournalStore};
+#[cfg(target_os = "macos")]
+use ashley_dict::{DictionaryProvider, LookupRequest};
+use ashley_platform::files::{FileSearchRequest, match_file_path, search_files};
+use ashley_platform::storage::{self, FrecencyJournal, HistoryJournal};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
@@ -25,19 +27,27 @@ use unicode_width::UnicodeWidthStr;
 use crate::tui::highlight::{highlighted_spans, truncate_to_width};
 use crate::tui::input::TextInput;
 use crate::tui::terminal::TuiTerminal;
-use crate::{config, effects, exchange_rates, files};
-
-type FrecencyJournal = JournalStore<FrecencyStore, FrecencyEvent>;
-type HistoryJournal = JournalStore<HistoryStore, HistoryEvent>;
-
-const FRECENCY_JOURNAL_DIR: &str = "frecency";
-const HISTORY_JOURNAL_DIR: &str = "history";
-const LEGACY_FRECENCY_FILE: &str = "frecency.json";
-const LEGACY_HISTORY_FILE: &str = "history.json";
+use crate::{config, effects, exchange_rates};
 
 enum LauncherMsg {
 	Terminal(Event),
 	TerminalError(String),
+	#[cfg(target_os = "macos")]
+	AppsUpdated(Vec<IndexRecord>),
+	#[cfg(target_os = "macos")]
+	SystemSettingsUpdated(Vec<IndexRecord>),
+	#[cfg(target_os = "macos")]
+	WindowsUpdated(Vec<IndexRecord>),
+	#[cfg(target_os = "macos")]
+	DisksUpdated(Vec<IndexRecord>),
+	#[cfg(target_os = "macos")]
+	DictionaryResults {
+		request_id: u64,
+		entries: Vec<DictEntry>,
+		error: Option<String>,
+	},
+	#[cfg(target_os = "macos")]
+	ActionFeedback(String),
 	FileSearchResults {
 		request_id: u64,
 		items: Vec<IndexRecord>,
@@ -52,6 +62,11 @@ enum LauncherMsg {
 		rates: Option<ExchangeRates>,
 		error: Option<String>,
 	},
+}
+
+enum PendingEditor {
+	Config(PathBuf),
+	File(PathBuf),
 }
 
 struct PersistedStores {
@@ -87,10 +102,10 @@ impl PersistedStores {
 		};
 
 		let config_path = dir.join("config.toml");
-		let config = load_full_config(&config_path);
+		let config = storage::load_config_from(&config_path).unwrap_or_default();
 
-		let frecency_journal = open_frecency_journal(dir).ok();
-		let history_journal = open_history_journal(dir).ok();
+		let frecency_journal = storage::open_frecency_journal_in(dir).ok();
+		let history_journal = storage::open_history_journal_in(dir).ok();
 
 		let frecency = frecency_journal
 			.as_ref()
@@ -100,7 +115,7 @@ impl PersistedStores {
 			.as_ref()
 			.map(|j| j.state().clone())
 			.unwrap_or_default();
-		history.retain_files(|f| Path::new(&f.path).exists());
+		storage::prune_missing_files(&mut history);
 
 		let rates_path = dir.join("exchange_rates.json");
 		let rates = exchange_rates::load_cached(&rates_path);
@@ -141,7 +156,7 @@ impl PersistedStores {
 		if let Some(journal) = self.history_journal.as_mut() {
 			if journal.append_batch(pending.clone()).is_ok() {
 				let mut synced = journal.state().clone();
-				synced.retain_files(|f| Path::new(&f.path).exists());
+				storage::prune_missing_files(&mut synced);
 				state.replace_history(synced);
 			} else {
 				state.restore_pending_history_events(pending);
@@ -160,7 +175,7 @@ struct TuiLauncher {
 	last_list_height: usize,
 	exit_requested: bool,
 	should_exit: bool,
-	pending_editor_path: Option<PathBuf>,
+	pending_editor: Option<PendingEditor>,
 	toast_message: Option<String>,
 	tx: mpsc::Sender<LauncherMsg>,
 }
@@ -186,7 +201,7 @@ impl TuiLauncher {
 			last_list_height: 12,
 			exit_requested: false,
 			should_exit: false,
-			pending_editor_path: None,
+			pending_editor: None,
 			toast_message: None,
 			tx,
 		};
@@ -195,8 +210,53 @@ impl TuiLauncher {
 		launcher
 	}
 
+	fn spawn_platform_discovery(&self) {
+		#[cfg(target_os = "macos")]
+		{
+			let tx_apps = self.tx.clone();
+			thread::spawn(move || {
+				let items = ashley_platform::macos::apps::discover_apps();
+				let _ = tx_apps.send(LauncherMsg::AppsUpdated(items));
+			});
+
+			let tx_settings = self.tx.clone();
+			thread::spawn(move || {
+				let items = ashley_platform::macos::system_settings::discover_system_settings();
+				let _ = tx_settings.send(LauncherMsg::SystemSettingsUpdated(items));
+			});
+
+			self.spawn_window_refresh();
+
+			thread::spawn(|| {
+				ashley_platform::macos::dictionary::MacSystemDictionary::warm_up();
+			});
+		}
+	}
+
+	fn spawn_window_refresh(&self) {
+		#[cfg(target_os = "macos")]
+		{
+			let tx = self.tx.clone();
+			thread::spawn(move || {
+				let items = ashley_platform::macos::windows::enumerate_windows(&[]);
+				let _ = tx.send(LauncherMsg::WindowsUpdated(items));
+			});
+		}
+	}
+
+	fn spawn_disk_refresh(&self) {
+		#[cfg(target_os = "macos")]
+		{
+			let tx = self.tx.clone();
+			thread::spawn(move || {
+				let items = ashley_platform::macos::disks::enumerate_ejectable_disks();
+				let _ = tx.send(LauncherMsg::DisksUpdated(items));
+			});
+		}
+	}
+
 	fn reload_config_from_disk(&mut self, path: &Path) {
-		match load_full_config_strict(path) {
+		match storage::load_config_from(path) {
 			Ok(cfg) => {
 				self.state.replace_config(cfg);
 				self.view = self.state.view_state();
@@ -220,9 +280,18 @@ impl TuiLauncher {
 			&& journal.sync().ok() == Some(true)
 		{
 			let mut synced = journal.state().clone();
-			synced.retain_files(|f| Path::new(&f.path).exists());
+			storage::prune_missing_files(&mut synced);
 			self.state.replace_history(synced);
 		}
+	}
+
+	fn selected_file_path(&self) -> Option<PathBuf> {
+		let idx = self.view.selected_index? as usize;
+		let row = self.view.results.get(idx)?;
+		if row.kind != RowKind::File {
+			return None;
+		}
+		row.id.strip_prefix("file:").map(PathBuf::from)
 	}
 
 	fn dispatch(&mut self, event: InputEvent, now_secs: u64) {
@@ -289,6 +358,11 @@ impl TuiLauncher {
 			KeyCode::Enter => self.dispatch(InputEvent::Confirm { now_secs }, now_secs),
 			KeyCode::Tab => self.dispatch(InputEvent::CompleteSelection { now_secs }, now_secs),
 			KeyCode::Char('k') if ctrl => self.dispatch(InputEvent::ToggleActionMenu, now_secs),
+			KeyCode::Char('o') if ctrl => {
+				if let Some(path) = self.selected_file_path() {
+					self.pending_editor = Some(PendingEditor::File(path));
+				}
+			}
 			KeyCode::Down => self.dispatch(InputEvent::Navigate { delta: 1 }, now_secs),
 			KeyCode::Up => self.dispatch(InputEvent::Navigate { delta: -1 }, now_secs),
 			KeyCode::Char('n') if ctrl => {
@@ -412,20 +486,16 @@ impl TuiLauncher {
 					Ok(()) => self.toast_message = Some(format!("Copied: {text}")),
 					Err(err) => self.toast_message = Some(format!("Copy failed ({err}): {text}")),
 				},
-				Effect::OpenFile { path } | Effect::LaunchApp { path, .. } => {
-					match effects::open_target(&path) {
-						Ok(()) => self.toast_message = Some(format!("Opened {path}")),
-						Err(err) => self.toast_message = Some(err),
-					}
+				Effect::LaunchApp { .. }
+				| Effect::FocusWindow { .. }
+				| Effect::OpenFile { .. }
+				| Effect::OpenUrl { .. }
+				| Effect::RevealFile { .. } => {
+					self.execute_os_action(effect);
 				}
-				Effect::OpenUrl { url } => match effects::open_target(&url) {
-					Ok(()) => self.toast_message = Some(format!("Opened {url}")),
-					Err(err) => self.toast_message = Some(err),
-				},
-				Effect::RevealFile { path } => match effects::reveal_file(&path) {
-					Ok(()) => self.toast_message = Some(format!("Revealed {path}")),
-					Err(err) => self.toast_message = Some(err),
-				},
+				Effect::EjectDisk { .. } | Effect::EjectAllDisks => {
+					self.spawn_disk_eject(effect);
+				}
 				Effect::SearchFiles {
 					request_id,
 					query,
@@ -434,18 +504,13 @@ impl TuiLauncher {
 					limit,
 				} => {
 					let tx = self.tx.clone();
-					let match_config = MatchConfig {
-						profile: MatchProfile::Path,
-						fuzzy_pinyin: self.state.config().fuzzy_pinyin.into(),
-					};
 					thread::spawn(move || {
-						let items = files::search_files(
-							&query,
-							&paths,
-							&excluded_paths,
-							match_config,
-							limit as usize,
-						);
+						let items = search_files(&FileSearchRequest {
+							query,
+							paths,
+							excluded_paths,
+							limit: limit as usize,
+						});
 						let _ = tx.send(LauncherMsg::FileSearchResults { request_id, items });
 					});
 				}
@@ -456,7 +521,7 @@ impl TuiLauncher {
 				} => {
 					let tx = self.tx.clone();
 					thread::spawn(move || {
-						let matched = files::match_file_path(&query, limit as usize);
+						let matched = match_file_path(&query, limit as usize);
 						let _ = tx.send(LauncherMsg::FilePathResults {
 							request_id,
 							kind: matched.kind,
@@ -486,19 +551,50 @@ impl TuiLauncher {
 						}
 					});
 				}
-				Effect::QueryDictionary { request_id, .. } => {
-					self.dispatch(
-						InputEvent::DictionaryResults {
-							request_id,
-							entries: Vec::new(),
-							error: Some(
-								"Offline dictionary is not yet configured for the standalone TUI.".to_owned(),
-							),
-						},
-						now_secs,
-					);
+				Effect::QueryDictionary {
+					request_id,
+					query,
+					limit,
+				} => {
+					#[cfg(target_os = "macos")]
+					{
+						let tx = self.tx.clone();
+						thread::spawn(move || {
+							let req = LookupRequest {
+								query,
+								limit: limit as usize,
+							};
+							let (entries, error) =
+								match ashley_platform::macos::dictionary::MacSystemDictionary.lookup(&req) {
+									Ok(entries) => (entries, None),
+									Err(err) => (Vec::new(), Some(err.to_string())),
+								};
+							let _ = tx.send(LauncherMsg::DictionaryResults {
+								request_id,
+								entries,
+								error,
+							});
+						});
+					}
+					#[cfg(not(target_os = "macos"))]
+					{
+						let _ = (query, limit);
+						self.dispatch(
+							InputEvent::DictionaryResults {
+								request_id,
+								entries: Vec::new(),
+								error: Some(
+									"Offline dictionary is not yet configured for this platform.".to_owned(),
+								),
+							},
+							now_secs,
+						);
+					}
 				}
 				Effect::RefreshDisks => {
+					#[cfg(target_os = "macos")]
+					self.spawn_disk_refresh();
+					#[cfg(not(target_os = "macos"))]
 					self.dispatch(
 						InputEvent::DisksUpdated {
 							items: Vec::new(),
@@ -507,12 +603,16 @@ impl TuiLauncher {
 						now_secs,
 					);
 				}
+				Effect::RefreshIndex => {
+					self.spawn_platform_discovery();
+					self.toast_message = Some("Refreshing index…".to_owned());
+				}
 				Effect::OpenSettingsWindow { .. } => {
 					if let Some(path) = self.stores.config_path.clone() {
 						if let Err(err) = ensure_config_file_exists(&path, self.state.config()) {
 							self.toast_message = Some(err);
 						} else {
-							self.pending_editor_path = Some(path);
+							self.pending_editor = Some(PendingEditor::Config(path));
 						}
 					} else {
 						self.toast_message = Some("Could not determine Ashley config directory".to_owned());
@@ -526,6 +626,7 @@ impl TuiLauncher {
 						// Keep the TUI open after executing an action so the user can
 						// issue follow-up queries without re-invoking `ashley`.
 						self.sync_journals();
+						self.spawn_window_refresh();
 						self.dispatch(
 							InputEvent::PanelShown {
 								now_secs,
@@ -535,15 +636,84 @@ impl TuiLauncher {
 						);
 					}
 				}
-				Effect::FocusWindow { .. }
-				| Effect::EjectDisk { .. }
-				| Effect::EjectAllDisks
-				| Effect::RefreshIndex
-				| Effect::CloseSettingsWindow
+				Effect::CloseSettingsWindow
 				| Effect::PersistConfig { .. }
 				| Effect::SelectInputSource { .. }
 				| Effect::RestoreInputSource { .. } => {}
 			}
+		}
+	}
+
+	fn execute_os_action(&mut self, effect: Effect) {
+		#[cfg(target_os = "macos")]
+		{
+			let success_label = match &effect {
+				Effect::LaunchApp { path, .. } => format!("Launched {path}"),
+				Effect::FocusWindow { .. } => "Switched window".to_owned(),
+				Effect::OpenFile { path } => format!("Opened {path}"),
+				Effect::OpenUrl { url } => format!("Opened {url}"),
+				Effect::RevealFile { path } => format!("Revealed {path}"),
+				_ => String::new(),
+			};
+			match ashley_platform::macos::effects::execute_effect(&effect) {
+				Ok(()) => {
+					if !success_label.is_empty() {
+						self.toast_message = Some(success_label);
+					}
+				}
+				Err(err) => self.toast_message = Some(err.to_string()),
+			}
+		}
+		#[cfg(not(target_os = "macos"))]
+		{
+			match effect {
+				Effect::OpenFile { path } | Effect::LaunchApp { path, .. } => {
+					match effects::open_target(&path) {
+						Ok(()) => self.toast_message = Some(format!("Opened {path}")),
+						Err(err) => self.toast_message = Some(err),
+					}
+				}
+				Effect::OpenUrl { url } => match effects::open_target(&url) {
+					Ok(()) => self.toast_message = Some(format!("Opened {url}")),
+					Err(err) => self.toast_message = Some(err),
+				},
+				Effect::RevealFile { path } => match effects::reveal_file(&path) {
+					Ok(()) => self.toast_message = Some(format!("Revealed {path}")),
+					Err(err) => self.toast_message = Some(err),
+				},
+				Effect::FocusWindow { .. } => {
+					self.toast_message =
+						Some("Window switching is not supported on this platform".to_owned());
+				}
+				_ => {}
+			}
+		}
+	}
+
+	fn spawn_disk_eject(&mut self, effect: Effect) {
+		#[cfg(target_os = "macos")]
+		{
+			let label = match &effect {
+				Effect::EjectDisk { mount_point, .. } => format!("Ejected {mount_point}"),
+				Effect::EjectAllDisks => "Ejected all disks".to_owned(),
+				_ => return,
+			};
+			self.toast_message = Some("Ejecting…".to_owned());
+			let tx = self.tx.clone();
+			thread::spawn(move || {
+				let msg = match ashley_platform::macos::effects::execute_effect(&effect) {
+					Ok(()) => label,
+					Err(err) => err.to_string(),
+				};
+				let _ = tx.send(LauncherMsg::ActionFeedback(msg));
+				let disks = ashley_platform::macos::disks::enumerate_ejectable_disks();
+				let _ = tx.send(LauncherMsg::DisksUpdated(disks));
+			});
+		}
+		#[cfg(not(target_os = "macos"))]
+		{
+			let _ = effect;
+			self.toast_message = Some("Disk ejection is not supported on this platform".to_owned());
 		}
 	}
 
@@ -650,7 +820,7 @@ impl TuiLauncher {
 
 		if self.view.results.is_empty() {
 			let empty_text = if self.view.query.trim().is_empty() && self.view.mode_pill.is_none() {
-				"Type a math/unit/currency expression (e.g. 5000 MiB / 50 Mbps, 100 usd in cny) or 'f ' to search files."
+				"Search apps, settings, or expressions — or type 'w ', 'f ', 'd ', 'e ' for modes."
 			} else {
 				"No matching results."
 			};
@@ -714,13 +884,23 @@ impl TuiLauncher {
 					Style::default().fg(Color::Gray),
 				));
 			}
+			if self.selected_file_path().is_some() {
+				spans.push(Span::styled("  ·  ", Style::default().fg(Color::DarkGray)));
+				spans.push(Span::styled(
+					"[Ctrl+O]",
+					Style::default()
+						.fg(Color::Cyan)
+						.add_modifier(Modifier::BOLD),
+				));
+				spans.push(Span::styled(" Edit", Style::default().fg(Color::Gray)));
+			}
 			spans.push(Span::styled(
 				"  ·  [Esc] quit",
 				Style::default().fg(Color::DarkGray),
 			));
 		} else {
 			spans.push(Span::styled(
-				"f <query> files  ·  Ctrl+K actions  ·  ↑/↓ history  ·  Esc quit",
+				"w windows  ·  f files  ·  d dict  ·  e eject  ·  Ctrl+K actions  ·  Esc quit",
 				Style::default().fg(Color::DarkGray),
 			));
 		}
@@ -1047,6 +1227,12 @@ fn render_dict_entry(entry: &DictEntry) -> Vec<Line<'static>> {
 		}
 		for (idx, sense) in group.senses.iter().enumerate() {
 			lines.push(Line::from(format!("{}. {}", idx + 1, sense.definition)));
+			for example in &sense.examples {
+				lines.push(Line::from(Span::styled(
+					format!("   “{}”", example.text),
+					Style::default().fg(Color::DarkGray),
+				)));
+			}
 		}
 	}
 	if entry.groups.is_empty()
@@ -1093,28 +1279,11 @@ fn format_bytes(bytes: u64) -> String {
 	}
 }
 
-fn load_full_config(path: &Path) -> Config {
-	load_full_config_strict(path).unwrap_or_default()
-}
-
-fn load_full_config_strict(path: &Path) -> Result<Config, String> {
-	let raw = match fs::read_to_string(path) {
-		Ok(raw) => raw,
-		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
-		Err(err) => return Err(err.to_string()),
-	};
-	let mut cfg = toml::from_str::<Config>(&raw).map_err(|err| err.to_string())?;
-	cfg.normalize();
-	Ok(cfg)
-}
-
 fn ensure_config_file_exists(path: &Path, config: &Config) -> Result<(), String> {
 	if path.exists() {
 		return Ok(());
 	}
-	let body = toml::to_string_pretty(config)
-		.map_err(|err| format!("failed to serialize default config: {err}"))?;
-	ashley_store::write_atomic(path, body.as_bytes()).map_err(|err| err.to_string())
+	storage::save_config_to(path, config).map_err(|err| err.to_string())
 }
 
 /// Synchronizes pausing/resuming the background terminal event reader so interactive
@@ -1180,39 +1349,6 @@ impl InputReaderGate {
 	}
 }
 
-fn open_frecency_journal(data_dir: &Path) -> Result<FrecencyJournal, ashley_store::StoreError> {
-	let mut journal = JournalStore::open(
-		data_dir.join(FRECENCY_JOURNAL_DIR),
-		FrecencyStore::apply_event,
-		JournalOptions::default(),
-	)?;
-	let legacy_path = data_dir.join(LEGACY_FRECENCY_FILE);
-	if journal.generation() == 0
-		&& journal.event_count() == 0
-		&& let Ok(Some(legacy)) = ashley_store::read_json::<FrecencyStore>(&legacy_path)
-	{
-		let _ = journal.seed_if_empty(legacy)?;
-	}
-	Ok(journal)
-}
-
-fn open_history_journal(data_dir: &Path) -> Result<HistoryJournal, ashley_store::StoreError> {
-	let mut journal = JournalStore::open(
-		data_dir.join(HISTORY_JOURNAL_DIR),
-		HistoryStore::apply_event,
-		JournalOptions::default(),
-	)?;
-	let legacy_path = data_dir.join(LEGACY_HISTORY_FILE);
-	if journal.generation() == 0
-		&& journal.event_count() == 0
-		&& let Ok(Some(mut legacy)) = ashley_store::read_json::<HistoryStore>(&legacy_path)
-	{
-		legacy.retain_files(|f| Path::new(&f.path).exists());
-		let _ = journal.seed_if_empty(legacy)?;
-	}
-	Ok(journal)
-}
-
 pub(crate) fn run() -> Result<ExitCode, String> {
 	if !io::stdin().is_terminal() {
 		return Err(
@@ -1226,6 +1362,8 @@ pub(crate) fn run() -> Result<ExitCode, String> {
 	let now_secs = exchange_rates::now_unix_secs();
 
 	let mut launcher = TuiLauncher::open(data_dir.as_deref(), tx.clone(), now_secs);
+	launcher.spawn_platform_discovery();
+
 	let mut terminal = TuiTerminal::enter()?;
 	let input_gate = InputReaderGate::new();
 
@@ -1264,23 +1402,29 @@ pub(crate) fn run() -> Result<ExitCode, String> {
 			};
 			let now = exchange_rates::now_unix_secs();
 			process_message(&mut launcher, first, now)?;
-			while !launcher.should_exit && launcher.pending_editor_path.is_none() {
+			while !launcher.should_exit && launcher.pending_editor.is_none() {
 				let Ok(next) = rx.try_recv() else {
 					break;
 				};
 				process_message(&mut launcher, next, now)?;
 			}
 
-			if let Some(config_path) = launcher.pending_editor_path.take() {
+			if let Some(pending) = launcher.pending_editor.take() {
+				let target_path = match &pending {
+					PendingEditor::Config(p) | PendingEditor::File(p) => p.clone(),
+				};
 				input_gate.pause();
 				terminal.restore();
-				let editor_result = effects::run_editor_on_file(&config_path);
+				let editor_result = effects::run_editor_on_file(&target_path);
 				terminal = TuiTerminal::enter()?;
 				input_gate.resume();
 
-				match editor_result {
-					Ok(_) => launcher.reload_config_from_disk(&config_path),
-					Err(err) => launcher.toast_message = Some(err),
+				match (pending, editor_result) {
+					(PendingEditor::Config(path), Ok(_)) => launcher.reload_config_from_disk(&path),
+					(PendingEditor::File(path), Ok(_)) => {
+						launcher.toast_message = Some(format!("Edited {}", path.display()));
+					}
+					(_, Err(err)) => launcher.toast_message = Some(err),
 				}
 			}
 
@@ -1308,6 +1452,44 @@ fn process_message(
 		LauncherMsg::Terminal(Event::Paste(text)) => launcher.handle_paste(&text, now_secs),
 		LauncherMsg::Terminal(Event::Resize(_, _)) | LauncherMsg::Terminal(_) => {}
 		LauncherMsg::TerminalError(err) => return Err(format!("terminal input error: {err}")),
+		#[cfg(target_os = "macos")]
+		LauncherMsg::AppsUpdated(items) => {
+			launcher.dispatch(InputEvent::AppsUpdated { items, now_secs }, now_secs);
+		}
+		#[cfg(target_os = "macos")]
+		LauncherMsg::SystemSettingsUpdated(items) => {
+			launcher.dispatch(
+				InputEvent::SystemSettingsUpdated { items, now_secs },
+				now_secs,
+			);
+		}
+		#[cfg(target_os = "macos")]
+		LauncherMsg::WindowsUpdated(items) => {
+			launcher.dispatch(InputEvent::WindowsUpdated { items, now_secs }, now_secs);
+		}
+		#[cfg(target_os = "macos")]
+		LauncherMsg::DisksUpdated(items) => {
+			launcher.dispatch(InputEvent::DisksUpdated { items, now_secs }, now_secs);
+		}
+		#[cfg(target_os = "macos")]
+		LauncherMsg::DictionaryResults {
+			request_id,
+			entries,
+			error,
+		} => {
+			launcher.dispatch(
+				InputEvent::DictionaryResults {
+					request_id,
+					entries,
+					error,
+				},
+				now_secs,
+			);
+		}
+		#[cfg(target_os = "macos")]
+		LauncherMsg::ActionFeedback(msg) => {
+			launcher.toast_message = Some(msg);
+		}
 		LauncherMsg::FileSearchResults { request_id, items } => {
 			launcher.dispatch(
 				InputEvent::FileSearchResults {
@@ -1351,6 +1533,7 @@ fn process_message(
 
 #[cfg(test)]
 mod tests {
+	use std::fs;
 	use std::sync::atomic::{AtomicU64, Ordering};
 
 	use ashley_core::ModeId;
@@ -1397,7 +1580,7 @@ mod tests {
 		launcher.handle_key(key(KeyCode::Esc), now);
 		assert!(launcher.should_exit);
 
-		let reopened = open_history_journal(&dir).unwrap();
+		let reopened = storage::open_history_journal_in(&dir).unwrap();
 		assert_eq!(reopened.state().queries(), &["1 + 2 * 3"]);
 
 		let _ = fs::remove_dir_all(&dir);
@@ -1417,7 +1600,10 @@ mod tests {
 
 		// TUI stays alive, writes default config.toml, and schedules editor suspension.
 		assert!(!launcher.should_exit);
-		let config_path = launcher.pending_editor_path.take().unwrap();
+		let config_path = match launcher.pending_editor.take() {
+			Some(PendingEditor::Config(path)) => path,
+			_ => panic!("expected PendingEditor::Config"),
+		};
 		assert_eq!(config_path, dir.join("config.toml"));
 		assert!(config_path.exists());
 
