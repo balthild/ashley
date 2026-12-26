@@ -318,9 +318,13 @@ pub struct FileSearchRequest {
 
 /// Walks configured roots and returns candidate file [`IndexRecord`] entries.
 ///
-/// ASCII queries pre-filter ASCII filenames by case-insensitive subsequence
-/// while retaining non-ASCII (for example, Chinese) filenames so `ashley-core`
-/// can apply full pinyin matching on the returned candidate pool.
+/// Single-term queries pre-filter only against each entry's own filename so
+/// matching a folder name does not flood results with every descendant file.
+/// Multi-term queries also collect directory-assisted candidates (matching
+/// against the entry's relative parent directory) into a separate bounded
+/// secondary bucket that cannot prematurely terminate traversal for direct
+/// filename matches. Non-ASCII names and directories are retained for ASCII
+/// queries so `ashley-core` can apply full pinyin matching.
 pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 	let trimmed = request.query.trim();
 	if trimmed.is_empty() || request.limit == 0 {
@@ -328,10 +332,12 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 	}
 
 	let candidate_cap = request.limit.saturating_mul(16).max(200);
+	let path_cap = (candidate_cap / 2).max(64);
 	let query_tokens: Vec<String> = trimmed
 		.split_whitespace()
 		.map(|t| t.to_lowercase())
 		.collect();
+	let multi_term = query_tokens.len() >= 2;
 	let query_is_ascii = query_tokens.iter().all(|t| t.is_ascii());
 	let include_hidden = trimmed.starts_with('.');
 	let excluded: Vec<String> = request
@@ -343,10 +349,11 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 
 	let home = current_home_dir();
 	let mut visited = 0usize;
-	let mut candidates = Vec::new();
+	let mut name_matches = Vec::new();
+	let mut path_matches = Vec::new();
 
 	for raw_root in &request.paths {
-		if visited >= MAX_VISITED_ENTRIES || candidates.len() >= candidate_cap {
+		if visited >= MAX_VISITED_ENTRIES || name_matches.len() >= candidate_cap {
 			break;
 		}
 		let root = expand_tilde_with(raw_root, home.as_deref());
@@ -387,7 +394,7 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 				continue;
 			}
 			visited += 1;
-			if visited > MAX_VISITED_ENTRIES || candidates.len() >= candidate_cap {
+			if visited > MAX_VISITED_ENTRIES || name_matches.len() >= candidate_cap {
 				break;
 			}
 
@@ -396,21 +403,74 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 				continue;
 			};
 
-			if !passes_prefilter(file_name, &query_tokens, query_is_ascii) {
-				continue;
-			}
+			let bucket = if multi_term {
+				let relative_dir = searchable_parent_dir(path, &root, home.as_deref());
+				classify_multi_term_prefilter(
+					file_name,
+					relative_dir.as_deref(),
+					&query_tokens,
+					query_is_ascii,
+				)
+			} else if passes_name_prefilter(file_name, &query_tokens, query_is_ascii) {
+				PrefilterBucket::NameOnly
+			} else {
+				PrefilterBucket::None
+			};
 
-			let meta = walk_entry_metadata(&entry, path);
-			candidates.push(path_to_record_with_metadata(
-				path,
-				file_name,
-				home.as_deref(),
-				meta,
-			));
+			match bucket {
+				PrefilterBucket::None => continue,
+				PrefilterBucket::NameOnly => {
+					let meta = walk_entry_metadata(&entry, path);
+					name_matches.push(path_to_record_with_metadata(
+						path,
+						file_name,
+						home.as_deref(),
+						meta,
+					));
+				}
+				PrefilterBucket::WithDir => {
+					if path_matches.len() >= path_cap {
+						continue;
+					}
+					let meta = walk_entry_metadata(&entry, path);
+					path_matches.push(path_to_record_with_metadata(
+						path,
+						file_name,
+						home.as_deref(),
+						meta,
+					));
+				}
+			}
 		}
 	}
 
-	candidates
+	name_matches.extend(path_matches);
+	name_matches
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrefilterBucket {
+	None,
+	NameOnly,
+	WithDir,
+}
+
+fn searchable_parent_dir(path: &Path, root: &Path, home: Option<&Path>) -> Option<String> {
+	let parent = path.parent()?;
+	if let Some(home_dir) = home
+		&& let Ok(rel) = parent.strip_prefix(home_dir)
+	{
+		let text = rel.to_string_lossy();
+		return (!text.is_empty()).then(|| text.into_owned());
+	}
+
+	let base = root.parent().unwrap_or(root);
+	let rel = parent
+		.strip_prefix(base)
+		.ok()
+		.or_else(|| parent.strip_prefix(root).ok())?;
+	let text = rel.to_string_lossy();
+	(!text.is_empty()).then(|| text.into_owned())
 }
 
 fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
@@ -427,22 +487,47 @@ fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
 	PathBuf::from(raw)
 }
 
-fn passes_prefilter(file_name: &str, query_tokens: &[String], query_is_ascii: bool) -> bool {
-	if query_is_ascii {
-		// Always pass non-ASCII filenames when the query is ASCII so pinyin matching
-		// in `ashley-core` can evaluate Han characters without dropping them here.
-		if !file_name.is_ascii() {
-			return true;
-		}
-		let name_bytes = file_name.as_bytes();
-		return query_tokens
-			.iter()
-			.all(|tok| is_ascii_subsequence_ignore_case(tok.as_bytes(), name_bytes));
-	}
-
+fn passes_name_prefilter(file_name: &str, query_tokens: &[String], query_is_ascii: bool) -> bool {
 	query_tokens
 		.iter()
-		.all(|tok| is_subsequence_ignore_case(tok, file_name))
+		.all(|tok| token_matches_text(tok, file_name, query_is_ascii))
+}
+
+fn classify_multi_term_prefilter(
+	file_name: &str,
+	relative_dir: Option<&str>,
+	query_tokens: &[String],
+	query_is_ascii: bool,
+) -> PrefilterBucket {
+	if passes_name_prefilter(file_name, query_tokens, query_is_ascii) {
+		return PrefilterBucket::NameOnly;
+	}
+
+	let Some(dir) = relative_dir else {
+		return PrefilterBucket::None;
+	};
+
+	if query_tokens.iter().all(|tok| {
+		token_matches_text(tok, file_name, query_is_ascii)
+			|| token_matches_text(tok, dir, query_is_ascii)
+	}) {
+		PrefilterBucket::WithDir
+	} else {
+		PrefilterBucket::None
+	}
+}
+
+fn token_matches_text(lower_token: &str, text: &str, query_is_ascii: bool) -> bool {
+	if query_is_ascii {
+		// Always pass non-ASCII text when the query is ASCII so pinyin matching
+		// in `ashley-core` can evaluate Han characters without dropping them here.
+		if !text.is_ascii() {
+			return true;
+		}
+		return is_ascii_subsequence_ignore_case(lower_token.as_bytes(), text.as_bytes());
+	}
+
+	is_subsequence_ignore_case(lower_token, text)
 }
 
 fn is_ascii_subsequence_ignore_case(lower_needle: &[u8], haystack: &[u8]) -> bool {
@@ -601,6 +686,45 @@ mod tests {
 		assert!(titles.contains(&"设计文档.md"));
 		// Files matching only via a parent directory name are excluded.
 		assert!(!titles.contains(&"notes.txt"));
+
+		// Multi-term queries allow combining parent directory and filename terms.
+		let multi = search_files(&FileSearchRequest {
+			query: "alpha notes".into(),
+			paths: vec![root.to_string_lossy().into_owned()],
+			excluded_paths: Vec::new(),
+			limit: 10,
+		});
+		let multi_titles: Vec<&str> = multi.iter().map(|r| r.title.as_str()).collect();
+		assert!(multi_titles.contains(&"notes.txt"));
+		assert!(!multi_titles.contains(&"AlphaReport.md"));
+
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn multi_term_dir_matches_do_not_starve_filename_matches() {
+		let root = unique_temp_dir("bucket");
+		let crowded = root.join("aa_2026_reports");
+		let target_dir = root.join("zz_downloads");
+		std::fs::create_dir_all(&crowded).unwrap();
+		std::fs::create_dir_all(&target_dir).unwrap();
+
+		// Create more directory-only matches than the secondary path bucket cap.
+		for i in 0..150 {
+			std::fs::write(crowded.join(format!("item_{i:03}.txt")), "hi").unwrap();
+		}
+		std::fs::write(target_dir.join("2026_report.pdf"), "hi").unwrap();
+
+		let results = search_files(&FileSearchRequest {
+			query: "2026 report".into(),
+			paths: vec![root.to_string_lossy().into_owned()],
+			excluded_paths: Vec::new(),
+			limit: 10,
+		});
+		assert!(
+			results.iter().any(|r| r.title == "2026_report.pdf"),
+			"filename match must not be starved by directory-assisted matches"
+		);
 
 		let _ = std::fs::remove_dir_all(&root);
 	}

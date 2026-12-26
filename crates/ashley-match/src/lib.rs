@@ -10,4 +10,7 @@ pub mod pinyin;
 pub mod score;
 
 pub use pinyin::{FuzzyPinyin, GraphNode, NodeKind, Syllable, TextGraph, syllables_for_char};
-pub use score::{AliasMatch, MatchConfig, MatchProfile, MatchResult, Matcher};
+pub use score::{
+	AliasMatch, FIELD_WEIGHT_FULL, FieldMatch, MatchConfig, MatchField, MatchProfile, MatchResult,
+	Matcher, MultiFieldMatch,
+};

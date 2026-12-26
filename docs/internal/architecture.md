@@ -88,14 +88,18 @@ ashley-store ───────────┘
   activation highlights the last window, and confirmation optimistically advances focus MRU for
   rapid blind switching.
 - **File search and path navigation**: In `ModeId::FileSearch`, normal queries dispatch scoped
-  recursive search (`Effect::SearchFiles`), whereas queries starting with `/` or `~` (`~` and
-  `~/...` expanded against the home directory) switch to direct filesystem path matching
-  (`Effect::MatchFilePath` / `InputEvent::FilePathResults`). Existing directories (and symlinks to
-  directories) list their contents (`Directory`), existing files and non-directory symlinks return
-  that entry (`File`), and nonexistent paths prefix-match entries in their parent directory
-  (`Prefix`, including trailing `/.` for dotfiles). Pressing `Tab` (`InputEvent::CompleteSelection`)
-  fills the selected entry's path for `Directory` and `Prefix` results, preserving `~` prefix
-  formatting and appending `/` for directories.
+  recursive search (`Effect::SearchFiles`). Single-term queries pre-filter and rank against entry
+  names only so matching a directory name does not flood results with descendant files, whereas
+  multi-term queries also match against each entry's shortened relative parent directory in a
+  separate secondary pre-filter bucket (so directory hits cannot starve filename hits) and rank
+  parent-directory matches at a lower field weight than filename matches. Queries starting with `/`
+  or `~` (`~` and `~/...` expanded against the home directory) switch to direct filesystem path
+  matching (`Effect::MatchFilePath` / `InputEvent::FilePathResults`). Existing directories (and
+  symlinks to directories) list their contents (`Directory`), existing files and non-directory
+  symlinks return that entry (`File`), and nonexistent paths prefix-match entries in their parent
+  directory (`Prefix`, including trailing `/.` for dotfiles). Pressing `Tab`
+  (`InputEvent::CompleteSelection`) fills the selected entry's path for `Directory` and `Prefix`
+  results, preserving `~` prefix formatting and appending `/` for directories.
 - **Disk ejection**: Entering `ModeId::Eject` emits `Effect::RefreshDisks` and lists or searches
   mounted removable drives, external disks, and virtual disk images without a split detail pane.
   When no ejectable volumes are mounted, `ViewState` stays in `WindowTier::Compact` and overrides
@@ -155,11 +159,16 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
   contiguous full-pinyin prefixes and consecutive initials rank highest, mixed Han/Latin queries and
   optional fuzzy sounds are supported, mid-syllable splits and runs of more than four consecutive
   internal character skips are rejected, and scattered skips are penalized.
-- **Latin scoring and alias highlight selection**: `nucleo-matcher` scores candidates and aliases on
-  a calibrated scale alongside the pinyin scorer. Each item keeps the highest score across its
-  primary title and aliases, prefers primary-title highlights when they cover the same
-  case-insensitive text as a winning alias, and suppresses `ResultRow.matched_alias` in
-  `ashley-core` when it duplicates `subtitle`.
+- **Multi-term AND scoring and cross-field alias selection**: Whitespace splits a query into
+  independent literal fuzzy terms evaluated with unordered AND semantics. Each term takes its best
+  score across `nucleo-matcher` (using literal `AtomKind::Fuzzy` atoms rather than fzf operator
+  syntax) and the pinyin DP scorer on a calibrated scale; within a field, term scores sum with an
+  in-order bonus, an overlap penalty, and a single merged coverage adjustment.
+  `Matcher::match_fields` evaluates weighted fields with cross-field AND (so queries like `"zed
+  ashley"` can match a window's app alias and title together) while granting a single-field cohesion
+  bonus to full-weight fields. When a single secondary alias wins, `ashley-core` prefers
+  primary-title highlights if they cover the same case-insensitive text, and suppresses
+  `ResultRow.matched_alias` when it duplicates `subtitle`.
 - **Transparent frecency**: Local selection frequency and recency break ties deterministically with
   no hidden suggestion feeds. Non-empty queries combine a low-cap global frecency bonus with a
   higher-cap query-affinity bonus (exact match or shared prefix of at least two characters against

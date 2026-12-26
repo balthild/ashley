@@ -7,7 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use ashley_match::{MatchConfig, MatchProfile, Matcher, TextGraph};
+use ashley_match::{
+	FIELD_WEIGHT_FULL, MatchConfig, MatchField, MatchProfile, Matcher, MultiFieldMatch, TextGraph,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::event::WindowFocusUpdate;
@@ -762,6 +764,12 @@ impl SearchIndex {
 	}
 
 	/// Ranks an externally supplied list of file records for `query` using the path profile.
+	///
+	/// Single-term queries match only the entry name (and explicit aliases) so folder
+	/// names do not flood results with every descendant file. Multi-term queries also
+	/// include the shortened parent directory at a lower weight (`FILE_DIR_FIELD_WEIGHT`)
+	/// so queries like `"2026 report"` can combine folder and filename terms while still
+	/// ranking filename hits first.
 	pub fn rank_files(
 		query: &str,
 		files: &[IndexRecord],
@@ -791,13 +799,15 @@ impl SearchIndex {
 			let mut matcher = Matcher::new(match_config);
 			let normalized_query = normalize_frecency_query(trimmed);
 			let normalized_query_chars = normalized_query.chars().count();
+			let include_dir_field = trimmed.split_whitespace().nth(1).is_some();
 			for record in files {
-				if let Some(candidate) = score_uncompiled_record(
+				if let Some(candidate) = score_file_record(
 					&mut matcher,
 					trimmed,
 					&normalized_query,
 					normalized_query_chars,
 					record,
+					include_dir_field,
 					frecency,
 					now_secs,
 				) {
@@ -992,6 +1002,22 @@ fn search_compiled_slice(
 		.collect()
 }
 
+/// Relative score weight (in percent) applied to parent directory paths during
+/// multi-term file search so filename matches consistently outrank folder-only hits.
+const FILE_DIR_FIELD_WEIGHT: u32 = 55;
+
+fn searchable_file_dir(record: &IndexRecord) -> Option<&str> {
+	let raw = record.subtitle.as_deref()?.trim();
+	if raw.is_empty() || raw == "~" || raw == "/" {
+		return None;
+	}
+	let stripped = raw
+		.strip_prefix("~/")
+		.or_else(|| raw.strip_prefix("~\\"))
+		.unwrap_or_else(|| raw.trim_start_matches(['/', '\\']));
+	(!stripped.is_empty()).then_some(stripped)
+}
+
 fn score_compiled_record<'a>(
 	matcher: &mut Matcher,
 	query: &str,
@@ -1001,105 +1027,148 @@ fn score_compiled_record<'a>(
 	frecency: &FrecencyStore,
 	now_secs: u64,
 ) -> Option<ScoredCandidate<'a>> {
-	score_record_aliases(
-		&compiled.record,
-		normalized_query,
-		normalized_query_chars,
-		frecency,
-		now_secs,
-		|idx, text| matcher.match_compiled(query, text, &compiled.alias_graphs[idx]),
-	)
-}
+	let record = &compiled.record;
+	let mut fields = Vec::with_capacity(1 + record.aliases.len());
+	fields.push(MatchField {
+		text: record.title.as_str(),
+		graph: Some(&compiled.alias_graphs[0]),
+		weight: FIELD_WEIGHT_FULL,
+	});
+	for (idx, alias) in record.aliases.iter().enumerate() {
+		fields.push(MatchField {
+			text: alias.as_str(),
+			graph: Some(&compiled.alias_graphs[idx + 1]),
+			weight: FIELD_WEIGHT_FULL,
+		});
+	}
 
-fn score_uncompiled_record<'a>(
-	matcher: &mut Matcher,
-	query: &str,
-	normalized_query: &str,
-	normalized_query_chars: usize,
-	record: &'a IndexRecord,
-	frecency: &FrecencyStore,
-	now_secs: u64,
-) -> Option<ScoredCandidate<'a>> {
-	score_record_aliases(
+	let matched = matcher.match_fields(query, &fields)?;
+	Some(build_scored_candidate(
 		record,
 		normalized_query,
 		normalized_query_chars,
 		frecency,
 		now_secs,
-		|_idx, text| matcher.match_text(query, text),
-	)
+		matched,
+	))
 }
 
-fn score_record_aliases<'a, F>(
+#[allow(clippy::too_many_arguments)]
+fn score_file_record<'a>(
+	matcher: &mut Matcher,
+	query: &str,
+	normalized_query: &str,
+	normalized_query_chars: usize,
+	record: &'a IndexRecord,
+	include_dir_field: bool,
+	frecency: &FrecencyStore,
+	now_secs: u64,
+) -> Option<ScoredCandidate<'a>> {
+	let extra_dir = include_dir_field
+		.then(|| searchable_file_dir(record))
+		.flatten();
+	let mut fields = Vec::with_capacity(1 + record.aliases.len() + usize::from(extra_dir.is_some()));
+	fields.push(MatchField {
+		text: record.title.as_str(),
+		graph: None,
+		weight: FIELD_WEIGHT_FULL,
+	});
+	for alias in &record.aliases {
+		fields.push(MatchField {
+			text: alias.as_str(),
+			graph: None,
+			weight: FIELD_WEIGHT_FULL,
+		});
+	}
+	if let Some(dir_text) = extra_dir {
+		fields.push(MatchField {
+			text: dir_text,
+			graph: None,
+			weight: FILE_DIR_FIELD_WEIGHT,
+		});
+	}
+
+	let matched = matcher.match_fields(query, &fields)?;
+	Some(build_scored_candidate(
+		record,
+		normalized_query,
+		normalized_query_chars,
+		frecency,
+		now_secs,
+		matched,
+	))
+}
+
+fn build_scored_candidate<'a>(
 	record: &'a IndexRecord,
 	normalized_query: &str,
 	normalized_query_chars: usize,
 	frecency: &FrecencyStore,
 	now_secs: u64,
-	mut match_alias: F,
-) -> Option<ScoredCandidate<'a>>
-where
-	F: FnMut(usize, &str) -> Option<ashley_match::MatchResult>,
-{
-	let mut title_spans: Option<Vec<Range<usize>>> = None;
-	let mut best_alias_idx: Option<usize> = None;
-	let mut best_score = 0u32;
-	let mut best_spans: Vec<Range<usize>> = Vec::new();
-
-	let total_aliases = 1 + record.aliases.len();
-	for idx in 0..total_aliases {
-		let text = if idx == 0 {
-			record.title.as_str()
-		} else {
-			record.aliases[idx - 1].as_str()
-		};
-		if let Some(matched) = match_alias(idx, text) {
-			let is_better = best_alias_idx.is_none() || matched.score > best_score;
-			if idx == 0 {
-				if is_better {
-					best_alias_idx = Some(0);
-					best_score = matched.score;
-				}
-				title_spans = Some(matched.spans);
-			} else if is_better {
-				best_alias_idx = Some(idx);
-				best_score = matched.score;
-				best_spans = matched.spans;
-			}
-		}
-	}
-
-	let alias_idx = best_alias_idx?;
+	matched: MultiFieldMatch,
+) -> ScoredCandidate<'a> {
 	let bonus = frecency.query_bonus_normalized(
 		&record.id,
 		normalized_query,
 		normalized_query_chars,
 		now_secs,
 	);
+	let alias_count = record.aliases.len();
 
-	// Keep the highest score across title and aliases for ranking. When a secondary
-	// alias outscores the primary title, still highlight the primary title if both
-	// matched the same characters (case-insensitively).
-	let (title_spans, matched_alias, alias_spans) = if alias_idx == 0 {
-		(title_spans.unwrap_or_default(), None, Vec::new())
-	} else {
-		let alias_text = record.aliases[alias_idx - 1].as_str();
-		if let Some(spans) = title_spans
-			&& highlights_match_same_text(&record.title, &spans, alias_text, &best_spans)
-		{
-			(spans, None, Vec::new())
+	let (title_spans, matched_alias, alias_spans) =
+		if let Some(single_idx) = matched.single_field_index {
+			let best_spans = matched
+				.fields
+				.into_iter()
+				.next()
+				.map(|f| f.spans)
+				.unwrap_or_default();
+			if single_idx == 0 {
+				(best_spans, None, Vec::new())
+			} else if single_idx <= alias_count {
+				let alias_text = record.aliases[single_idx - 1].as_str();
+				if let Some(p_spans) = matched.primary_full_spans
+					&& highlights_match_same_text(&record.title, &p_spans, alias_text, &best_spans)
+				{
+					(p_spans, None, Vec::new())
+				} else {
+					(Vec::new(), Some(alias_text), best_spans)
+				}
+			} else {
+				// Matched only via an auxiliary field (such as a file's parent directory already shown in subtitle).
+				(Vec::new(), None, Vec::new())
+			}
 		} else {
-			(Vec::new(), Some(alias_text), best_spans)
-		}
-	};
+			let mut title_spans = Vec::new();
+			let mut best_alias: Option<(usize, u32, Vec<Range<usize>>)> = None;
 
-	Some(ScoredCandidate {
+			for field in matched.fields {
+				if field.field_index == 0 {
+					title_spans = field.spans;
+				} else if field.field_index <= alias_count {
+					let is_better = best_alias
+						.as_ref()
+						.is_none_or(|(_, current_score, _)| field.score > *current_score);
+					if is_better {
+						best_alias = Some((field.field_index, field.score, field.spans));
+					}
+				}
+			}
+
+			let (matched_alias, alias_spans) = match best_alias {
+				Some((idx, _, spans)) => (Some(record.aliases[idx - 1].as_str()), spans),
+				None => (None, Vec::new()),
+			};
+			(title_spans, matched_alias, alias_spans)
+		};
+
+	ScoredCandidate {
 		record,
-		score: best_score.saturating_add(bonus),
+		score: matched.score.saturating_add(bonus),
 		title_spans,
 		matched_alias,
 		alias_spans,
-	})
+	}
 }
 
 /// Returns `true` when `title` and `alias` highlight the same case-insensitive
@@ -1784,5 +1853,151 @@ mod tests {
 		// Empty live set prunes all windows.
 		assert!(index.prune_windows(&mut []));
 		assert!(index.windows.is_empty());
+	}
+
+	#[test]
+	fn cross_field_multi_term_matches_window_title_and_app_alias() {
+		let mut index = SearchIndex::new();
+		index.set_windows(vec![
+			sample_window(1, "README.md — ashley", "Zed"),
+			sample_window(2, "README.md — notes", "Zed"),
+			sample_window(3, "ashley — Pull Requests", "Google Chrome"),
+		]);
+
+		let frec = FrecencyStore::new();
+		let hits = index.search_windows("zed ashley", MatchConfig::default(), &frec, 1_000, 10);
+		assert_eq!(hits.len(), 1);
+		assert_eq!(hits[0].record.id, "win:1");
+		assert_eq!(
+			hits[0]
+				.title_spans
+				.iter()
+				.map(|r| &hits[0].record.title[r.clone()])
+				.collect::<Vec<_>>(),
+			vec!["ashley"]
+		);
+		assert_eq!(hits[0].matched_alias.as_deref(), Some("Zed"));
+		assert_eq!(
+			hits[0]
+				.alias_spans
+				.iter()
+				.map(|r| &"Zed"[r.clone()])
+				.collect::<Vec<_>>(),
+			vec!["Zed"]
+		);
+
+		// Reversed order works identically.
+		let reversed = index.search_windows("ashley zed", MatchConfig::default(), &frec, 1_000, 10);
+		assert_eq!(reversed.len(), 1);
+		assert_eq!(reversed[0].record.id, "win:1");
+	}
+
+	#[test]
+	fn rank_files_uses_filename_only_for_single_term_and_weights_dir_for_multi_term() {
+		let files = vec![
+			IndexRecord {
+				id: "file:/Users/alice/Downloads/2026_report.pdf".into(),
+				kind: ItemKind::File,
+				title: "2026_report.pdf".into(),
+				subtitle: Some("~/Downloads".into()),
+				aliases: Vec::new(),
+				icon_key: "file:/Users/alice/Downloads/2026_report.pdf".into(),
+				payload: ItemPayload::File {
+					path: "/Users/alice/Downloads/2026_report.pdf".into(),
+					is_dir: false,
+					size_bytes: Some(128),
+					modified_unix_secs: None,
+				},
+			},
+			IndexRecord {
+				id: "file:/Users/alice/Documents/2026/report.pdf".into(),
+				kind: ItemKind::File,
+				title: "report.pdf".into(),
+				subtitle: Some("~/Documents/2026".into()),
+				aliases: Vec::new(),
+				icon_key: "file:/Users/alice/Documents/2026/report.pdf".into(),
+				payload: ItemPayload::File {
+					path: "/Users/alice/Documents/2026/report.pdf".into(),
+					is_dir: false,
+					size_bytes: Some(128),
+					modified_unix_secs: None,
+				},
+			},
+			IndexRecord {
+				id: "file:/Users/alice/Documents/2026/budget.xlsx".into(),
+				kind: ItemKind::File,
+				title: "budget.xlsx".into(),
+				subtitle: Some("~/Documents/2026".into()),
+				aliases: Vec::new(),
+				icon_key: "file:/Users/alice/Documents/2026/budget.xlsx".into(),
+				payload: ItemPayload::File {
+					path: "/Users/alice/Documents/2026/budget.xlsx".into(),
+					is_dir: false,
+					size_bytes: Some(128),
+					modified_unix_secs: None,
+				},
+			},
+			IndexRecord {
+				id: "file:/Users/alice/Documents/2026".into(),
+				kind: ItemKind::File,
+				title: "2026".into(),
+				subtitle: Some("~/Documents".into()),
+				aliases: Vec::new(),
+				icon_key: "file:/Users/alice/Documents/2026".into(),
+				payload: ItemPayload::File {
+					path: "/Users/alice/Documents/2026".into(),
+					is_dir: true,
+					size_bytes: None,
+					modified_unix_secs: None,
+				},
+			},
+		];
+
+		let frec = FrecencyStore::new();
+
+		// Single-term query (A1): matches entry names only, never pulls in children via parent dir.
+		let single = SearchIndex::rank_files(
+			"documents",
+			&files,
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+		);
+		assert!(single.is_empty());
+
+		// Multi-term query: filename-both > filename+dir, and never surfaces dir as a matched_alias chip.
+		let multi = SearchIndex::rank_files(
+			"2026 report",
+			&files,
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+		);
+		let multi_titles: Vec<&str> = multi.iter().map(|h| h.record.title.as_str()).collect();
+		assert_eq!(multi_titles, vec!["2026_report.pdf", "report.pdf"]);
+		assert_eq!(multi[1].matched_alias, None);
+		assert_eq!(
+			multi[1]
+				.title_spans
+				.iter()
+				.map(|r| &multi[1].record.title[r.clone()])
+				.collect::<Vec<_>>(),
+			vec!["report"]
+		);
+
+		// Multi-term folder query: the folder entry itself (`title = "2026"`, `dir = "Documents"`)
+		// outranks child files that only match via their parent directory.
+		let folder_hits = SearchIndex::rank_files(
+			"documents 2026",
+			&files,
+			MatchConfig::default(),
+			&frec,
+			1_000,
+			10,
+		);
+		assert_eq!(folder_hits[0].record.title, "2026");
+		assert!(folder_hits.iter().any(|h| h.record.title == "budget.xlsx"));
 	}
 }

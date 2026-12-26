@@ -6,10 +6,13 @@
 
 use std::ops::Range;
 
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::pattern::{Atom, AtomKind, CaseMatching, Normalization};
 use nucleo_matcher::{Config as NucleoConfig, Matcher as NucleoMatcher, Utf32Str};
 
 use crate::pinyin::{FuzzyPinyin, NodeKind, SyllableMatchKind, TextGraph, syllable_transitions};
+
+/// Full weight scale (`1.0x`) for [`MatchField::weight`].
+pub const FIELD_WEIGHT_FULL: u32 = 100;
 
 /// Target domain tuning for Latin fuzzy matching.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,16 +53,69 @@ pub struct AliasMatch {
 	pub spans: Vec<Range<usize>>,
 }
 
+/// One searchable field belonging to a multi-field candidate record.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchField<'a> {
+	/// Raw candidate text for this field.
+	pub text: &'a str,
+	/// Optional precompiled syllable graph for `text`.
+	///
+	/// When `None`, [`Matcher::match_fields`] compiles a temporary graph on demand.
+	pub graph: Option<&'a TextGraph>,
+	/// Relative score weight in percent (`100` = [`FIELD_WEIGHT_FULL`], `55` = `0.55x`).
+	pub weight: u32,
+}
+
+/// Highlight spans and weighted score contributed by a single matched field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldMatch {
+	/// Index into the input `fields` slice passed to [`Matcher::match_fields`].
+	pub field_index: usize,
+	/// Weighted score contributed by terms matched on this field.
+	pub score: u32,
+	/// Merged, non-overlapping UTF-8 byte ranges in this field's text.
+	pub spans: Vec<Range<usize>>,
+}
+
+/// Result of matching a (possibly multi-term) query across multiple fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiFieldMatch {
+	/// Combined ranking score across all matched terms.
+	pub score: u32,
+	/// Winning field index when all query terms matched within one field, or `None`
+	/// when terms were satisfied across multiple fields.
+	pub single_field_index: Option<usize>,
+	/// Highlight spans on field `0` when field `0` independently matched every query term.
+	///
+	/// Lets callers prefer primary-title highlights when a secondary alias outscores
+	/// field `0` while highlighting the exact same text.
+	pub primary_full_spans: Option<Vec<Range<usize>>>,
+	/// Per-field highlight spans for every field participating in the winning match,
+	/// ordered by `field_index`.
+	pub fields: Vec<FieldMatch>,
+}
+
+struct CachedTerm {
+	atom: Atom,
+	normalized_pinyin: String,
+}
+
 struct CachedQuery {
 	trimmed: String,
-	pattern: Pattern,
-	normalized_pinyin: String,
+	terms: Vec<CachedTerm>,
+}
+
+#[derive(Debug, Clone)]
+struct TermHit {
+	score: i32,
+	spans: Vec<Range<usize>>,
+	used_pinyin: bool,
 }
 
 /// Reusable bilingual fuzzy matcher.
 ///
 /// Holds reusable scratch buffers for `nucleo-matcher`, pinyin DP evaluation,
-/// and the compiled pattern for the active query so callers can score thousands
+/// and the compiled atoms for the active query so callers can score thousands
 /// of index records without per-item query reparsing or DP allocations.
 pub struct Matcher {
 	config: MatchConfig,
@@ -96,6 +152,7 @@ impl Matcher {
 
 	/// Matches `query` against a single candidate string.
 	///
+	/// Whitespace-separated terms are evaluated with AND semantics in any order.
 	/// Empty/whitespace queries return `Some(MatchResult { score: 0, spans: [] })`.
 	pub fn match_text(&mut self, query: &str, candidate: &str) -> Option<MatchResult> {
 		let graph = TextGraph::new(candidate);
@@ -103,6 +160,8 @@ impl Matcher {
 	}
 
 	/// Matches `query` against a candidate paired with its precompiled [`TextGraph`].
+	///
+	/// Whitespace-separated terms are evaluated with AND semantics in any order.
 	pub fn match_compiled(
 		&mut self,
 		query: &str,
@@ -118,39 +177,39 @@ impl Matcher {
 		}
 
 		self.ensure_query_cached(trimmed);
-		let cached = self
+		let n_terms = self
 			.cached_query
 			.as_ref()
-			.expect("cached query initialized by ensure_query_cached");
+			.expect("cached query initialized by ensure_query_cached")
+			.terms
+			.len();
 
-		let latin = score_latin(
-			&cached.pattern,
-			&cached.trimmed,
-			candidate,
-			&mut self.nucleo,
-			&mut self.utf32_buf,
-			&mut self.indices_buf,
-		);
-		let pinyin = if graph.has_han() {
-			score_pinyin_graph(
-				&cached.normalized_pinyin,
-				graph,
-				&self.config.fuzzy_pinyin,
-				&mut self.dp_memo,
-			)
-		} else {
-			None
-		};
-
-		match (latin, pinyin) {
-			(Some(a), Some(b)) => Some(if b.score >= a.score { b } else { a }),
-			(Some(a), None) => Some(a),
-			(None, Some(b)) => Some(b),
-			(None, None) => None,
+		if n_terms == 1 {
+			let hit = self.score_cached_term(0, candidate, graph)?;
+			let full_query = self
+				.cached_query
+				.as_ref()
+				.expect("cached query initialized")
+				.trimmed
+				.as_str();
+			return finalize_field_hits(candidate, graph, Some(full_query), &[hit]);
 		}
+
+		let mut hits = Vec::with_capacity(n_terms);
+		for term_idx in 0..n_terms {
+			let hit = self.score_cached_term(term_idx, candidate, graph)?;
+			hits.push(hit);
+		}
+		let full_query = self
+			.cached_query
+			.as_ref()
+			.expect("cached query initialized")
+			.trimmed
+			.as_str();
+		finalize_field_hits(candidate, graph, Some(full_query), &hits)
 	}
 
-	/// Evaluates `query` against all aliases of an item and returns the highest score.
+	/// Evaluates `query` against all aliases of an item and returns the highest single-alias score.
 	///
 	/// Ties prefer the earlier alias (so primary display names win over secondary aliases).
 	pub fn match_aliases<S: AsRef<str>>(&mut self, query: &str, aliases: &[S]) -> Option<AliasMatch> {
@@ -175,6 +234,278 @@ impl Matcher {
 		best
 	}
 
+	/// Matches `query` across multiple weighted fields with cross-field AND semantics.
+	///
+	/// Every whitespace-separated query term must match at least one field. When a
+	/// single full-weight field matches every term, it receives a cohesion bonus so
+	/// single-field matches naturally outrank scattered cross-field matches.
+	pub fn match_fields(
+		&mut self,
+		query: &str,
+		fields: &[MatchField<'_>],
+	) -> Option<MultiFieldMatch> {
+		if fields.is_empty() {
+			return None;
+		}
+
+		let trimmed = query.trim();
+		if trimmed.is_empty() {
+			return Some(MultiFieldMatch {
+				score: 0,
+				single_field_index: Some(0),
+				primary_full_spans: None,
+				fields: Vec::new(),
+			});
+		}
+
+		self.ensure_query_cached(trimmed);
+		let n_terms = self
+			.cached_query
+			.as_ref()
+			.expect("cached query initialized by ensure_query_cached")
+			.terms
+			.len();
+		let n_fields = fields.len();
+
+		// Compile missing graphs once per field rather than once per term.
+		let owned_graphs: Vec<Option<TextGraph>> = fields
+			.iter()
+			.map(|field| {
+				if field.graph.is_some() {
+					None
+				} else {
+					Some(TextGraph::new(field.text))
+				}
+			})
+			.collect();
+
+		let field_graph = |idx: usize| -> &TextGraph {
+			fields[idx]
+				.graph
+				.unwrap_or_else(|| owned_graphs[idx].as_ref().expect("compiled graph"))
+		};
+
+		if n_terms == 1 {
+			let mut best_idx: Option<usize> = None;
+			let mut best_score = 0u32;
+			let mut best_spans: Vec<Range<usize>> = Vec::new();
+			let mut primary_full_spans: Option<Vec<Range<usize>>> = None;
+
+			for (field_idx, field) in fields.iter().enumerate() {
+				let graph = field_graph(field_idx);
+				let Some(hit) = self.score_cached_term(0, field.text, graph) else {
+					continue;
+				};
+				let full_query = self
+					.cached_query
+					.as_ref()
+					.expect("cached query initialized")
+					.trimmed
+					.as_str();
+				let Some(res) = finalize_field_hits(field.text, graph, Some(full_query), &[hit]) else {
+					continue;
+				};
+				let weighted = scale_score(res.score, field.weight);
+				if field_idx == 0 {
+					primary_full_spans = Some(res.spans.clone());
+				}
+				if best_idx.is_none() || weighted > best_score {
+					best_idx = Some(field_idx);
+					best_score = weighted;
+					best_spans = res.spans;
+				}
+			}
+
+			let winning_idx = best_idx?;
+			return Some(MultiFieldMatch {
+				score: best_score,
+				single_field_index: Some(winning_idx),
+				primary_full_spans,
+				fields: vec![FieldMatch {
+					field_index: winning_idx,
+					score: best_score,
+					spans: best_spans,
+				}],
+			});
+		}
+
+		// Multi-term path: evaluate term by term and short-circuit on the first miss.
+		let mut matrix: Vec<Option<TermHit>> = vec![None; n_terms * n_fields];
+		for term_idx in 0..n_terms {
+			let mut any_hit = false;
+			for (field_idx, field) in fields.iter().enumerate() {
+				let graph = field_graph(field_idx);
+				if let Some(hit) = self.score_cached_term(term_idx, field.text, graph) {
+					matrix[term_idx * n_fields + field_idx] = Some(hit);
+					any_hit = true;
+				}
+			}
+			if !any_hit {
+				return None;
+			}
+		}
+
+		let full_query = self
+			.cached_query
+			.as_ref()
+			.expect("cached query initialized")
+			.trimmed
+			.as_str();
+
+		// 1. Evaluate every field that independently matched all terms.
+		let mut best_single: Option<(usize, u32, Vec<Range<usize>>)> = None;
+		let mut primary_full_spans: Option<Vec<Range<usize>>> = None;
+
+		for (field_idx, field) in fields.iter().enumerate() {
+			let all_matched =
+				(0..n_terms).all(|term_idx| matrix[term_idx * n_fields + field_idx].is_some());
+			if !all_matched {
+				continue;
+			}
+
+			let term_hits: Vec<&TermHit> = (0..n_terms)
+				.map(|term_idx| {
+					matrix[term_idx * n_fields + field_idx]
+						.as_ref()
+						.expect("verified matched")
+				})
+				.collect();
+			let graph = field_graph(field_idx);
+			let Some(res) = finalize_field_hit_refs(field.text, graph, Some(full_query), &term_hits)
+			else {
+				continue;
+			};
+
+			if field_idx == 0 {
+				primary_full_spans = Some(res.spans.clone());
+			}
+
+			let mut weighted = scale_score(res.score, field.weight);
+			if field.weight >= FIELD_WEIGHT_FULL {
+				weighted = weighted.saturating_add(BONUS_SINGLE_FIELD);
+			}
+
+			if best_single
+				.as_ref()
+				.is_none_or(|(_, current_score, _)| weighted > *current_score)
+			{
+				best_single = Some((field_idx, weighted, res.spans));
+			}
+		}
+
+		// 2. Evaluate the best cross-field assignment (each term picks its highest-scoring field).
+		let mut assigned_by_field: Vec<Vec<&TermHit>> = vec![Vec::new(); n_fields];
+		for term_idx in 0..n_terms {
+			let mut best_field_for_term: Option<(usize, u32)> = None;
+			for (field_idx, field) in fields.iter().enumerate() {
+				let Some(hit) = matrix[term_idx * n_fields + field_idx].as_ref() else {
+					continue;
+				};
+				let base = hit.score.max(0) as u32;
+				let weighted = scale_score(base, field.weight);
+				if best_field_for_term.is_none_or(|(_, current_score)| weighted > current_score) {
+					best_field_for_term = Some((field_idx, weighted));
+				}
+			}
+			if let Some((winning_field, _)) = best_field_for_term {
+				let hit = matrix[term_idx * n_fields + winning_field]
+					.as_ref()
+					.expect("verified matched");
+				assigned_by_field[winning_field].push(hit);
+			}
+		}
+
+		let used_field_count = assigned_by_field.iter().filter(|v| !v.is_empty()).count();
+		let mut cross_total = 0u32;
+		let mut cross_fields = Vec::with_capacity(used_field_count);
+		let mut cross_valid = used_field_count >= 2;
+
+		if cross_valid {
+			for (field_idx, assigned) in assigned_by_field.iter().enumerate() {
+				if assigned.is_empty() {
+					continue;
+				}
+				let field = &fields[field_idx];
+				let graph = field_graph(field_idx);
+				let Some(res) = finalize_field_hit_refs(field.text, graph, None, assigned) else {
+					cross_valid = false;
+					break;
+				};
+				let weighted = scale_score(res.score, field.weight);
+				cross_total = cross_total.saturating_add(weighted);
+				cross_fields.push(FieldMatch {
+					field_index: field_idx,
+					score: weighted,
+					spans: res.spans,
+				});
+			}
+		}
+
+		if let Some((single_idx, single_score, single_spans)) = best_single
+			&& (!cross_valid || single_score >= cross_total)
+		{
+			return Some(MultiFieldMatch {
+				score: single_score,
+				single_field_index: Some(single_idx),
+				primary_full_spans,
+				fields: vec![FieldMatch {
+					field_index: single_idx,
+					score: single_score,
+					spans: single_spans,
+				}],
+			});
+		}
+
+		if cross_valid && cross_total > 0 {
+			return Some(MultiFieldMatch {
+				score: cross_total,
+				single_field_index: None,
+				primary_full_spans,
+				fields: cross_fields,
+			});
+		}
+
+		None
+	}
+
+	fn score_cached_term(
+		&mut self,
+		term_idx: usize,
+		candidate: &str,
+		graph: &TextGraph,
+	) -> Option<TermHit> {
+		let cached = self
+			.cached_query
+			.as_ref()
+			.expect("cached query initialized by ensure_query_cached");
+		let term = &cached.terms[term_idx];
+
+		let latin = score_latin_atom(
+			&term.atom,
+			candidate,
+			&mut self.nucleo,
+			&mut self.utf32_buf,
+			&mut self.indices_buf,
+		);
+		let pinyin = if graph.has_han() {
+			score_pinyin_term(
+				&term.normalized_pinyin,
+				graph,
+				&self.config.fuzzy_pinyin,
+				&mut self.dp_memo,
+			)
+		} else {
+			None
+		};
+
+		match (latin, pinyin) {
+			(Some(a), Some(b)) => Some(if b.score >= a.score { b } else { a }),
+			(Some(a), None) => Some(a),
+			(None, Some(b)) => Some(b),
+			(None, None) => None,
+		}
+	}
+
 	fn ensure_query_cached(&mut self, trimmed: &str) {
 		if let Some(cached) = self.cached_query.as_mut() {
 			if cached.trimmed == trimmed {
@@ -182,44 +513,218 @@ impl Matcher {
 			}
 			cached.trimmed.clear();
 			cached.trimmed.push_str(trimmed);
-			cached.pattern = Pattern::parse(trimmed, CaseMatching::Smart, Normalization::Smart);
-			cached.normalized_pinyin = normalize_query(trimmed);
+			cached.terms = build_cached_terms(trimmed);
 		} else {
 			self.cached_query = Some(CachedQuery {
 				trimmed: trimmed.to_owned(),
-				pattern: Pattern::parse(trimmed, CaseMatching::Smart, Normalization::Smart),
-				normalized_pinyin: normalize_query(trimmed),
+				terms: build_cached_terms(trimmed),
 			});
 		}
 	}
 }
 
-fn score_latin(
-	pattern: &Pattern,
-	query: &str,
+fn build_cached_terms(trimmed: &str) -> Vec<CachedTerm> {
+	trimmed
+		.split_whitespace()
+		.map(|term| CachedTerm {
+			atom: Atom::new(
+				term,
+				CaseMatching::Smart,
+				Normalization::Smart,
+				AtomKind::Fuzzy,
+				false,
+			),
+			normalized_pinyin: term.chars().flat_map(char::to_lowercase).collect(),
+		})
+		.collect()
+}
+
+fn scale_score(score: u32, weight: u32) -> u32 {
+	if weight == FIELD_WEIGHT_FULL {
+		return score;
+	}
+	((u64::from(score) * u64::from(weight)) / u64::from(FIELD_WEIGHT_FULL)) as u32
+}
+
+fn score_latin_atom(
+	atom: &Atom,
 	candidate: &str,
 	nucleo: &mut NucleoMatcher,
 	utf32_buf: &mut Vec<char>,
 	indices_buf: &mut Vec<u32>,
-) -> Option<MatchResult> {
+) -> Option<TermHit> {
 	utf32_buf.clear();
 	indices_buf.clear();
 
 	let haystack = Utf32Str::new(candidate, utf32_buf);
-	let raw_score = pattern.indices(haystack, nucleo, indices_buf)?;
-
-	// Reward exact case-insensitive matches and tight coverage so short exact
-	// names outrank longer candidates containing the same prefix.
-	let mut score = raw_score;
-	if candidate.eq_ignore_ascii_case(query) {
-		score = score.saturating_add(BONUS_EXACT_MATCH);
-	}
+	let raw_score = atom.indices(haystack, nucleo, indices_buf)?;
 
 	indices_buf.sort_unstable();
 	indices_buf.dedup();
 	let spans = char_indices_to_byte_spans(candidate, indices_buf);
 
-	Some(MatchResult { score, spans })
+	Some(TermHit {
+		score: i32::from(raw_score),
+		spans,
+		used_pinyin: false,
+	})
+}
+
+fn finalize_field_hits(
+	candidate: &str,
+	graph: &TextGraph,
+	full_query: Option<&str>,
+	hits: &[TermHit],
+) -> Option<MatchResult> {
+	let refs: Vec<&TermHit> = hits.iter().collect();
+	finalize_field_hit_refs(candidate, graph, full_query, &refs)
+}
+
+fn finalize_field_hit_refs(
+	candidate: &str,
+	graph: &TextGraph,
+	full_query: Option<&str>,
+	hits: &[&TermHit],
+) -> Option<MatchResult> {
+	if hits.is_empty() {
+		return None;
+	}
+
+	let mut total_score = 0i32;
+	let mut any_pinyin = false;
+	let mut raw_span_count = 0usize;
+	for hit in hits {
+		total_score = total_score.saturating_add(hit.score);
+		any_pinyin |= hit.used_pinyin;
+		raw_span_count += hit.spans.len();
+	}
+
+	let mut all_spans = Vec::with_capacity(raw_span_count);
+	let mut raw_chars = 0usize;
+	for hit in hits {
+		for span in &hit.spans {
+			if let Some(slice) = candidate.get(span.clone()) {
+				raw_chars += slice.chars().count();
+			}
+			all_spans.push(span.clone());
+		}
+	}
+	let merged_spans = merge_spans(all_spans);
+	if merged_spans.is_empty() {
+		return None;
+	}
+
+	if hits.len() >= 2 {
+		// Reward multi-term hits that appear in query order without overlapping.
+		let in_order =
+			hits
+				.windows(2)
+				.all(|pair| match (pair[0].spans.last(), pair[1].spans.first()) {
+					(Some(prev_end), Some(next_start)) => prev_end.end <= next_start.start,
+					_ => false,
+				});
+		if in_order {
+			total_score = total_score.saturating_add(BONUS_IN_ORDER);
+		}
+
+		// Penalize overlapping matches across different query terms so repeated or
+		// overlapping tokens cannot inflate scores over distinct matches.
+		let unique_chars: usize = merged_spans
+			.iter()
+			.filter_map(|span| candidate.get(span.clone()))
+			.map(|slice| slice.chars().count())
+			.sum();
+		let overlap_chars = raw_chars.saturating_sub(unique_chars);
+		if overlap_chars > 0 {
+			let penalty = ((overlap_chars as i32) * PENALTY_OVERLAP_CHAR).min(MAX_OVERLAP_PENALTY);
+			total_score = total_score.saturating_sub(penalty);
+		}
+	}
+
+	if any_pinyin && graph.has_han() {
+		let (matched_non_sep, total_non_sep) = count_covered_non_sep_nodes(graph, &merged_spans);
+		if matched_non_sep == total_non_sep && total_non_sep > 0 {
+			total_score = total_score.saturating_add(BONUS_FULL_COVERAGE);
+		} else {
+			let unmatched = total_non_sep.saturating_sub(matched_non_sep);
+			total_score = total_score.saturating_sub((unmatched as i32).min(MAX_TRAILING_PENALTY));
+		}
+	}
+
+	if !any_pinyin
+		&& let Some(query) = full_query
+		&& eq_ignore_ascii_case_collapsed(candidate, query)
+	{
+		total_score = total_score.saturating_add(BONUS_EXACT_MATCH as i32);
+	}
+
+	if total_score <= 0 {
+		return None;
+	}
+
+	Some(MatchResult {
+		score: total_score as u32,
+		spans: merged_spans,
+	})
+}
+
+fn count_covered_non_sep_nodes(graph: &TextGraph, merged_spans: &[Range<usize>]) -> (usize, usize) {
+	let mut matched = 0usize;
+	let mut total = 0usize;
+	let mut span_idx = 0usize;
+
+	for node in graph.nodes() {
+		if node.is_separator {
+			continue;
+		}
+		total += 1;
+		while span_idx < merged_spans.len() && merged_spans[span_idx].end <= node.byte_start {
+			span_idx += 1;
+		}
+		if let Some(span) = merged_spans.get(span_idx)
+			&& node.byte_start >= span.start
+			&& node.byte_end <= span.end
+		{
+			matched += 1;
+		}
+	}
+
+	(matched, total)
+}
+
+fn eq_ignore_ascii_case_collapsed(candidate: &str, query: &str) -> bool {
+	let mut c_words = candidate.split_whitespace();
+	let mut q_words = query.split_whitespace();
+	loop {
+		match (c_words.next(), q_words.next()) {
+			(Some(cw), Some(qw)) => {
+				if !cw.eq_ignore_ascii_case(qw) {
+					return false;
+				}
+			}
+			(None, None) => return true,
+			_ => return false,
+		}
+	}
+}
+
+fn merge_spans(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+	spans.retain(|r| r.start < r.end);
+	if spans.len() <= 1 {
+		return spans;
+	}
+	spans.sort_unstable_by(|a, b| a.start.cmp(&b.start).then_with(|| a.end.cmp(&b.end)));
+	let mut merged: Vec<Range<usize>> = Vec::with_capacity(spans.len());
+	for span in spans {
+		if let Some(last) = merged.last_mut()
+			&& span.start <= last.end
+		{
+			last.end = last.end.max(span.end);
+		} else {
+			merged.push(span);
+		}
+	}
+	merged
 }
 
 // MARK: Scoring constants (calibrated to nucleo-matcher's SCORE_MATCH = 16 scale)
@@ -245,6 +750,10 @@ const PENALTY_GAP_EXTENSION: i32 = 8;
 
 const BONUS_FULL_COVERAGE: i32 = 12;
 const BONUS_EXACT_MATCH: u32 = 24;
+const BONUS_IN_ORDER: i32 = 12;
+const BONUS_SINGLE_FIELD: u32 = 16;
+const PENALTY_OVERLAP_CHAR: i32 = 8;
+const MAX_OVERLAP_PENALTY: i32 = 32;
 const MAX_TRAILING_PENALTY: i32 = 8;
 const MAX_CONSECUTIVE_INTERNAL_SKIPS: usize = 4;
 
@@ -291,19 +800,19 @@ impl MemoEntry {
 	};
 }
 
-/// Scores a pre-normalized `query` against a Han or mixed [`TextGraph`] using
-/// memoized DP over `(node_idx, query_byte, dp_state)` with a reusable scratch table.
-fn score_pinyin_graph(
+/// Scores a single lowercase whitespace-free term against a Han or mixed
+/// [`TextGraph`] using memoized DP over `(node_idx, query_byte, dp_state)`.
+///
+/// Whole-candidate coverage and trailing-character adjustments are applied later
+/// in [`finalize_field_hit_refs`] across the merged spans of all matched terms.
+fn score_pinyin_term(
 	normalized: &str,
 	graph: &TextGraph,
 	fuzzy: &FuzzyPinyin,
 	memo: &mut Vec<MemoEntry>,
-) -> Option<MatchResult> {
+) -> Option<TermHit> {
 	if normalized.is_empty() {
-		return Some(MatchResult {
-			score: 0,
-			spans: Vec::new(),
-		});
+		return None;
 	}
 
 	let nodes = graph.nodes();
@@ -341,22 +850,8 @@ fn score_pinyin_graph(
 	let mut node_i = 0usize;
 	let mut q_pos = 0usize;
 	let mut state = STATE_UNSTARTED;
-	let mut matched_count = 0usize;
-	let total_non_sep = nodes.iter().filter(|n| !n.is_separator).count();
 
 	while q_pos < q_len && node_i < n_nodes {
-		let mut crossed_space = false;
-		while q_pos < q_len && q_bytes[q_pos] == b' ' {
-			q_pos += 1;
-			crossed_space = true;
-		}
-		if crossed_space && state == STATE_CONSECUTIVE {
-			state = STATE_GAP_BASE;
-		}
-		if q_pos == q_len {
-			break;
-		}
-
 		let idx = (node_i * q_stride + q_pos) * NUM_DP_STATES + state;
 		let entry = memo[idx];
 		if entry.score == i32::MIN || entry.score == i32::MAX {
@@ -366,7 +861,6 @@ fn score_pinyin_graph(
 		if entry.matched_here {
 			let node = &nodes[node_i];
 			push_or_merge_span(&mut spans, node.byte_start..node.byte_end);
-			matched_count += 1;
 		}
 
 		node_i += 1;
@@ -378,21 +872,10 @@ fn score_pinyin_graph(
 		return None;
 	}
 
-	let mut final_score = best.score;
-	if matched_count == total_non_sep && total_non_sep > 0 {
-		final_score += BONUS_FULL_COVERAGE;
-	} else {
-		let unmatched = total_non_sep.saturating_sub(matched_count);
-		final_score -= (unmatched as i32).min(MAX_TRAILING_PENALTY);
-	}
-
-	if final_score <= 0 {
-		return None;
-	}
-
-	Some(MatchResult {
-		score: final_score as u32,
+	Some(TermHit {
+		score: best.score,
 		spans,
+		used_pinyin: true,
 	})
 }
 
@@ -406,22 +889,11 @@ struct DpContext<'a> {
 fn solve_dp(
 	ctx: &DpContext<'_>,
 	node_i: usize,
-	mut q_pos: usize,
-	mut state: usize,
+	q_pos: usize,
+	state: usize,
 	memo: &mut [MemoEntry],
 ) -> MemoEntry {
-	let q_bytes = ctx.query.as_bytes();
-	let q_len = q_bytes.len();
-
-	// Whitespace in the query acts as an explicit word-jump token separator.
-	let mut crossed_query_space = false;
-	while q_pos < q_len && q_bytes[q_pos] == b' ' {
-		q_pos += 1;
-		crossed_query_space = true;
-	}
-	if crossed_query_space && state == STATE_CONSECUTIVE {
-		state = STATE_GAP_BASE;
-	}
+	let q_len = ctx.query.len();
 
 	if q_pos == q_len {
 		return MemoEntry {
@@ -572,28 +1044,6 @@ fn solve_dp(
 
 	memo[memo_idx] = best;
 	best
-}
-
-fn normalize_query(query: &str) -> String {
-	let mut out = String::with_capacity(query.len());
-	let mut prev_space = true;
-	for ch in query.chars() {
-		if ch.is_whitespace() {
-			if !prev_space {
-				out.push(' ');
-				prev_space = true;
-			}
-		} else {
-			for lower in ch.to_lowercase() {
-				out.push(lower);
-			}
-			prev_space = false;
-		}
-	}
-	if out.ends_with(' ') {
-		out.pop();
-	}
-	out
 }
 
 fn ascii_alpha_prefix_len(text: &str) -> usize {
@@ -781,6 +1231,8 @@ mod tests {
 			("vsc", "VS Code 设置"),
 			("sz", "系统设置"),
 			("chongqing", "重庆"),
+			("sz vs", "VS Code 设置"),
+			("visual 设置", "Visual Studio 设置"),
 		];
 		for (query, candidate) in cases {
 			let mut fresh = Matcher::default();
@@ -790,5 +1242,196 @@ mod tests {
 				"mismatch for query={query:?} candidate={candidate:?}"
 			);
 		}
+	}
+
+	#[test]
+	fn multi_term_and_matches_out_of_order_and_across_long_gaps() {
+		let mut matcher = Matcher::default();
+
+		// Reversed order still matches both Latin and Han/pinyin candidates.
+		let reversed_latin = matcher
+			.match_text("code vs", "VS Code")
+			.expect("reversed latin multi-term");
+		assert_eq!(
+			highlight_slices("VS Code", &reversed_latin.spans),
+			vec!["VS", "Code"]
+		);
+
+		let in_order_latin = matcher
+			.match_text("vs code", "VS Code")
+			.expect("in-order latin multi-term");
+		assert!(in_order_latin.score > reversed_latin.score);
+
+		let reversed_mixed = matcher
+			.match_text("sz vs", "VS Code 设置")
+			.expect("reversed pinyin + latin");
+		assert_eq!(
+			highlight_slices("VS Code 设置", &reversed_mixed.spans),
+			vec!["VS", "设置"]
+		);
+
+		let in_order_mixed = matcher
+			.match_text("vs sz", "VS Code 设置")
+			.expect("in-order mixed");
+		assert!(in_order_mixed.score > reversed_mixed.score);
+
+		// Long gaps across separate terms are allowed even beyond the single-term skip cap.
+		let long_gap = matcher
+			.match_text("visual 设置", "Visual Studio 设置")
+			.expect("long gap across terms");
+		assert_eq!(
+			highlight_slices("Visual Studio 设置", &long_gap.spans),
+			vec!["Visual", "设置"]
+		);
+
+		// All terms must match (AND semantics).
+		assert!(matcher.match_text("vs missing", "VS Code 设置").is_none());
+		assert!(matcher.match_text("wx missing", "微信").is_none());
+	}
+
+	#[test]
+	fn treats_fzf_meta_characters_as_literal_fuzzy_text() {
+		let mut matcher = Matcher::default();
+
+		// `!` does not negate matches; it matches literal `!` characters.
+		assert!(matcher.match_text("!important", "notes.md").is_none());
+		let bang = matcher
+			.match_text("!imp", "!important.md")
+			.expect("literal bang match");
+		assert_eq!(highlight_slices("!important.md", &bang.spans), vec!["!imp"]);
+
+		// `'` and `^` and `$` are matched literally rather than parsed as fzf operators.
+		assert!(matcher.match_text("^code", "VS Code").is_none());
+		assert!(matcher.match_text("code$", "VS Code").is_none());
+		assert!(matcher.match_text("'vs", "VS Code").is_none());
+		assert!(matcher.match_text("o'reilly", "O'Reilly Book").is_some());
+		assert!(matcher.match_text("$100", "price_$100.txt").is_some());
+	}
+
+	#[test]
+	fn overlapping_multi_term_hits_merge_spans_and_penalize_overlap() {
+		let mut matcher = Matcher::default();
+
+		let overlapping = matcher
+			.match_text("ab bc", "abc")
+			.expect("overlapping multi-term");
+		assert_eq!(highlight_slices("abc", &overlapping.spans), vec!["abc"]);
+
+		let distinct = matcher
+			.match_text("ab bc", "ab bc")
+			.expect("distinct multi-term");
+		assert!(distinct.score > overlapping.score);
+	}
+
+	#[test]
+	fn multi_field_and_combines_fields_and_respects_weights() {
+		let mut matcher = Matcher::default();
+
+		let window_fields = [
+			MatchField {
+				text: "README.md — ashley",
+				graph: None,
+				weight: FIELD_WEIGHT_FULL,
+			},
+			MatchField {
+				text: "Zed",
+				graph: None,
+				weight: FIELD_WEIGHT_FULL,
+			},
+		];
+
+		let cross = matcher
+			.match_fields("zed ashley", &window_fields)
+			.expect("cross-field window match");
+		assert_eq!(cross.single_field_index, None);
+		assert_eq!(cross.fields.len(), 2);
+		assert_eq!(cross.fields[0].field_index, 0);
+		assert_eq!(
+			highlight_slices("README.md — ashley", &cross.fields[0].spans),
+			vec!["ashley"]
+		);
+		assert_eq!(cross.fields[1].field_index, 1);
+		assert_eq!(highlight_slices("Zed", &cross.fields[1].spans), vec!["Zed"]);
+
+		// Missing any term fails the whole record.
+		assert!(
+			matcher
+				.match_fields("zed missing", &window_fields)
+				.is_none()
+		);
+
+		// Weighted file search: filename match outranks directory-assisted match,
+		// which in turn outranks a directory-only match.
+		let filename_both = matcher
+			.match_fields(
+				"2026 report",
+				&[
+					MatchField {
+						text: "2026_report.pdf",
+						graph: None,
+						weight: FIELD_WEIGHT_FULL,
+					},
+					MatchField {
+						text: "Downloads",
+						graph: None,
+						weight: 55,
+					},
+				],
+			)
+			.expect("filename matches both terms");
+		let filename_plus_dir = matcher
+			.match_fields(
+				"2026 report",
+				&[
+					MatchField {
+						text: "report.pdf",
+						graph: None,
+						weight: FIELD_WEIGHT_FULL,
+					},
+					MatchField {
+						text: "Documents/2026",
+						graph: None,
+						weight: 55,
+					},
+				],
+			)
+			.expect("filename + dir cross match");
+		let dir_only = matcher
+			.match_fields(
+				"documents 2026",
+				&[
+					MatchField {
+						text: "budget.xlsx",
+						graph: None,
+						weight: FIELD_WEIGHT_FULL,
+					},
+					MatchField {
+						text: "Documents/2026",
+						graph: None,
+						weight: 55,
+					},
+				],
+			)
+			.expect("dir-only match");
+		let dir_entry_itself = matcher
+			.match_fields(
+				"documents 2026",
+				&[
+					MatchField {
+						text: "2026",
+						graph: None,
+						weight: FIELD_WEIGHT_FULL,
+					},
+					MatchField {
+						text: "Documents",
+						graph: None,
+						weight: 55,
+					},
+				],
+			)
+			.expect("dir entry itself");
+
+		assert!(filename_both.score > filename_plus_dir.score);
+		assert!(dir_entry_itself.score > dir_only.score);
 	}
 }
