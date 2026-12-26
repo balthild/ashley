@@ -293,6 +293,23 @@ impl LauncherState {
 		changed
 	}
 
+	/// Records an observed OS keyboard input source change without building a [`ViewState`] snapshot.
+	///
+	/// Clears any pending automatic restore once the active source diverges from
+	/// the input source Ashley selected on open, so switching away and later
+	/// switching back preserves the user's explicit choice on dismiss.
+	/// Returns `true` when a pending restore was cleared.
+	pub fn record_input_source_change(&mut self, source_id: &str) -> bool {
+		if self.visible
+			&& let Some(saved) = &self.saved_input_source
+			&& source_id != saved.applied_id
+		{
+			self.saved_input_source = None;
+			return true;
+		}
+		false
+	}
+
 	/// Produces the current [`ViewState`] snapshot without mutating state.
 	pub fn view_state(&self) -> ViewState {
 		let spec = self.mode.spec();
@@ -602,6 +619,9 @@ impl LauncherState {
 			}
 			InputEvent::InputSourcesUpdated { sources } => {
 				self.input_sources = sources;
+			}
+			InputEvent::InputSourceChanged { source_id } => {
+				self.record_input_source_change(&source_id);
 			}
 			InputEvent::ExchangeRatesUpdated {
 				rates,
@@ -2399,6 +2419,95 @@ mod tests {
 				},
 				Effect::HidePanel,
 			]
+		);
+	}
+
+	#[test]
+	fn panel_input_source_skips_restore_after_switching_away_and_back() {
+		let config = Config {
+			panel_input_source: Some("com.apple.keylayout.ABC".into()),
+			..Config::default()
+		};
+		let mut state = LauncherState::new(config);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("com.apple.Safari", "Safari", &[])],
+			now_secs: 100,
+		});
+
+		// Notifications while hidden are ignored.
+		assert!(!state.record_input_source_change("com.apple.inputmethod.SCIM.ITABC"));
+
+		// An echo notification matching the applied input source keeps restore armed.
+		let (_, _) = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
+		assert!(!state.record_input_source_change("com.apple.keylayout.ABC"));
+		let (_, effects) = state.step(InputEvent::Cancel);
+		assert_eq!(
+			effects,
+			vec![
+				Effect::RestoreInputSource {
+					previous_source_id: "com.apple.inputmethod.SCIM.ITABC".into(),
+					expected_current_source_id: "com.apple.keylayout.ABC".into(),
+				},
+				Effect::HidePanel,
+			]
+		);
+
+		// Switching away from ABC and then back to ABC cancels restore on Cancel.
+		let (_, _) = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
+		assert!(state.record_input_source_change("com.apple.inputmethod.SCIM.ITABC"));
+		assert!(!state.record_input_source_change("com.apple.keylayout.ABC"));
+		let (_, effects) = state.step(InputEvent::Cancel);
+		assert_eq!(effects, vec![Effect::HidePanel]);
+
+		// Switching away via InputEvent and back to ABC also skips restore on Confirm.
+		let (_, _) = state.step(InputEvent::PanelShown {
+			now_secs: 102,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
+		let (_, effects) = state.step(InputEvent::InputSourceChanged {
+			source_id: "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese".into(),
+		});
+		assert!(effects.is_empty());
+		let (_, effects) = state.step(InputEvent::InputSourceChanged {
+			source_id: "com.apple.keylayout.ABC".into(),
+		});
+		assert!(effects.is_empty());
+		let (_, _) = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 102,
+		});
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 103 });
+		assert_eq!(
+			effects,
+			vec![
+				Effect::LaunchApp {
+					path: "/Applications/Safari.app".into(),
+					bundle_id: Some("com.apple.Safari".into()),
+				},
+				Effect::PersistFrecency,
+				Effect::PersistHistory,
+				Effect::HidePanel,
+			]
+		);
+
+		// Next panel session starts fresh and restores again if the user never switches.
+		let (_, _) = state.step(InputEvent::PanelShown {
+			now_secs: 104,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
+		let (_, effects) = state.step(InputEvent::PanelHidden);
+		assert_eq!(
+			effects,
+			vec![Effect::RestoreInputSource {
+				previous_source_id: "com.apple.inputmethod.SCIM.ITABC".into(),
+				expected_current_source_id: "com.apple.keylayout.ABC".into(),
+			}]
 		);
 	}
 

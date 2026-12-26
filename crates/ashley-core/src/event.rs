@@ -225,6 +225,11 @@ pub enum InputEvent {
 		/// Selectable keyboard layouts and input methods reported by the OS.
 		sources: Vec<InputSource>,
 	},
+	/// Platform adapter observed a change in the active OS keyboard input source.
+	InputSourceChanged {
+		/// Identifier of the currently active OS keyboard input source.
+		source_id: String,
+	},
 	/// Platform adapter delivered an updated currency exchange-rate snapshot
 	/// for a prior [`crate::effect::Effect::FetchExchangeRates`].
 	ExchangeRatesUpdated {

@@ -116,9 +116,11 @@ ashley-store ───────────┴──────────�
   dismissing the panel or switching modes.
 - **Per-panel input source restoration**: When `general.panel_input_source` is configured,
   `ashley-core` records the pre-open OS input source on `InputEvent::PanelShown`, emits
-  `Effect::SelectInputSource`, and emits `Effect::RestoreInputSource` ahead of confirmation,
-  settings, or hide effects so the platform restores the prior input source only when the active
-  source still matches the one Ashley applied.
+  `Effect::SelectInputSource`, clears the pending restore if `InputEvent::InputSourceChanged` /
+  `record_input_source_change` observes a different active input source while the panel is open (so
+  switching away and later switching back keeps the user's explicit choice), and otherwise emits
+  `Effect::RestoreInputSource` ahead of confirmation, settings, or hide effects with a final
+  expected-source check at restore time.
 
 ### Panel Tiers, Menus, and Settings Schema
 

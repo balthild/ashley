@@ -214,6 +214,15 @@ impl LauncherSession {
 		state.record_window_focus(window_id);
 	}
 
+	/// Records an observed OS keyboard input source change without constructing
+	/// or serializing a [`ViewState`] snapshot.
+	///
+	/// Returns `true` when the change cleared a pending automatic restore.
+	pub fn record_input_source_change(&self, source_id: String) -> bool {
+		let mut state = self.state.lock().expect("launcher state mutex poisoned");
+		state.record_input_source_change(&source_id)
+	}
+
 	/// Feeds one [`InputEvent`] into the state machine and returns the updated
 	/// [`ViewState`] plus any [`Effect`] commands to execute.
 	pub fn step(&self, event: InputEvent) -> StepOutput {
@@ -650,5 +659,18 @@ mod tests {
 		assert_eq!(session.focused_window_id(), Some(42));
 		session.record_window_focus(None);
 		assert_eq!(session.focused_window_id(), None);
+
+		let mut config = session.config();
+		config.panel_input_source = Some("com.apple.keylayout.ABC".into());
+		let input_session = LauncherSession::with_config(config);
+		let _ = input_session.step(InputEvent::PanelShown {
+			now_secs: 200,
+			current_input_source: Some("com.apple.inputmethod.SCIM.ITABC".into()),
+		});
+		assert!(!input_session.record_input_source_change("com.apple.keylayout.ABC".into()));
+		assert!(input_session.record_input_source_change("com.apple.inputmethod.SCIM.ITABC".into()));
+		assert!(!input_session.record_input_source_change("com.apple.keylayout.ABC".into()));
+		let hidden = input_session.step(InputEvent::PanelHidden);
+		assert!(hidden.effects.is_empty());
 	}
 }

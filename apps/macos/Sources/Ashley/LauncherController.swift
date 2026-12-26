@@ -1,5 +1,6 @@
 import AppKit
 import AshleyBridge
+import Carbon.HIToolbox
 import Foundation
 import Observation
 import os
@@ -91,6 +92,79 @@ private final class WindowFocusExecutor: Sendable {
 	}
 }
 
+/// Observes OS keyboard input source changes while an auto-switched panel session is open.
+///
+/// Pairs Carbon TIS distributed notifications (`.deliverImmediately` so inactive `.accessory`
+/// delivery is never coalesced) with in-process `NSTextInputContext` change notifications for
+/// low-latency detection of rapid switch-away-and-back sequences.
+@MainActor
+private final class InputSourceObserver: NSObject {
+	private static let tisChangedNotification = Notification.Name(
+		kTISNotifySelectedKeyboardInputSourceChanged as String
+	)
+
+	private let onChange: @MainActor () -> Void
+	private var isObserving = false
+
+	init(onChange: @escaping @MainActor () -> Void) {
+		self.onChange = onChange
+	}
+
+	deinit {
+		DistributedNotificationCenter.default().removeObserver(self)
+		NotificationCenter.default.removeObserver(self)
+	}
+
+	func start() {
+		guard !isObserving else { return }
+		isObserving = true
+		DistributedNotificationCenter.default().addObserver(
+			self,
+			selector: #selector(handleNotification(_:)),
+			name: Self.tisChangedNotification,
+			object: nil,
+			suspensionBehavior: .deliverImmediately
+		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(handleNotification(_:)),
+			name: NSTextInputContext.keyboardSelectionDidChangeNotification,
+			object: nil
+		)
+	}
+
+	func stop() {
+		guard isObserving else { return }
+		isObserving = false
+		DistributedNotificationCenter.default().removeObserver(
+			self,
+			name: Self.tisChangedNotification,
+			object: nil
+		)
+		NotificationCenter.default.removeObserver(
+			self,
+			name: NSTextInputContext.keyboardSelectionDidChangeNotification,
+			object: nil
+		)
+	}
+
+	@objc private nonisolated func handleNotification(_ notification: Notification) {
+		if Thread.isMainThread {
+			MainActor.assumeIsolated {
+				guard self.isObserving else { return }
+				self.onChange()
+			}
+		} else {
+			DispatchQueue.main.async { [weak self] in
+				MainActor.assumeIsolated {
+					guard let self, self.isObserving else { return }
+					self.onChange()
+				}
+			}
+		}
+	}
+}
+
 /// Thin `@MainActor` coordinator bridging `LauncherSession` (Rust state machine)
 /// to native AppKit/SwiftUI views and `ashley-platform` background adapters.
 ///
@@ -128,6 +202,7 @@ final class LauncherController {
 	private var quickSwitcherShowTask: Task<Void, Never>?
 	private var workspaceVolumeObservers: [NSObjectProtocol] = []
 	private var windowFocusTracker: WindowFocusTracker?
+	private var inputSourceObserver: InputSourceObserver?
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
 	private var pendingShowWindows: [IndexRecord]?
@@ -189,6 +264,8 @@ final class LauncherController {
 		workspaceVolumeObservers.removeAll()
 		windowFocusTracker?.stop()
 		windowFocusTracker = nil
+		stopInputSourceMonitoring()
+		inputSourceObserver = nil
 		cancelWindowRefreshAndPendingShow()
 		quickSwitcherShowTask?.cancel()
 		quickSwitcherShowTask = nil
@@ -199,6 +276,30 @@ final class LauncherController {
 	/// Refreshes the list of enabled macOS keyboard input sources for Settings.
 	func refreshInputSources() {
 		dispatch(.inputSourcesUpdated(sources: platformListInputSources()))
+	}
+
+	private func startInputSourceMonitoring() {
+		if inputSourceObserver == nil {
+			inputSourceObserver = InputSourceObserver { [weak self] in
+				self?.handleObservedInputSourceChange()
+			}
+		}
+		inputSourceObserver?.start()
+	}
+
+	private func stopInputSourceMonitoring() {
+		inputSourceObserver?.stop()
+	}
+
+	private func handleObservedInputSourceChange() {
+		guard viewState.visible else {
+			stopInputSourceMonitoring()
+			return
+		}
+		guard let currentSource = platformCurrentInputSource() else { return }
+		if session.recordInputSourceChange(sourceId: currentSource) {
+			stopInputSourceMonitoring()
+		}
 	}
 
 	/// Shows the launcher panel after briefly awaiting a fresh open-window
@@ -308,6 +409,7 @@ final class LauncherController {
 		closeFooterMenu()
 		cancelPendingShow()
 		cancelAsyncQueries()
+		stopInputSourceMonitoring()
 		if viewState.visible {
 			dispatch(.panelHidden)
 			if wasPanelVisiblyShown {
@@ -571,6 +673,7 @@ final class LauncherController {
 			closeFooterMenu()
 			cancelPendingShow()
 			cancelAsyncQueries()
+			stopInputSourceMonitoring()
 			if shouldHideWindow {
 				onPanelVisibilityChange?(false)
 			}
@@ -746,7 +849,16 @@ final class LauncherController {
 		case .revealFile(let path):
 			NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
 
-		case .selectInputSource, .restoreInputSource:
+		case .selectInputSource:
+			do {
+				try platformExecuteEffect(effect: effect)
+				startInputSourceMonitoring()
+			} catch {
+				// Keep panel interactions non-blocking if an input source switch fails.
+			}
+
+		case .restoreInputSource:
+			stopInputSourceMonitoring()
 			do {
 				try platformExecuteEffect(effect: effect)
 			} catch {

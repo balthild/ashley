@@ -94,11 +94,17 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   runloop turn (while `SearchField.updateNSView` skips mutating `stringValue` on a hidden live field
   editor), because tearing down an active `NSTextInputContext` triggers synchronous `IMKServer` XPC
   that can otherwise stall CoreAnimation from committing `orderOut(nil)`.
-- **Carbon TIS input source switching**: `ashley-platform::macos::input_source` executes
-  `Effect::SelectInputSource` and `Effect::RestoreInputSource` synchronously on `@MainActor` via
-  Carbon TIS (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`,
-  `TISGetInputSourceProperty`, `TISSelectInputSource`), which works reliably inside
-  `.nonactivatingPanel` where `NSTextInputContext.current()` may be absent.
+- **Carbon TIS input source switching and change observation**:
+  `ashley-platform::macos::input_source` executes `Effect::SelectInputSource` and
+  `Effect::RestoreInputSource` synchronously on `@MainActor` via Carbon TIS
+  (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`, `TISGetInputSourceProperty`,
+  `TISSelectInputSource`), which works reliably inside `.nonactivatingPanel` where
+  `NSTextInputContext.current()` may be absent. While an auto-switched panel session is visible,
+  `LauncherController` observes both `kTISNotifySelectedKeyboardInputSourceChanged` on
+  `DistributedNotificationCenter` (registered with `.deliverImmediately` so inactive `.accessory`
+  delivery is never coalesced) and `NSTextInputContext.keyboardSelectionDidChangeNotification` on
+  `NotificationCenter.default`, forwarding the live TIS source ID via `recordInputSourceChange` and
+  stopping observation once a divergence clears the pending restore or the panel dismisses.
 
 ### Shell Effect Dispatch and Icon Cache
 

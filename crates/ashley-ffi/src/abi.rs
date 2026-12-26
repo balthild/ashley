@@ -1165,6 +1165,11 @@ pub enum InputEvent {
 		/// Selectable keyboard layouts and input methods reported by the OS.
 		sources: Vec<InputSource>,
 	},
+	/// Platform adapter observed a change in the active OS keyboard input source.
+	InputSourceChanged {
+		/// Identifier of the currently active OS keyboard input source.
+		source_id: String,
+	},
 	/// Platform adapter delivered an updated currency exchange-rate snapshot.
 	ExchangeRatesUpdated {
 		/// Parsed exchange-rate snapshot when fetching succeeded.
@@ -1285,6 +1290,7 @@ impl From<InputEvent> for core::InputEvent {
 			InputEvent::InputSourcesUpdated { sources } => Self::InputSourcesUpdated {
 				sources: sources.into_iter().map(Into::into).collect(),
 			},
+			InputEvent::InputSourceChanged { source_id } => Self::InputSourceChanged { source_id },
 			InputEvent::ExchangeRatesUpdated {
 				rates,
 				error,
