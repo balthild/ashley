@@ -91,13 +91,15 @@ Current files in `docs/internal/`:
 - **Releases**: Run `cargo release <level|version> --execute` locally to bump `Cargo.toml` (shared
   workspace version and exact `=X` workspace dependencies for `ashley-calc`, `ashley-match`,
   `ashley-store`, `ashley-dict`, `ashley-core`, and `ashley-platform`), create a single release
-  commit and `v<version>` tag, and push. Publish the public crates (`ashley-calc`, `ashley-match`,
-  `ashley-store`, `ashley-dict`, `ashley-core`, `ashley-platform`, `ashley`) to crates.io in
-  lockstep with `cargo publish --workspace`. `.github/workflows/release.yml` builds and signs the
+  commit and `v<version>` tag, and push. `.github/workflows/release.yml` builds and signs the
   `arm64` macOS DMG on `macos-26` (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`) in parallel
   with 6-target `ashley` CLI binaries (`ashley-<target>[.exe]` for zero-config `cargo-binstall`),
-  publishes them together to the GitHub Release with `SHA256SUMS.txt`, and dispatches
-  `balthild/homebrew-tap`'s `update-cask.yml` via `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
+  creates the GitHub Release with `SHA256SUMS.txt`, and then in parallel publishes the 7 public
+  crates (`ashley-calc`, `ashley-match`, `ashley-store`, `ashley-dict`, `ashley-core`,
+  `ashley-platform`, `ashley`) to crates.io in lockstep via `cargo publish --workspace --locked`
+  using OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`, no GitHub Environment) and
+  dispatches `balthild/homebrew-tap`'s `update-cask.yml` via `HOMEBREW_TAP_GITHUB_PAT` for stable
+  releases.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
 - **TCC and signing**: Window switching requires macOS Accessibility permission, and native window

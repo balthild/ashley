@@ -6,7 +6,7 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -190,9 +190,13 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Publish release
+    name: Publish GitHub Release
     needs: [build-macos, build-cli]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      dmg_sha256: ${{ steps.checksums.outputs.dmg_sha256 }}
     defaults:
       run:
         shell: bash
@@ -209,9 +213,12 @@ jobs:
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
+        id: checksums
         run: |
           (cd dist && LC_ALL=C shasum -a 256 Ashley-*.dmg ashley-* > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
+          dmg_sha256="$(shasum -a 256 "dist/Ashley-v${SEMVER}.dmg" | awk '{print $1}')"
+          echo "dmg_sha256=$dmg_sha256" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         run: |
@@ -224,18 +231,62 @@ jobs:
             --title "Ashley $TAG" \
             --generate-notes
 
-      - name: Update Homebrew tap
-        if: ${{ !contains(needs.build-macos.outputs.semver, '-') }}
+  publish-crates:
+    name: Publish to crates.io
+    needs: [publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: publish-crates
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: Publish workspace crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --workspace --locked
+
+  publish-homebrew:
+    name: Update Homebrew tap
+    needs: [build-macos, publish]
+    if: ${{ !contains(needs.build-macos.outputs.semver, '-') }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Dispatch Homebrew tap update
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_PAT }}
+          SEMVER: ${{ needs.build-macos.outputs.semver }}
+          SHA256: ${{ needs.publish.outputs.dmg_sha256 }}
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
             echo "::error::Secret HOMEBREW_TAP_GITHUB_PAT is not set."
             exit 1
           fi
-          sha256="$(shasum -a 256 "dist/Ashley-v${SEMVER}.dmg" | awk '{print $1}')"
+          if [[ -z "$SHA256" ]]; then
+            echo "::error::Missing DMG SHA-256 output from publish job."
+            exit 1
+          fi
           gh workflow run update-cask.yml \
             --repo balthild/homebrew-tap \
             -f name="ashley" \
             -f semver="$SEMVER" \
-            -f sha256="$sha256"
+            -f sha256="$SHA256"

@@ -88,10 +88,15 @@ and dropped for the stated reason.
   `rust-toolchain.toml` without MSRV linting until external consumers require stable-toolchain
   guarantees.
 - **Publishing mechanics**: `cargo-release` handles lockstep version bumping, exact `=X` dependency
-  updates, tagging, and pushing with `publish = false`, while actual crates.io uploads use native
-  `cargo publish --workspace` (which packages, verifies against a temporary local registry, and
-  uploads `ashley-calc`, `ashley-match`, `ashley-store`, `ashley-dict`, `ashley-core`,
-  `ashley-platform`, and `ashley` in topological order).
+  updates, tagging, and pushing with `publish = false`. Pushing a `v*` tag triggers
+  `.github/workflows/release.yml`, which builds and tests macOS and CLI targets, creates the GitHub
+  Release first (so `cargo-binstall` immediately resolves uploaded binaries), and then runs native
+  `cargo publish --workspace --locked` in parallel with Homebrew tap dispatch. CI authenticates to
+  crates.io via OIDC Trusted Publishing (`rust-lang/crates-io-auth-action@v1`, no GitHub
+  Environment), publishing `ashley-calc`, `ashley-match`, `ashley-store`, `ashley-dict`,
+  `ashley-core`, `ashley-platform`, and `ashley` in topological order (any newly added public crate
+  still needs a one-time manual initial publish before Trusted Publishing can be linked on
+  crates.io).
 - **Rejected**:
   - Independent per-crate SemVer bumps for `ashley-calc` and `ashley-match`: unnecessary API
     stability burden while the engines evolve alongside Ashley.

@@ -91,7 +91,9 @@ lto = "thin"
 [workspace.metadata.release]
 # Keep crates.io publishing out of cargo-release: cargo-release 1.1.6 rejects
 # lockstep exact (`=X`) and minor workspace bumps in its pre-flight check.
-# Use `cargo release` for lockstep version bumps/tags, then `cargo publish --workspace`.
+# `cargo release` handles lockstep version bumps, tagging, and pushing;
+# `.github/workflows/release.yml` runs `cargo publish --workspace --locked`
+# automatically after tag builds pass.
 publish = false
 shared-version = true
 consolidate-commits = true
