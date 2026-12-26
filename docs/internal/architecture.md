@@ -40,12 +40,12 @@ Native shells do not parse mode prefixes, rank items, or decide action availabil
 dependencies are strictly one-way (`calc`, `match`, `store`, and `dict` are leaves):
 
 ```text
-ashley-calc  ──┬─> ashley (CLI)
-ashley-match ──┤
-               ├─> ashley-core ────────────────┐
-ashley-dict  ──┘        │                      ├─> ashley-ffi
-     └──────────────────┼──> ashley-platform ──┘
-ashley-store ───────────┘ (also consumed by ashley)
+ashley-calc  ──┐
+ashley-match ──┼─> ashley-core ──┬──────────────┐
+ashley-dict  ──┘        │        ├─> ashley (CLI/TUI)
+                        │        │      ▲
+                        ├─> ashley-platform ──> ashley-ffi
+ashley-store ───────────┴───────────────┘
 ```
 
 | Crate | Must not |

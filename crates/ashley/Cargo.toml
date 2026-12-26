@@ -11,10 +11,13 @@ description = "Cross-platform CLI for Ashley's bilingual fuzzy matcher and dimen
 
 [dependencies]
 ashley-calc = { workspace = true }
+ashley-core = { workspace = true }
+ashley-dict = { workspace = true }
 ashley-match = { workspace = true }
 ashley-store = { workspace = true }
 clap = { workspace = true }
 crossterm = { workspace = true }
+ignore = { workspace = true }
 ratatui = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }

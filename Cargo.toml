@@ -11,8 +11,8 @@ repository = "https://github.com/balthild/ashley"
 
 [workspace.dependencies]
 ashley-calc = { path = "crates/ashley-calc", version = "=0.2.3" }
-ashley-core = { path = "crates/ashley-core" }
-ashley-dict = { path = "crates/ashley-dict" }
+ashley-core = { path = "crates/ashley-core", version = "=0.2.3" }
+ashley-dict = { path = "crates/ashley-dict", version = "=0.2.3" }
 ashley-ffi = { path = "crates/ashley-ffi" }
 ashley-match = { path = "crates/ashley-match", version = "=0.2.3" }
 ashley-platform = { path = "crates/ashley-platform" }

@@ -78,18 +78,19 @@ and dropped for the stated reason.
 
 ### Lockstep crates.io publishing and split licensing (`MPL-2.0` / `GPL-3.0-or-later`)
 
-- **Reason**: `ashley` (CLI/TUI binary) and its reusable leaf crates (`ashley-calc`, `ashley-match`,
-  `ashley-store`) are published to crates.io in strict lockstep (`shared-version = true` and exact
-  `=X` workspace dependency pins) without per-crate SemVer guarantees, avoiding version-skew
-  breakage and per-crate release overhead. `ashley-calc`, `ashley-match`, and `ashley-store` use
-  `MPL-2.0` (matching `nucleo-matcher` and permitting file-level copyleft reuse), while `ashley` and
-  the remaining launcher crates stay `GPL-3.0-or-later`. The workspace keeps its nightly
-  `rust-toolchain.toml` without MSRV linting until external consumers require stable-toolchain
-  guarantees.
+- **Reason**: `ashley` (CLI/TUI binary) and the crates it depends on (`ashley-calc`, `ashley-match`,
+  `ashley-store`, `ashley-dict`, `ashley-core`) are published to crates.io in strict lockstep
+  (`shared-version = true` and exact `=X` workspace dependency pins) without per-crate SemVer
+  guarantees, avoiding version-skew breakage and per-crate release overhead. `ashley-calc`,
+  `ashley-match`, and `ashley-store` use `MPL-2.0` (matching `nucleo-matcher` and permitting
+  file-level copyleft reuse), while `ashley`, `ashley-dict`, `ashley-core`, and the remaining
+  desktop crates stay `GPL-3.0-or-later`. The workspace keeps its nightly `rust-toolchain.toml`
+  without MSRV linting until external consumers require stable-toolchain guarantees.
 - **Publishing mechanics**: `cargo-release` handles lockstep version bumping, exact `=X` dependency
   updates, tagging, and pushing with `publish = false`, while actual crates.io uploads use native
   `cargo publish --workspace` (which packages, verifies against a temporary local registry, and
-  uploads `ashley-calc`, `ashley-match`, `ashley-store`, and `ashley` in topological order).
+  uploads `ashley-calc`, `ashley-match`, `ashley-store`, `ashley-dict`, `ashley-core`, and `ashley`
+  in topological order).
 - **Rejected**:
   - Independent per-crate SemVer bumps for `ashley-calc` and `ashley-match`: unnecessary API
     stability burden while the engines evolve alongside Ashley.

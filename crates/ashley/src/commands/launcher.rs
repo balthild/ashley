@@ -1,0 +1,1268 @@
+use std::io::{self, IsTerminal};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::mpsc;
+use std::{fs, thread};
+
+use ashley_calc::ExchangeRates;
+use ashley_core::{
+	Config, DetailPane, Effect, FilePathMatchKind, FrecencyEvent, FrecencyStore, HistoryEvent,
+	HistoryStore, IndexRecord, InputEvent, LauncherState, ResultRow, RowKind, ViewState,
+};
+use ashley_dict::DictEntry;
+use ashley_match::{MatchConfig, MatchProfile};
+use ashley_store::{JournalOptions, JournalStore};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr;
+
+use crate::tui::highlight::{highlighted_spans, truncate_to_width};
+use crate::tui::input::TextInput;
+use crate::tui::terminal::TuiTerminal;
+use crate::{config, effects, exchange_rates, files};
+
+type FrecencyJournal = JournalStore<FrecencyStore, FrecencyEvent>;
+type HistoryJournal = JournalStore<HistoryStore, HistoryEvent>;
+
+const FRECENCY_JOURNAL_DIR: &str = "frecency";
+const HISTORY_JOURNAL_DIR: &str = "history";
+const LEGACY_FRECENCY_FILE: &str = "frecency.json";
+const LEGACY_HISTORY_FILE: &str = "history.json";
+
+enum LauncherMsg {
+	Terminal(Event),
+	TerminalError(String),
+	FileSearchResults {
+		request_id: u64,
+		items: Vec<IndexRecord>,
+	},
+	FilePathResults {
+		request_id: u64,
+		kind: FilePathMatchKind,
+		home_dir: Option<String>,
+		items: Vec<IndexRecord>,
+	},
+	ExchangeRatesUpdated {
+		rates: Option<ExchangeRates>,
+		error: Option<String>,
+	},
+}
+
+struct PersistedStores {
+	config_path: Option<PathBuf>,
+	rates_path: Option<PathBuf>,
+	frecency_journal: Option<FrecencyJournal>,
+	history_journal: Option<HistoryJournal>,
+}
+
+impl PersistedStores {
+	fn open(
+		data_dir: Option<&Path>,
+	) -> (
+		Config,
+		FrecencyStore,
+		HistoryStore,
+		Option<ExchangeRates>,
+		Self,
+	) {
+		let Some(dir) = data_dir else {
+			return (
+				Config::default(),
+				FrecencyStore::new(),
+				HistoryStore::new(),
+				None,
+				Self {
+					config_path: None,
+					rates_path: None,
+					frecency_journal: None,
+					history_journal: None,
+				},
+			);
+		};
+
+		let config_path = dir.join("config.toml");
+		let config = load_full_config(&config_path);
+
+		let frecency_journal = open_frecency_journal(dir).ok();
+		let history_journal = open_history_journal(dir).ok();
+
+		let frecency = frecency_journal
+			.as_ref()
+			.map(|j| j.state().clone())
+			.unwrap_or_default();
+		let mut history = history_journal
+			.as_ref()
+			.map(|j| j.state().clone())
+			.unwrap_or_default();
+		history.retain_files(|f| Path::new(&f.path).exists());
+
+		let rates_path = dir.join("exchange_rates.json");
+		let rates = exchange_rates::load_cached(&rates_path);
+
+		(
+			config,
+			frecency,
+			history,
+			rates,
+			Self {
+				config_path: Some(config_path),
+				rates_path: Some(rates_path),
+				frecency_journal,
+				history_journal,
+			},
+		)
+	}
+
+	fn persist_frecency(&mut self, state: &mut LauncherState) {
+		let pending = state.take_pending_frecency_events();
+		if pending.is_empty() {
+			return;
+		}
+		if let Some(journal) = self.frecency_journal.as_mut() {
+			if journal.append_batch(pending.clone()).is_ok() {
+				state.replace_frecency(journal.state().clone());
+			} else {
+				state.restore_pending_frecency_events(pending);
+			}
+		}
+	}
+
+	fn persist_history(&mut self, state: &mut LauncherState) {
+		let pending = state.take_pending_history_events();
+		if pending.is_empty() {
+			return;
+		}
+		if let Some(journal) = self.history_journal.as_mut() {
+			if journal.append_batch(pending.clone()).is_ok() {
+				let mut synced = journal.state().clone();
+				synced.retain_files(|f| Path::new(&f.path).exists());
+				state.replace_history(synced);
+			} else {
+				state.restore_pending_history_events(pending);
+			}
+		}
+	}
+}
+
+struct TuiLauncher {
+	state: LauncherState,
+	view: ViewState,
+	stores: PersistedStores,
+	query_input: TextInput,
+	action_menu_input: TextInput,
+	scroll: usize,
+	last_list_height: usize,
+	should_exit: bool,
+	exit_notice: Option<String>,
+	tx: mpsc::Sender<LauncherMsg>,
+}
+
+impl TuiLauncher {
+	fn open(data_dir: Option<&Path>, tx: mpsc::Sender<LauncherMsg>, now_secs: u64) -> Self {
+		let (cfg, frecency, history, rates, stores) = PersistedStores::open(data_dir);
+		let mut state = LauncherState::with_persisted(cfg, frecency, history);
+		if let Some(rates) = rates {
+			state.set_exchange_rates(rates);
+		}
+		let (view, effects) = state.step(InputEvent::PanelShown {
+			now_secs,
+			current_input_source: None,
+		});
+		let mut launcher = Self {
+			state,
+			view,
+			stores,
+			query_input: TextInput::default(),
+			action_menu_input: TextInput::default(),
+			scroll: 0,
+			last_list_height: 12,
+			should_exit: false,
+			exit_notice: None,
+			tx,
+		};
+		launcher.sync_inputs_from_view();
+		launcher.execute_effects(effects, now_secs);
+		launcher
+	}
+
+	fn dispatch(&mut self, event: InputEvent, now_secs: u64) {
+		let (view, effects) = self.state.step(event);
+		self.view = view;
+		self.sync_inputs_from_view();
+		self.ensure_selected_visible();
+		self.execute_effects(effects, now_secs);
+	}
+
+	fn sync_inputs_from_view(&mut self) {
+		if self.view.query != self.query_input.text() {
+			self.query_input = TextInput::new(&self.view.query);
+		}
+		if self.view.action_menu.open {
+			if self.view.action_menu.filter_query != self.action_menu_input.text() {
+				self.action_menu_input = TextInput::new(&self.view.action_menu.filter_query);
+			}
+		} else if !self.action_menu_input.text().is_empty() {
+			self.action_menu_input = TextInput::default();
+		}
+	}
+
+	fn ensure_selected_visible(&mut self) {
+		let Some(selected) = self.view.selected_index.map(|i| i as usize) else {
+			self.scroll = 0;
+			return;
+		};
+		let height = self.last_list_height.max(1);
+		if selected < self.scroll {
+			self.scroll = selected;
+		} else if selected >= self.scroll + height {
+			self.scroll = selected + 1 - height;
+		}
+	}
+
+	fn handle_key(&mut self, key: KeyEvent, now_secs: u64) {
+		if key.kind == KeyEventKind::Release {
+			return;
+		}
+
+		let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+		let alt = key.modifiers.contains(KeyModifiers::ALT);
+
+		// Ctrl+C always dismisses immediately.
+		if ctrl && key.code == KeyCode::Char('c') {
+			self.dispatch(InputEvent::PanelHidden, now_secs);
+			self.should_exit = true;
+			return;
+		}
+
+		if self.view.action_menu.open {
+			self.handle_action_menu_key(key, ctrl, alt, now_secs);
+			return;
+		}
+
+		match key.code {
+			KeyCode::Esc => self.dispatch(InputEvent::Cancel, now_secs),
+			KeyCode::Enter => self.dispatch(InputEvent::Confirm { now_secs }, now_secs),
+			KeyCode::Tab => self.dispatch(InputEvent::CompleteSelection { now_secs }, now_secs),
+			KeyCode::Char('k') if ctrl => self.dispatch(InputEvent::ToggleActionMenu, now_secs),
+			KeyCode::Down => self.dispatch(InputEvent::Navigate { delta: 1 }, now_secs),
+			KeyCode::Up => self.dispatch(InputEvent::Navigate { delta: -1 }, now_secs),
+			KeyCode::Char('n') if ctrl => {
+				self.dispatch(InputEvent::Navigate { delta: 1 }, now_secs);
+			}
+			KeyCode::Char('p') if ctrl => {
+				self.dispatch(InputEvent::Navigate { delta: -1 }, now_secs);
+			}
+			KeyCode::PageDown => {
+				let delta = self.last_list_height.max(1) as i32;
+				self.dispatch(InputEvent::Navigate { delta }, now_secs);
+			}
+			KeyCode::PageUp => {
+				let delta = -(self.last_list_height.max(1) as i32);
+				self.dispatch(InputEvent::Navigate { delta }, now_secs);
+			}
+			KeyCode::Left => self.query_input.move_left(),
+			KeyCode::Right => self.query_input.move_right(),
+			KeyCode::Home => self.query_input.move_home(),
+			KeyCode::End => self.query_input.move_end(),
+			KeyCode::Char('a') if ctrl => self.query_input.move_home(),
+			KeyCode::Char('e') if ctrl => self.query_input.move_end(),
+			KeyCode::Backspace if alt => {
+				if self.query_input.delete_word_backward() {
+					let text = self.query_input.text().to_owned();
+					self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+				}
+			}
+			KeyCode::Backspace => {
+				if self.query_input.text().is_empty() {
+					self.dispatch(InputEvent::BackspaceOnEmpty, now_secs);
+				} else if self.query_input.backspace() {
+					let text = self.query_input.text().to_owned();
+					self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+				}
+			}
+			KeyCode::Delete => {
+				if self.query_input.delete() {
+					let text = self.query_input.text().to_owned();
+					self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+				}
+			}
+			KeyCode::Char('w') if ctrl => {
+				if self.query_input.delete_word_backward() {
+					let text = self.query_input.text().to_owned();
+					self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+				}
+			}
+			KeyCode::Char('u') if ctrl => {
+				if self.query_input.clear_to_start() {
+					let text = self.query_input.text().to_owned();
+					self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+				}
+			}
+			KeyCode::Char(ch) if !ctrl && !alt => {
+				if self.query_input.insert_char(ch) {
+					let text = self.query_input.text().to_owned();
+					self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+				}
+			}
+			_ => {}
+		}
+	}
+
+	fn handle_action_menu_key(&mut self, key: KeyEvent, ctrl: bool, alt: bool, now_secs: u64) {
+		match key.code {
+			KeyCode::Esc => self.dispatch(InputEvent::Cancel, now_secs),
+			KeyCode::Char('k') if ctrl => self.dispatch(InputEvent::ToggleActionMenu, now_secs),
+			KeyCode::Enter => self.dispatch(InputEvent::Confirm { now_secs }, now_secs),
+			KeyCode::Down => self.dispatch(InputEvent::Navigate { delta: 1 }, now_secs),
+			KeyCode::Up => self.dispatch(InputEvent::Navigate { delta: -1 }, now_secs),
+			KeyCode::Char('n') if ctrl => {
+				self.dispatch(InputEvent::Navigate { delta: 1 }, now_secs);
+			}
+			KeyCode::Char('p') if ctrl => {
+				self.dispatch(InputEvent::Navigate { delta: -1 }, now_secs);
+			}
+			KeyCode::Left => self.action_menu_input.move_left(),
+			KeyCode::Right => self.action_menu_input.move_right(),
+			KeyCode::Backspace => {
+				if self.action_menu_input.backspace() {
+					let text = self.action_menu_input.text().to_owned();
+					self.dispatch(InputEvent::ActionMenuQueryChanged { text }, now_secs);
+				}
+			}
+			KeyCode::Char('u') if ctrl => {
+				if self.action_menu_input.clear_to_start() {
+					let text = self.action_menu_input.text().to_owned();
+					self.dispatch(InputEvent::ActionMenuQueryChanged { text }, now_secs);
+				}
+			}
+			KeyCode::Char(ch) if !ctrl && !alt => {
+				if self.action_menu_input.insert_char(ch) {
+					let text = self.action_menu_input.text().to_owned();
+					self.dispatch(InputEvent::ActionMenuQueryChanged { text }, now_secs);
+				}
+			}
+			_ => {}
+		}
+	}
+
+	fn handle_paste(&mut self, raw: &str, now_secs: u64) {
+		if self.view.action_menu.open {
+			if self.action_menu_input.insert_str(raw) {
+				let text = self.action_menu_input.text().to_owned();
+				self.dispatch(InputEvent::ActionMenuQueryChanged { text }, now_secs);
+			}
+		} else if self.query_input.insert_str(raw) {
+			let text = self.query_input.text().to_owned();
+			self.dispatch(InputEvent::QueryChanged { text, now_secs }, now_secs);
+		}
+	}
+
+	fn execute_effects(&mut self, effects_batch: Vec<Effect>, now_secs: u64) {
+		for effect in effects_batch {
+			match effect {
+				Effect::PersistFrecency => self.stores.persist_frecency(&mut self.state),
+				Effect::PersistHistory => self.stores.persist_history(&mut self.state),
+				Effect::CopyText { text } => match effects::copy_to_clipboard(&text) {
+					Ok(()) => self.exit_notice = Some(format!("Copied: {text}")),
+					Err(err) => self.exit_notice = Some(format!("Copy failed ({err}): {text}")),
+				},
+				Effect::OpenFile { path } | Effect::LaunchApp { path, .. } => {
+					if let Err(err) = effects::open_target(&path) {
+						self.exit_notice = Some(err);
+					}
+				}
+				Effect::OpenUrl { url } => {
+					if let Err(err) = effects::open_target(&url) {
+						self.exit_notice = Some(err);
+					}
+				}
+				Effect::RevealFile { path } => {
+					if let Err(err) = effects::reveal_file(&path) {
+						self.exit_notice = Some(err);
+					}
+				}
+				Effect::SearchFiles {
+					request_id,
+					query,
+					paths,
+					excluded_paths,
+					limit,
+				} => {
+					let tx = self.tx.clone();
+					let match_config = MatchConfig {
+						profile: MatchProfile::Path,
+						fuzzy_pinyin: self.state.config().fuzzy_pinyin.into(),
+					};
+					thread::spawn(move || {
+						let items = files::search_files(
+							&query,
+							&paths,
+							&excluded_paths,
+							match_config,
+							limit as usize,
+						);
+						let _ = tx.send(LauncherMsg::FileSearchResults { request_id, items });
+					});
+				}
+				Effect::MatchFilePath {
+					request_id,
+					query,
+					limit,
+				} => {
+					let tx = self.tx.clone();
+					thread::spawn(move || {
+						let matched = files::match_file_path(&query, limit as usize);
+						let _ = tx.send(LauncherMsg::FilePathResults {
+							request_id,
+							kind: matched.kind,
+							home_dir: matched.home_dir,
+							items: matched.items,
+						});
+					});
+				}
+				Effect::FetchExchangeRates => {
+					let tx = self.tx.clone();
+					let rates_path = self.stores.rates_path.clone();
+					thread::spawn(move || match exchange_rates::fetch_latest(now_secs) {
+						Ok(rates) => {
+							if let Some(path) = rates_path.as_deref() {
+								let _ = exchange_rates::save_cached(path, &rates);
+							}
+							let _ = tx.send(LauncherMsg::ExchangeRatesUpdated {
+								rates: Some(rates),
+								error: None,
+							});
+						}
+						Err(err) => {
+							let _ = tx.send(LauncherMsg::ExchangeRatesUpdated {
+								rates: None,
+								error: Some(err),
+							});
+						}
+					});
+				}
+				Effect::QueryDictionary { request_id, .. } => {
+					self.dispatch(
+						InputEvent::DictionaryResults {
+							request_id,
+							entries: Vec::new(),
+							error: Some(
+								"Offline dictionary is not yet configured for the standalone TUI.".to_owned(),
+							),
+						},
+						now_secs,
+					);
+				}
+				Effect::RefreshDisks => {
+					self.dispatch(
+						InputEvent::DisksUpdated {
+							items: Vec::new(),
+							now_secs,
+						},
+						now_secs,
+					);
+				}
+				Effect::OpenSettingsWindow { .. } => {
+					let path_hint = self
+						.stores
+						.config_path
+						.as_ref()
+						.map(|p| p.display().to_string())
+						.unwrap_or_else(|| "config.toml".to_owned());
+					self.exit_notice = Some(format!("Edit Ashley settings at {path_hint}"));
+					self.dispatch(InputEvent::CloseSettings, now_secs);
+				}
+				Effect::HidePanel => {
+					self.should_exit = true;
+				}
+				Effect::FocusWindow { .. }
+				| Effect::EjectDisk { .. }
+				| Effect::EjectAllDisks
+				| Effect::RefreshIndex
+				| Effect::CloseSettingsWindow
+				| Effect::PersistConfig { .. }
+				| Effect::SelectInputSource { .. }
+				| Effect::RestoreInputSource { .. } => {}
+			}
+		}
+	}
+
+	fn render(&mut self, frame: &mut Frame<'_>) {
+		let area = frame.area();
+		let chunks = Layout::default()
+			.direction(Direction::Vertical)
+			.constraints([
+				Constraint::Length(3),
+				Constraint::Min(3),
+				Constraint::Length(1),
+			])
+			.split(area);
+
+		self.render_search_bar(frame, chunks[0]);
+		self.render_body(frame, chunks[1]);
+		self.render_footer(frame, chunks[2]);
+
+		if self.view.action_menu.open {
+			self.render_action_menu(frame, area);
+		}
+	}
+
+	fn render_search_bar(&self, frame: &mut Frame<'_>, area: Rect) {
+		let block = Block::bordered()
+			.border_type(BorderType::Rounded)
+			.border_style(Style::default().fg(Color::Cyan))
+			.title(Span::styled(
+				" Ashley ",
+				Style::default()
+					.fg(Color::Cyan)
+					.add_modifier(Modifier::BOLD),
+			));
+		let inner = block.inner(area);
+		frame.render_widget(block, area);
+
+		let mut spans = Vec::new();
+		let mut prefix_width = 1usize;
+		spans.push(Span::raw(" "));
+
+		if let Some(pill) = &self.view.mode_pill {
+			let pill_text = format!(" {pill} ");
+			prefix_width += pill_text.width() + 1;
+			spans.push(Span::styled(
+				pill_text,
+				Style::default()
+					.bg(Color::Cyan)
+					.fg(Color::Black)
+					.add_modifier(Modifier::BOLD),
+			));
+			spans.push(Span::raw(" "));
+		}
+
+		let query_budget = usize::from(inner.width).saturating_sub(prefix_width);
+		let cursor_col = if self.query_input.text().is_empty() {
+			let (placeholder, _) = truncate_to_width(&self.view.placeholder, query_budget);
+			spans.push(Span::styled(
+				placeholder.to_owned(),
+				Style::default().fg(Color::DarkGray),
+			));
+			0
+		} else {
+			let (visible, col) = self.query_input.visible_slice(query_budget);
+			spans.push(Span::raw(visible.to_owned()));
+			col
+		};
+
+		frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+
+		if !self.view.action_menu.open && inner.width > 0 {
+			let cursor_x = inner.x.saturating_add(
+				(prefix_width + cursor_col).min(usize::from(inner.width.saturating_sub(1))) as u16,
+			);
+			frame.set_cursor_position(Position::new(cursor_x, inner.y));
+		}
+	}
+
+	fn render_body(&mut self, frame: &mut Frame<'_>, area: Rect) {
+		let show_split = self.view.detail_pane.is_some() && area.width >= 64;
+		if show_split {
+			let panes = Layout::default()
+				.direction(Direction::Horizontal)
+				.constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+				.split(area);
+			self.render_results(frame, panes[0]);
+			if let Some(detail) = &self.view.detail_pane {
+				render_detail_pane(frame, panes[1], detail);
+			}
+		} else {
+			self.render_results(frame, area);
+		}
+	}
+
+	fn render_results(&mut self, frame: &mut Frame<'_>, area: Rect) {
+		let block = Block::bordered()
+			.border_type(BorderType::Rounded)
+			.border_style(Style::default().fg(Color::DarkGray));
+		let inner = block.inner(area);
+		frame.render_widget(block, area);
+
+		let list_height = usize::from(inner.height).max(1);
+		self.last_list_height = list_height;
+		self.ensure_selected_visible();
+
+		if self.view.results.is_empty() {
+			let empty_text = if self.view.query.trim().is_empty() && self.view.mode_pill.is_none() {
+				"Type a math/unit/currency expression (e.g. 5000 MiB / 50 Mbps, 100 usd in cny) or 'f ' to search files."
+			} else {
+				"No matching results."
+			};
+			frame.render_widget(
+				Paragraph::new(Line::from(Span::styled(
+					format!(" {empty_text}"),
+					Style::default().fg(Color::DarkGray),
+				)))
+				.wrap(Wrap { trim: false }),
+				inner,
+			);
+			return;
+		}
+
+		let selected_idx = self.view.selected_index.map(|i| i as usize);
+		let row_width = usize::from(inner.width);
+
+		let items: Vec<ListItem<'static>> = self
+			.view
+			.results
+			.iter()
+			.enumerate()
+			.skip(self.scroll)
+			.take(list_height)
+			.map(|(idx, row)| render_result_row(row, selected_idx == Some(idx), row_width))
+			.collect();
+
+		frame.render_widget(List::new(items), inner);
+	}
+
+	fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
+		let mut spans = Vec::new();
+		spans.push(Span::raw(" "));
+
+		if let Some(status) = &self.view.status_message {
+			spans.push(Span::styled(
+				status.clone(),
+				Style::default().fg(Color::Yellow),
+			));
+		} else if !self.view.footer_hints.is_empty() {
+			for (idx, hint) in self.view.footer_hints.iter().enumerate() {
+				if idx > 0 {
+					spans.push(Span::styled("  ·  ", Style::default().fg(Color::DarkGray)));
+				}
+				let key_label = format_terminal_shortcut(&hint.key);
+				spans.push(Span::styled(
+					format!("[{key_label}]"),
+					Style::default()
+						.fg(Color::Cyan)
+						.add_modifier(Modifier::BOLD),
+				));
+				spans.push(Span::styled(
+					format!(" {}", hint.label),
+					Style::default().fg(Color::Gray),
+				));
+			}
+			spans.push(Span::styled(
+				"  ·  [Esc] quit",
+				Style::default().fg(Color::DarkGray),
+			));
+		} else {
+			spans.push(Span::styled(
+				"f <query> files  ·  Ctrl+K actions  ·  ↑/↓ history  ·  Esc quit",
+				Style::default().fg(Color::DarkGray),
+			));
+		}
+
+		frame.render_widget(Paragraph::new(Line::from(spans)), area);
+	}
+
+	fn render_action_menu(&self, frame: &mut Frame<'_>, area: Rect) {
+		let popup_width = area.width.clamp(24, 48).min(area.width);
+		let item_rows = self.view.action_menu.items.len().clamp(1, 10) as u16;
+		let popup_height = (item_rows + 4).min(area.height);
+
+		let x = area
+			.x
+			.saturating_add(area.width.saturating_sub(popup_width + 1));
+		let y = area
+			.y
+			.saturating_add(area.height.saturating_sub(popup_height + 1));
+		let popup = Rect::new(x, y, popup_width, popup_height);
+
+		frame.render_widget(Clear, popup);
+		let block = Block::bordered()
+			.border_type(BorderType::Rounded)
+			.border_style(Style::default().fg(Color::Yellow))
+			.title(Span::styled(
+				" Actions ",
+				Style::default()
+					.fg(Color::Yellow)
+					.add_modifier(Modifier::BOLD),
+			));
+		let inner = block.inner(popup);
+		frame.render_widget(block, popup);
+
+		let parts = Layout::default()
+			.direction(Direction::Vertical)
+			.constraints([
+				Constraint::Length(1),
+				Constraint::Length(1),
+				Constraint::Min(1),
+			])
+			.split(inner);
+
+		let prompt = "> ";
+		let filter_budget = usize::from(parts[0].width).saturating_sub(prompt.width());
+		let (visible_filter, col) = self.action_menu_input.visible_slice(filter_budget);
+		let filter_line = if self.action_menu_input.text().is_empty() {
+			Line::from(vec![
+				Span::styled(prompt, Style::default().fg(Color::Yellow)),
+				Span::styled("Filter actions…", Style::default().fg(Color::DarkGray)),
+			])
+		} else {
+			Line::from(vec![
+				Span::styled(prompt, Style::default().fg(Color::Yellow)),
+				Span::raw(visible_filter.to_owned()),
+			])
+		};
+		frame.render_widget(Paragraph::new(filter_line), parts[0]);
+
+		if parts[0].width > 0 {
+			let cursor_x = parts[0].x.saturating_add(
+				(prompt.width() + col).min(usize::from(parts[0].width.saturating_sub(1))) as u16,
+			);
+			frame.set_cursor_position(Position::new(cursor_x, parts[0].y));
+		}
+
+		frame.render_widget(
+			Paragraph::new(Span::styled(
+				"─".repeat(usize::from(parts[1].width)),
+				Style::default().fg(Color::DarkGray),
+			)),
+			parts[1],
+		);
+
+		let selected = self.view.action_menu.selected_index.map(|i| i as usize);
+		let items: Vec<ListItem<'static>> = if self.view.action_menu.items.is_empty() {
+			vec![ListItem::new(Line::from(Span::styled(
+				" No matching actions",
+				Style::default().fg(Color::DarkGray),
+			)))]
+		} else {
+			self
+				.view
+				.action_menu
+				.items
+				.iter()
+				.enumerate()
+				.map(|(idx, action)| {
+					let is_active = selected == Some(idx);
+					let row_bg = if is_active {
+						Style::default().bg(Color::DarkGray)
+					} else {
+						Style::default()
+					};
+					let title_style = if action.destructive {
+						row_bg.fg(Color::Red).add_modifier(Modifier::BOLD)
+					} else if is_active {
+						row_bg.fg(Color::White).add_modifier(Modifier::BOLD)
+					} else {
+						Style::default()
+					};
+
+					let shortcut = action
+						.shortcut
+						.as_deref()
+						.map(format_terminal_shortcut)
+						.unwrap_or_default();
+					let shortcut_width = if shortcut.is_empty() {
+						0
+					} else {
+						shortcut.width() + 2
+					};
+					let title_budget = usize::from(parts[2].width).saturating_sub(2 + shortcut_width);
+					let (title_text, truncated) = truncate_to_width(&action.title, title_budget);
+					let title_display = if truncated {
+						format!("{title_text}…")
+					} else {
+						title_text.to_owned()
+					};
+					let pad =
+						usize::from(parts[2].width).saturating_sub(2 + title_display.width() + shortcut_width);
+
+					let mut spans = vec![
+						Span::styled(
+							if is_active { "▌ " } else { "  " },
+							row_bg.fg(Color::Yellow).add_modifier(Modifier::BOLD),
+						),
+						Span::styled(title_display, title_style),
+					];
+					if !shortcut.is_empty() {
+						spans.push(Span::styled(" ".repeat(pad + 1), row_bg));
+						spans.push(Span::styled(shortcut, row_bg.fg(Color::DarkGray)));
+						spans.push(Span::styled(" ", row_bg));
+					}
+					ListItem::new(Line::from(spans)).style(row_bg)
+				})
+				.collect()
+		};
+
+		frame.render_widget(List::new(items), parts[2]);
+	}
+}
+
+fn render_result_row(row: &ResultRow, is_active: bool, row_width: usize) -> ListItem<'static> {
+	let row_bg = if is_active {
+		Style::default().bg(Color::DarkGray)
+	} else {
+		Style::default()
+	};
+	let base_style = if is_active {
+		row_bg.fg(Color::White).add_modifier(Modifier::BOLD)
+	} else {
+		Style::default()
+	};
+	let match_style = if is_active {
+		row_bg.fg(Color::Yellow).add_modifier(Modifier::BOLD)
+	} else {
+		Style::default()
+			.fg(Color::Yellow)
+			.add_modifier(Modifier::BOLD)
+	};
+	let muted_style = if is_active {
+		row_bg.fg(Color::Gray)
+	} else {
+		Style::default().fg(Color::DarkGray)
+	};
+
+	let badge_text = row
+		.badge
+		.as_deref()
+		.unwrap_or_else(|| default_kind_badge(row.kind));
+	let badge = format!(" [{badge_text}]");
+	let badge_width = badge.width();
+
+	let indicator = if is_active { "▌ " } else { "  " };
+	let content_budget = row_width.saturating_sub(2 + badge_width + 1);
+
+	let highlight_ranges: Vec<Range<usize>> = row
+		.highlights
+		.iter()
+		.map(|h| h.start as usize..h.end as usize)
+		.collect();
+
+	let title_spans = highlighted_spans(
+		&row.title,
+		&highlight_ranges,
+		content_budget,
+		base_style,
+		match_style,
+	);
+	let title_used: usize = title_spans.iter().map(|s| s.content.width()).sum();
+
+	let mut spans = Vec::new();
+	spans.push(Span::styled(
+		indicator.to_owned(),
+		row_bg.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+	));
+	spans.extend(title_spans);
+
+	let mut used_width = 2 + title_used;
+	let remaining = content_budget.saturating_sub(title_used);
+
+	let secondary = row.matched_alias.as_deref().or(row.subtitle.as_deref());
+	if let Some(sec) = secondary
+		&& remaining > 4
+	{
+		let sec_budget = remaining.saturating_sub(2);
+		spans.push(Span::styled("  ", row_bg));
+		if row.matched_alias.is_some() && !row.alias_highlights.is_empty() {
+			let alias_ranges: Vec<Range<usize>> = row
+				.alias_highlights
+				.iter()
+				.map(|h| h.start as usize..h.end as usize)
+				.collect();
+			let alias_spans = highlighted_spans(sec, &alias_ranges, sec_budget, muted_style, match_style);
+			used_width += 2 + alias_spans.iter().map(|s| s.content.width()).sum::<usize>();
+			spans.extend(alias_spans);
+		} else {
+			let (sec_text, truncated) = truncate_to_width(sec, sec_budget);
+			let sec_display = if truncated {
+				format!("{sec_text}…")
+			} else {
+				sec_text.to_owned()
+			};
+			used_width += 2 + sec_display.width();
+			spans.push(Span::styled(sec_display, muted_style));
+		}
+	}
+
+	let pad = row_width.saturating_sub(used_width + badge_width + 1);
+	if pad > 0 {
+		spans.push(Span::styled(" ".repeat(pad), row_bg));
+	}
+	spans.push(Span::styled(badge, muted_style));
+	spans.push(Span::styled(" ", row_bg));
+
+	ListItem::new(Line::from(spans)).style(row_bg)
+}
+
+fn render_detail_pane(frame: &mut Frame<'_>, area: Rect, detail: &DetailPane) {
+	let block = Block::bordered()
+		.border_type(BorderType::Rounded)
+		.border_style(Style::default().fg(Color::DarkGray))
+		.title(Span::styled(
+			" Details ",
+			Style::default().fg(Color::DarkGray),
+		));
+	let inner = block.inner(area);
+	frame.render_widget(block, area);
+
+	let lines = match detail {
+		DetailPane::FilePreview {
+			name,
+			path,
+			is_dir,
+			size_bytes,
+			..
+		} => {
+			let mut out = vec![
+				Line::from(Span::styled(
+					name.clone(),
+					Style::default()
+						.fg(Color::White)
+						.add_modifier(Modifier::BOLD),
+				)),
+				Line::raw(""),
+				Line::from(vec![
+					Span::styled("Kind: ", Style::default().fg(Color::DarkGray)),
+					Span::raw(if *is_dir { "Directory" } else { "File" }),
+				]),
+			];
+			if let Some(size) = size_bytes {
+				out.push(Line::from(vec![
+					Span::styled("Size: ", Style::default().fg(Color::DarkGray)),
+					Span::raw(format_bytes(*size)),
+				]));
+			}
+			out.push(Line::raw(""));
+			out.push(Line::from(Span::styled(
+				"Path:",
+				Style::default().fg(Color::DarkGray),
+			)));
+			out.push(Line::from(Span::raw(path.clone())));
+			out
+		}
+		DetailPane::Dictionary { entry } => render_dict_entry(entry),
+		DetailPane::Message { title, body } => vec![
+			Line::from(Span::styled(
+				title.clone(),
+				Style::default()
+					.fg(Color::Yellow)
+					.add_modifier(Modifier::BOLD),
+			)),
+			Line::raw(""),
+			Line::from(Span::raw(body.clone())),
+		],
+	};
+
+	frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
+fn render_dict_entry(entry: &DictEntry) -> Vec<Line<'static>> {
+	let mut lines = vec![Line::from(Span::styled(
+		entry.headword.clone(),
+		Style::default()
+			.fg(Color::White)
+			.add_modifier(Modifier::BOLD),
+	))];
+	if !entry.phonetics.is_empty() {
+		let phonetics: Vec<String> = entry.phonetics.iter().map(|p| p.text.clone()).collect();
+		lines.push(Line::from(Span::styled(
+			phonetics.join("  "),
+			Style::default().fg(Color::Cyan),
+		)));
+	}
+	for group in &entry.groups {
+		lines.push(Line::raw(""));
+		if !group.part_of_speech.trim().is_empty() {
+			lines.push(Line::from(Span::styled(
+				group.part_of_speech.clone(),
+				Style::default()
+					.fg(Color::Yellow)
+					.add_modifier(Modifier::BOLD),
+			)));
+		}
+		for (idx, sense) in group.senses.iter().enumerate() {
+			lines.push(Line::from(format!("{}. {}", idx + 1, sense.definition)));
+		}
+	}
+	if entry.groups.is_empty()
+		&& let Some(raw) = &entry.raw_text
+	{
+		lines.push(Line::raw(""));
+		lines.push(Line::from(raw.clone()));
+	}
+	lines
+}
+
+fn default_kind_badge(kind: RowKind) -> &'static str {
+	match kind {
+		RowKind::App => "App",
+		RowKind::Window => "Window",
+		RowKind::File => "File",
+		RowKind::Command => "Cmd",
+		RowKind::SystemSetting => "Setting",
+		RowKind::Disk => "Disk",
+		RowKind::DictionaryEntry => "Dict",
+		RowKind::Calculator => "Calc",
+	}
+}
+
+fn format_terminal_shortcut(raw: &str) -> String {
+	raw
+		.replace("⌘⇧", "Ctrl+Shift+")
+		.replace('⌘', "Ctrl+")
+		.replace('↩', "Enter")
+}
+
+fn format_bytes(bytes: u64) -> String {
+	const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB"];
+	let mut value = bytes as f64;
+	let mut unit_idx = 0usize;
+	while value >= 1024.0 && unit_idx + 1 < UNITS.len() {
+		value /= 1024.0;
+		unit_idx += 1;
+	}
+	if unit_idx == 0 {
+		format!("{bytes} B")
+	} else {
+		format!("{value:.1} {}", UNITS[unit_idx])
+	}
+}
+
+fn load_full_config(path: &Path) -> Config {
+	let Ok(raw) = fs::read_to_string(path) else {
+		return Config::default();
+	};
+	let Ok(mut cfg) = toml::from_str::<Config>(&raw) else {
+		return Config::default();
+	};
+	cfg.normalize();
+	cfg
+}
+
+fn open_frecency_journal(data_dir: &Path) -> Result<FrecencyJournal, ashley_store::StoreError> {
+	let mut journal = JournalStore::open(
+		data_dir.join(FRECENCY_JOURNAL_DIR),
+		FrecencyStore::apply_event,
+		JournalOptions::default(),
+	)?;
+	let legacy_path = data_dir.join(LEGACY_FRECENCY_FILE);
+	if journal.generation() == 0
+		&& journal.event_count() == 0
+		&& let Ok(Some(legacy)) = ashley_store::read_json::<FrecencyStore>(&legacy_path)
+	{
+		let _ = journal.seed_if_empty(legacy)?;
+	}
+	Ok(journal)
+}
+
+fn open_history_journal(data_dir: &Path) -> Result<HistoryJournal, ashley_store::StoreError> {
+	let mut journal = JournalStore::open(
+		data_dir.join(HISTORY_JOURNAL_DIR),
+		HistoryStore::apply_event,
+		JournalOptions::default(),
+	)?;
+	let legacy_path = data_dir.join(LEGACY_HISTORY_FILE);
+	if journal.generation() == 0
+		&& journal.event_count() == 0
+		&& let Ok(Some(mut legacy)) = ashley_store::read_json::<HistoryStore>(&legacy_path)
+	{
+		legacy.retain_files(|f| Path::new(&f.path).exists());
+		let _ = journal.seed_if_empty(legacy)?;
+	}
+	Ok(journal)
+}
+
+pub(crate) fn run() -> Result<ExitCode, String> {
+	if !io::stdin().is_terminal() {
+		return Err(
+			"interactive launcher requires a terminal (use `ashley pick` or `ashley match` for piped stdin)"
+				.to_owned(),
+		);
+	}
+
+	let (tx, rx) = mpsc::channel::<LauncherMsg>();
+	let data_dir = config::default_data_dir();
+	let now_secs = exchange_rates::now_unix_secs();
+
+	let mut launcher = TuiLauncher::open(data_dir.as_deref(), tx.clone(), now_secs);
+	let mut terminal = TuiTerminal::enter()?;
+
+	thread::spawn(move || {
+		loop {
+			match event::read() {
+				Ok(ev) => {
+					if tx.send(LauncherMsg::Terminal(ev)).is_err() {
+						break;
+					}
+				}
+				Err(err) => {
+					let _ = tx.send(LauncherMsg::TerminalError(err.to_string()));
+					break;
+				}
+			}
+		}
+	});
+
+	terminal.draw(|frame| launcher.render(frame))?;
+
+	while !launcher.should_exit {
+		let Ok(first) = rx.recv() else {
+			break;
+		};
+		let now = exchange_rates::now_unix_secs();
+		process_message(&mut launcher, first, now)?;
+		while !launcher.should_exit {
+			let Ok(next) = rx.try_recv() else {
+				break;
+			};
+			process_message(&mut launcher, next, now)?;
+		}
+		if !launcher.should_exit {
+			terminal.draw(|frame| launcher.render(frame))?;
+		}
+	}
+
+	terminal.restore();
+	if let Some(notice) = launcher.exit_notice {
+		eprintln!("{notice}");
+	}
+	Ok(ExitCode::SUCCESS)
+}
+
+fn process_message(
+	launcher: &mut TuiLauncher,
+	msg: LauncherMsg,
+	now_secs: u64,
+) -> Result<(), String> {
+	match msg {
+		LauncherMsg::Terminal(Event::Key(key)) => launcher.handle_key(key, now_secs),
+		LauncherMsg::Terminal(Event::Paste(text)) => launcher.handle_paste(&text, now_secs),
+		LauncherMsg::Terminal(Event::Resize(_, _)) | LauncherMsg::Terminal(_) => {}
+		LauncherMsg::TerminalError(err) => return Err(format!("terminal input error: {err}")),
+		LauncherMsg::FileSearchResults { request_id, items } => {
+			launcher.dispatch(
+				InputEvent::FileSearchResults {
+					request_id,
+					items,
+					now_secs,
+				},
+				now_secs,
+			);
+		}
+		LauncherMsg::FilePathResults {
+			request_id,
+			kind,
+			home_dir,
+			items,
+		} => {
+			launcher.dispatch(
+				InputEvent::FilePathResults {
+					request_id,
+					kind,
+					home_dir,
+					items,
+					now_secs,
+				},
+				now_secs,
+			);
+		}
+		LauncherMsg::ExchangeRatesUpdated { rates, error } => {
+			launcher.dispatch(
+				InputEvent::ExchangeRatesUpdated {
+					rates,
+					error,
+					now_secs,
+				},
+				now_secs,
+			);
+		}
+	}
+	Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+	use std::sync::atomic::{AtomicU64, Ordering};
+
+	use ashley_core::ModeId;
+
+	use super::*;
+
+	static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+	fn unique_data_dir(name: &str) -> PathBuf {
+		let seq = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+		let dir = std::env::temp_dir().join(format!(
+			"ashley-tui-launcher-{name}-{}-{seq}",
+			std::process::id()
+		));
+		fs::create_dir_all(&dir).unwrap();
+		dir
+	}
+
+	fn key(code: KeyCode) -> KeyEvent {
+		KeyEvent::new(code, KeyModifiers::NONE)
+	}
+
+	#[test]
+	fn evaluates_inline_calculator_and_persists_query_history_to_journal() {
+		let dir = unique_data_dir("calc-history");
+		let (tx, _rx) = mpsc::channel();
+		let now = 1_700_000_000;
+
+		let mut launcher = TuiLauncher::open(Some(&dir), tx, now);
+		for ch in "1 + 2 * 3".chars() {
+			launcher.handle_key(key(KeyCode::Char(ch)), now);
+		}
+
+		assert_eq!(launcher.view.results[0].kind, RowKind::Calculator);
+		assert_eq!(launcher.view.results[0].title, "7");
+
+		// Escape records default query history into the shared ashley-store journal and exits.
+		launcher.handle_key(key(KeyCode::Esc), now);
+		assert!(launcher.should_exit);
+
+		let reopened = open_history_journal(&dir).unwrap();
+		assert_eq!(reopened.state().queries(), &["1 + 2 * 3"]);
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn switches_prefix_mode_toggles_action_menu_and_exits_mode_on_empty_backspace() {
+		let dir = unique_data_dir("modes");
+		let (tx, _rx) = mpsc::channel();
+		let now = 1_700_000_000;
+
+		let mut launcher = TuiLauncher::open(Some(&dir), tx, now);
+		launcher.handle_key(key(KeyCode::Char('f')), now);
+		launcher.handle_key(key(KeyCode::Char(' ')), now);
+
+		assert_eq!(launcher.view.mode, ModeId::FileSearch);
+		assert_eq!(launcher.view.mode_pill.as_deref(), Some("Files"));
+		assert_eq!(launcher.query_input.text(), "");
+
+		// Backspace on empty input returns cleanly to default mode.
+		launcher.handle_key(key(KeyCode::Backspace), now);
+		assert_eq!(launcher.view.mode, ModeId::Default);
+		assert_eq!(launcher.view.mode_pill, None);
+
+		// Ctrl+K toggles action menu; Esc closes action menu without exiting the TUI.
+		for ch in "2^8".chars() {
+			launcher.handle_key(key(KeyCode::Char(ch)), now);
+		}
+		launcher.handle_key(
+			KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL),
+			now,
+		);
+		assert!(launcher.view.action_menu.open);
+		launcher.handle_key(key(KeyCode::Esc), now);
+		assert!(!launcher.view.action_menu.open);
+		assert!(!launcher.should_exit);
+
+		let _ = fs::remove_dir_all(&dir);
+	}
+}

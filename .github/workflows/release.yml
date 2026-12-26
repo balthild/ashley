@@ -168,7 +168,7 @@ jobs:
 
       - name: Run CLI tests
         if: ${{ matrix.test }}
-        run: cargo test -p ashley -p ashley-calc -p ashley-match -p ashley-store --target="${{ matrix.target }}"
+        run: cargo test -p ashley -p ashley-calc -p ashley-match -p ashley-store -p ashley-dict -p ashley-core --target="${{ matrix.target }}"
 
       - name: Build CLI binary
         run: |

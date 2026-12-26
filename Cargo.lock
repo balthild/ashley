@@ -102,10 +102,13 @@ name = "ashley"
 version = "0.2.3"
 dependencies = [
  "ashley-calc",
+ "ashley-core",
+ "ashley-dict",
  "ashley-match",
  "ashley-store",
  "clap",
  "crossterm",
+ "ignore",
  "ratatui",
  "rustls",
  "serde",

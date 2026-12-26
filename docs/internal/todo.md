@@ -16,8 +16,11 @@ Staged roadmap targeting an interactive terminal shell while starting with compo
     `ashley-match`, `ratatui`, and `crossterm` (implemented).
   - Optional companion subcommands (`dict`, `explain`, `config`) once the core commands settle.
 - **Stage 2 (Interactive TUI shell)**:
-  - Standalone terminal launcher driving `ashley-core` (`InputEvent` -> `(ViewState, Vec<Effect>)`)
-    with prefix modes, split detail panes, action menus, and shared `ashley-store` journals.
+  - Standalone terminal launcher (`ashley`) driving `ashley-core` (`InputEvent` -> `(ViewState,
+    Vec<Effect>)`) with prefix modes, cross-platform file search and `Tab` path completion, split
+    detail panes, `Ctrl+K` action menus, shared `exchange_rates.json`, and shared `ashley-store`
+    journals (implemented; offline dictionary integration follows the cross-platform dictionary
+    provider below).
 
 ## Windows Support
 

@@ -3,10 +3,14 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
-#[command(name = "ashley", version, about = "Cross-platform CLI for Ashley")]
+#[command(
+	name = "ashley",
+	version,
+	about = "Cross-platform terminal launcher and CLI for Ashley"
+)]
 pub(crate) struct Cli {
 	#[command(subcommand)]
-	pub(crate) command: Command,
+	pub(crate) command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -129,7 +133,7 @@ mod tests {
 	fn parses_calc_flags_before_negative_expression() {
 		let cli = Cli::try_parse_from(["ashley", "calc", "-n", "-d", "--offline", "-2^2"]).unwrap();
 		match cli.command {
-			Command::Calc(args) => {
+			Some(Command::Calc(args)) => {
 				assert!(args.number_only);
 				assert!(args.degrees);
 				assert!(args.offline);
@@ -162,7 +166,7 @@ mod tests {
 		])
 		.unwrap();
 		match cli.command {
-			Command::Match(args) => {
+			Some(Command::Match(args)) => {
 				assert_eq!(args.query, "zhongwen");
 				assert!(args.filter.path);
 				assert!(args.filter.fuzzy);
@@ -182,7 +186,7 @@ mod tests {
 		])
 		.unwrap();
 		match cli.command {
-			Command::Pick(args) => {
+			Some(Command::Pick(args)) => {
 				assert!(args.multi);
 				assert!(args.filter.path);
 				assert_eq!(args.query, "zw");
@@ -191,6 +195,9 @@ mod tests {
 			}
 			_ => panic!("expected pick subcommand"),
 		}
+
+		let bare = Cli::try_parse_from(["ashley"]).unwrap();
+		assert!(bare.command.is_none());
 
 		assert!(Cli::try_parse_from(["ashley", "pick", "--fuzzy", "--no-fuzzy"]).is_err());
 		assert!(

@@ -14,6 +14,21 @@ cargo install ashley
 
 ## Usage
 
+### Terminal Launcher (`ashley`)
+
+Run `ashley` with no subcommand inside a terminal to launch the standalone TUI shell powered by
+`ashley-core`:
+
+- Inline dimensional and currency calculator (sharing `exchange_rates.json` with Ashley desktop)
+- `f <query>` cross-platform file search and `f ~/` / `f /` path navigation with `Tab` completion
+- Horizontal split detail pane, `Ctrl+K` context action menu, and `↑`/`↓` query history recall
+- Shared multi-process `frecency/` and `history/` journals (`ashley-store`) and read-only
+  `config.toml`
+
+```sh
+ashley
+```
+
 ### Calculator (`ashley calc`)
 
 Evaluate mathematical, SI/IEC unit, currency, and whitespace-sensitive expressions, or launch an
