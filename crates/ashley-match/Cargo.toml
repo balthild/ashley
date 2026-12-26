@@ -1,9 +1,12 @@
 [package]
 name = "ashley-match"
 version.workspace = true
+categories = ["algorithms", "text-processing", "internationalization"]
 edition.workspace = true
-license.workspace = true
-publish.workspace = true
+keywords = ["pinyin", "fuzzy", "matcher", "chinese", "search"]
+license = "MPL-2.0"
+publish = true
+repository.workspace = true
 description = "Bilingual and polyphone-aware pinyin fuzzy matching and scoring"
 
 [dependencies]

@@ -7,14 +7,16 @@ version = "0.2.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
+repository = "https://github.com/balthild/ashley"
 
 [workspace.dependencies]
-ashley-calc = { path = "crates/ashley-calc" }
+ashley-calc = { path = "crates/ashley-calc", version = "=0.2.2" }
 ashley-core = { path = "crates/ashley-core" }
 ashley-dict = { path = "crates/ashley-dict" }
 ashley-ffi = { path = "crates/ashley-ffi" }
-ashley-match = { path = "crates/ashley-match" }
+ashley-match = { path = "crates/ashley-match", version = "=0.2.2" }
 ashley-platform = { path = "crates/ashley-platform" }
+clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"
 libc = "0.2"
 nucleo-matcher = "0.3.1"
@@ -67,10 +69,13 @@ unused_workspace_dependencies = "allow"
 lto = "thin"
 
 [workspace.metadata.release]
+# Keep crates.io publishing out of cargo-release: cargo-release 1.1.6 rejects
+# lockstep exact (`=X`) and minor workspace bumps in its pre-flight check.
+# Use `cargo release` for lockstep version bumps/tags, then `cargo publish --workspace`.
 publish = false
-verify = false
 shared-version = true
 consolidate-commits = true
+dependent-version = "upgrade"
 tag-name = "v{{version}}"
 pre-release-commit-message = "chore: release version {{version}}"
 tag-message = "chore: release version {{version}}"

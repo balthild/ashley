@@ -3,6 +3,21 @@
 Unimplemented roadmap items and deferred features. Implemented architecture and macOS platform
 details live in [architecture.md](architecture.md) and [macos.md](macos.md).
 
+## Cross-Platform CLI and TUI (`crates/ashley`)
+
+Staged roadmap targeting an interactive terminal shell while starting with composable CLI tools:
+
+- **Stage 1 (CLI companion)**:
+  - `ashley calc`: single-shot expression evaluation, `--number-only` / structured output, cached
+    exchange rates, and interactive REPL backed by `ashley-calc`.
+  - `ashley match`: stdin bilingual polyphone-aware fuzzy filter with scoring, highlighting, and
+    ranking explanation backed by `ashley-match`.
+  - Optional companion subcommands (`dict`, `explain`, `config`) once the core commands settle.
+- **Stage 2 (Interactive TUI shell)**:
+  - Pipe picker mode (stdin non-TTY behaves like a bilingual pinyin `fzf`).
+  - Standalone terminal shell driving `ashley-core` (`InputEvent` -> `(ViewState, Vec<Effect>)`)
+    with prefix modes, split detail panes, and action menus.
+
 ## Windows Support
 
 - **`ashley-platform::windows`**:

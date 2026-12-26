@@ -1,9 +1,12 @@
 [package]
 name = "ashley-calc"
 version.workspace = true
+categories = ["mathematics", "parser-implementations", "science"]
 edition.workspace = true
-license.workspace = true
-publish.workspace = true
+keywords = ["calculator", "math", "units", "dimensions", "currency"]
+license = "MPL-2.0"
+publish = true
+repository.workspace = true
 description = "Whitespace-aware expression evaluator and dimensional analysis engine"
 
 [dependencies]

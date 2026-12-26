@@ -1,0 +1,18 @@
+[package]
+name = "ashley"
+version.workspace = true
+categories = ["command-line-utilities"]
+edition.workspace = true
+keywords = ["cli", "launcher", "calculator", "pinyin", "fuzzy"]
+license.workspace = true
+publish = true
+repository.workspace = true
+description = "Cross-platform CLI for Ashley's bilingual fuzzy matcher and dimensional calculator"
+
+[dependencies]
+ashley-calc = { workspace = true }
+ashley-match = { workspace = true }
+clap = { workspace = true }
+
+[lints]
+workspace = true

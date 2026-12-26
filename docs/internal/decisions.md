@@ -57,6 +57,26 @@ and dropped for the stated reason.
   - `xtool`: does not support macOS targets.
   - Hand-maintained `.xcodeproj` / XcodeGen: duplicates the target graph and drifts easily.
 
+### Lockstep crates.io publishing and split licensing (`MPL-2.0` / `GPL-3.0-or-later`)
+
+- **Reason**: `ashley` (CLI/TUI binary) and its leaf engines (`ashley-calc`, `ashley-match`) are
+  published to crates.io in strict lockstep (`shared-version = true` and exact `=X` workspace
+  dependency pins) without per-crate SemVer guarantees, avoiding version-skew breakage and per-crate
+  release overhead. `ashley-calc` and `ashley-match` use `MPL-2.0` (matching `nucleo-matcher` and
+  permitting file-level copyleft reuse), while `ashley` and the remaining launcher crates stay
+  `GPL-3.0-or-later`. The workspace keeps its nightly `rust-toolchain.toml` without MSRV linting
+  until external consumers require stable-toolchain guarantees.
+- **Publishing mechanics**: `cargo-release` handles lockstep version bumping, exact `=X` dependency
+  updates, tagging, and pushing with `publish = false`, while actual crates.io uploads use native
+  `cargo publish --workspace` (which packages, verifies against a temporary local registry, and
+  uploads `ashley-calc`, `ashley-match`, and `ashley` in topological order).
+- **Rejected**:
+  - Independent per-crate SemVer bumps for `ashley-calc` and `ashley-match`: unnecessary API
+    stability burden while the engines evolve alongside Ashley.
+  - Using `cargo-release` to drive `cargo publish` directly: `cargo-release 1.1.6` rejects exact
+    `=X` pins and minor bumps with a false-positive `depends on unpublished workspace package`
+    pre-flight error.
+
 ### 100-year self-signed certificate + `sign-app.sh`
 
 - **Reason**: Provides a stable Designated Requirement (`identifier` + `certificate root`) so macOS
@@ -96,4 +116,5 @@ and dropped for the stated reason.
 - WebView UI (Tauri / Electron) and third-party JS/React plugin sandboxes.
 - Cloud sync, telemetry, or opaque recommendation feeds.
 - Hand-maintained Xcode projects.
-- Linux support until macOS and Windows are solid.
+- Linux desktop GUI support until macOS and Windows are solid (the `ashley` CLI/TUI crate is
+  cross-platform).

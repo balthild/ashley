@@ -29,8 +29,7 @@ allow = [
 # First-party code can be relicensed freely, whereas strong-copyleft third-party
 # dependencies would restrict relicensing the build artifacts (unlike file-level MPL-2.0).
 exceptions = [
-	{ allow = ["GPL-3.0-or-later"], crate = "ashley-calc" },
-	{ allow = ["GPL-3.0-or-later"], crate = "ashley-match" },
+	{ allow = ["GPL-3.0-or-later"], crate = "ashley" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-dict" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-core" },
 	{ allow = ["GPL-3.0-or-later"], crate = "ashley-platform" },
