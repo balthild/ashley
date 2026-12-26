@@ -123,6 +123,7 @@ version = "0.2.3"
 dependencies = [
  "ashley-core",
  "ashley-dict",
+ "ashley-store",
  "ignore",
  "libc",
  "objc2-application-services",

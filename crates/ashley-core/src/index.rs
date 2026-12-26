@@ -115,6 +115,21 @@ pub struct FrecencyEntry {
 	pub last_used_secs: u64,
 }
 
+/// Persisted delta event for [`FrecencyStore`] journals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FrecencyEvent {
+	/// Records a user confirmation of `item_id` made under `query` at `now_secs`.
+	Use {
+		/// Confirmed item identifier.
+		item_id: String,
+		/// Raw or normalized query string active at confirmation time.
+		#[serde(default, skip_serializing_if = "String::is_empty")]
+		query: String,
+		/// Unix timestamp in seconds when the selection occurred.
+		now_secs: u64,
+	},
+}
+
 /// Transparent, deterministic local frecency store.
 ///
 /// Scores depend solely on local confirmation count and elapsed time buckets
@@ -168,6 +183,17 @@ impl FrecencyStore {
 	/// Creates an empty frecency store.
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	/// Applies a persisted [`FrecencyEvent`] to this store.
+	pub fn apply_event(&mut self, event: FrecencyEvent) {
+		match event {
+			FrecencyEvent::Use {
+				item_id,
+				query,
+				now_secs,
+			} => self.record_use_for_query(&item_id, &query, now_secs),
+		}
 	}
 
 	/// Records a global user confirmation of `item_id` at `now_secs`.

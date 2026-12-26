@@ -14,7 +14,7 @@ use ashley_core::LauncherState;
 use ashley_core::dict::{DictionaryProvider, LookupRequest};
 use ashley_platform::exchange_rates::{FRANKFURTER_V2_RATES_URL, parse_frankfurter_v2_rates};
 use ashley_platform::files::{FileSearchRequest, match_file_path, search_files};
-use ashley_platform::storage;
+use ashley_platform::storage::{self, FrecencyJournal, HistoryJournal};
 
 use crate::abi::{
 	Config, DictEntry, Effect, ExchangeRates, FilePathMatchResult, IndexRecord, InputEvent,
@@ -33,6 +33,8 @@ pub fn ashley_core_version() -> String {
 #[derive(uniffi::Object)]
 pub struct LauncherSession {
 	state: Mutex<LauncherState>,
+	frecency_journal: Mutex<Option<FrecencyJournal>>,
+	history_journal: Mutex<Option<HistoryJournal>>,
 }
 
 #[uniffi::export]
@@ -42,6 +44,8 @@ impl LauncherSession {
 	pub fn new() -> Arc<Self> {
 		Arc::new(Self {
 			state: Mutex::new(LauncherState::default()),
+			frecency_journal: Mutex::new(None),
+			history_journal: Mutex::new(None),
 		})
 	}
 
@@ -50,46 +54,133 @@ impl LauncherSession {
 	pub fn with_config(config: Config) -> Arc<Self> {
 		Arc::new(Self {
 			state: Mutex::new(LauncherState::new(config.into())),
+			frecency_journal: Mutex::new(None),
+			history_journal: Mutex::new(None),
 		})
 	}
 
 	/// Creates a session seeded from the local persisted `config.toml`,
-	/// `frecency.json`, `history.json`, and cached `exchange_rates.json`,
+	/// multi-process `frecency/` and `history/` journals (automatically migrating
+	/// legacy `frecency.json` / `history.json`), and cached `exchange_rates.json`,
 	/// falling back to defaults if files are absent or unreadable.
 	#[uniffi::constructor]
 	pub fn open_persisted() -> Arc<Self> {
 		let config = storage::load_config().unwrap_or_default();
-		let frecency = storage::load_frecency().unwrap_or_default();
-		let history = storage::load_history().unwrap_or_default();
+		let frecency_journal = storage::open_frecency_journal().ok();
+		let history_journal = storage::open_history_journal().ok();
+
+		let frecency = frecency_journal
+			.as_ref()
+			.map(|journal| journal.state().clone())
+			.unwrap_or_default();
+		let mut history = history_journal
+			.as_ref()
+			.map(|journal| journal.state().clone())
+			.unwrap_or_default();
+		storage::prune_missing_files(&mut history);
+
 		let mut state = LauncherState::with_persisted(config, frecency, history);
 		if let Ok(Some(rates)) = storage::load_exchange_rates() {
 			state.set_exchange_rates(rates);
 		}
 		Arc::new(Self {
 			state: Mutex::new(state),
+			frecency_journal: Mutex::new(frecency_journal),
+			history_journal: Mutex::new(history_journal),
 		})
 	}
 
-	/// Atomically writes the current frecency history to disk.
+	/// Appends pending frecency events to the multi-process journal and merges any
+	/// concurrent updates back into the in-memory state.
 	pub fn save_frecency(&self) -> Result<(), PlatformError> {
-		let snapshot = {
-			let state = self.state.lock().expect("launcher state mutex poisoned");
-			state.frecency().clone()
+		let pending = {
+			let mut state = self.state.lock().expect("launcher state mutex poisoned");
+			state.take_pending_frecency_events()
 		};
-		storage::save_frecency(&snapshot).map_err(|err| PlatformError::Message {
-			detail: err.to_string(),
-		})
+		if pending.is_empty() {
+			return Ok(());
+		}
+
+		let updated = {
+			let mut guard = self
+				.frecency_journal
+				.lock()
+				.expect("frecency journal mutex poisoned");
+			if guard.is_none() {
+				match storage::open_frecency_journal() {
+					Ok(journal) => *guard = Some(journal),
+					Err(err) => {
+						drop(guard);
+						let mut state = self.state.lock().expect("launcher state mutex poisoned");
+						state.restore_pending_frecency_events(pending);
+						return Err(PlatformError::Message {
+							detail: err.to_string(),
+						});
+					}
+				}
+			}
+			let journal = guard.as_mut().expect("frecency journal initialized");
+			if let Err(err) = journal.append_batch(pending.clone()) {
+				drop(guard);
+				let mut state = self.state.lock().expect("launcher state mutex poisoned");
+				state.restore_pending_frecency_events(pending);
+				return Err(PlatformError::Message {
+					detail: err.to_string(),
+				});
+			}
+			journal.state().clone()
+		};
+
+		let mut state = self.state.lock().expect("launcher state mutex poisoned");
+		state.replace_frecency(updated);
+		Ok(())
 	}
 
-	/// Atomically writes the current query history and prefix-mode recents to disk.
+	/// Appends pending history events to the multi-process journal and merges any
+	/// concurrent updates back into the in-memory state.
 	pub fn save_history(&self) -> Result<(), PlatformError> {
-		let snapshot = {
-			let state = self.state.lock().expect("launcher state mutex poisoned");
-			state.history().clone()
+		let pending = {
+			let mut state = self.state.lock().expect("launcher state mutex poisoned");
+			state.take_pending_history_events()
 		};
-		storage::save_history(&snapshot).map_err(|err| PlatformError::Message {
-			detail: err.to_string(),
-		})
+		if pending.is_empty() {
+			return Ok(());
+		}
+
+		let mut updated = {
+			let mut guard = self
+				.history_journal
+				.lock()
+				.expect("history journal mutex poisoned");
+			if guard.is_none() {
+				match storage::open_history_journal() {
+					Ok(journal) => *guard = Some(journal),
+					Err(err) => {
+						drop(guard);
+						let mut state = self.state.lock().expect("launcher state mutex poisoned");
+						state.restore_pending_history_events(pending);
+						return Err(PlatformError::Message {
+							detail: err.to_string(),
+						});
+					}
+				}
+			}
+			let journal = guard.as_mut().expect("history journal initialized");
+			if let Err(err) = journal.append_batch(pending.clone()) {
+				drop(guard);
+				let mut state = self.state.lock().expect("launcher state mutex poisoned");
+				state.restore_pending_history_events(pending);
+				return Err(PlatformError::Message {
+					detail: err.to_string(),
+				});
+			}
+			journal.state().clone()
+		};
+
+		storage::prune_missing_files(&mut updated);
+		let mut state = self.state.lock().expect("launcher state mutex poisoned");
+		state.replace_history(updated);
+		Ok(())
 	}
 
 	/// Returns the current declarative [`ViewState`] snapshot.
@@ -126,11 +217,57 @@ impl LauncherSession {
 	/// Feeds one [`InputEvent`] into the state machine and returns the updated
 	/// [`ViewState`] plus any [`Effect`] commands to execute.
 	pub fn step(&self, event: InputEvent) -> StepOutput {
+		if matches!(event, InputEvent::PanelShown { .. }) {
+			self.sync_journals_if_open();
+		}
 		let mut state = self.state.lock().expect("launcher state mutex poisoned");
 		let (view, effects) = state.step(event.into());
 		StepOutput {
 			view: view.into(),
 			effects: effects.into_iter().map(Into::into).collect(),
+		}
+	}
+}
+
+impl LauncherSession {
+	/// Incrementally catches up with any journal writes from other processes (such as CLI/TUI)
+	/// before rendering a newly summoned panel.
+	fn sync_journals_if_open(&self) {
+		let synced_frecency = {
+			let mut guard = self
+				.frecency_journal
+				.lock()
+				.expect("frecency journal mutex poisoned");
+			guard.as_mut().and_then(|journal| {
+				journal
+					.sync()
+					.ok()
+					.filter(|&changed| changed)
+					.map(|_| journal.state().clone())
+			})
+		};
+		let synced_history = {
+			let mut guard = self
+				.history_journal
+				.lock()
+				.expect("history journal mutex poisoned");
+			guard.as_mut().and_then(|journal| {
+				journal.sync().ok().filter(|&changed| changed).map(|_| {
+					let mut history = journal.state().clone();
+					storage::prune_missing_files(&mut history);
+					history
+				})
+			})
+		};
+
+		if synced_frecency.is_some() || synced_history.is_some() {
+			let mut state = self.state.lock().expect("launcher state mutex poisoned");
+			if let Some(frecency) = synced_frecency {
+				state.replace_frecency(frecency);
+			}
+			if let Some(history) = synced_history {
+				state.replace_history(history);
+			}
 		}
 	}
 }

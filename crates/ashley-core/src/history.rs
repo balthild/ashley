@@ -81,6 +81,17 @@ impl RecentFile {
 	}
 }
 
+/// Persisted delta event for [`HistoryStore`] journals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryEvent {
+	/// Records a default-mode query in MRU order.
+	Query(String),
+	/// Records a recently accessed file or directory.
+	File(RecentFile),
+	/// Records a recently looked-up dictionary entry.
+	DictEntry(DictEntry),
+}
+
 /// Persistent MRU store for default query history and prefix-mode recent items.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -97,6 +108,21 @@ impl HistoryStore {
 	/// Creates an empty history store.
 	pub fn new() -> Self {
 		Self::default()
+	}
+
+	/// Applies a persisted [`HistoryEvent`] to this store.
+	pub fn apply_event(&mut self, event: HistoryEvent) {
+		match event {
+			HistoryEvent::Query(query) => {
+				self.record_query(&query);
+			}
+			HistoryEvent::File(file) => {
+				self.record_file(file);
+			}
+			HistoryEvent::DictEntry(entry) => {
+				self.record_dict_entry(entry);
+			}
+		}
 	}
 
 	/// Returns stored default-mode queries ordered from newest to oldest.

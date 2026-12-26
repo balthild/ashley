@@ -14,9 +14,10 @@ use ashley_match::{MatchConfig, MatchProfile, Matcher};
 use crate::config::{Config, InputSource};
 use crate::effect::Effect;
 use crate::event::{FilePathMatchKind, InputEvent};
-use crate::history::{HistoryStore, RecentFile};
+use crate::history::{HistoryEvent, HistoryStore, RecentFile};
 use crate::index::{
-	EmptyQueryOptions, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit, SearchIndex,
+	EmptyQueryOptions, FrecencyEvent, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit,
+	SearchIndex,
 };
 use crate::mode::{ModeId, parse_prefix};
 use crate::view::{
@@ -90,7 +91,9 @@ pub struct LauncherState {
 	pending_exchange_rates_fetch: bool,
 	index: SearchIndex,
 	frecency: FrecencyStore,
+	pending_frecency_events: Vec<FrecencyEvent>,
 	history: HistoryStore,
+	pending_history_events: Vec<HistoryEvent>,
 	history_cursor: Option<usize>,
 	last_now_secs: u64,
 	visible: bool,
@@ -156,7 +159,9 @@ impl LauncherState {
 			pending_exchange_rates_fetch: false,
 			index: SearchIndex::new(),
 			frecency,
+			pending_frecency_events: Vec::new(),
 			history,
+			pending_history_events: Vec::new(),
 			history_cursor: None,
 			last_now_secs: 0,
 			visible: false,
@@ -198,9 +203,49 @@ impl LauncherState {
 		&self.frecency
 	}
 
+	/// Drains unsaved [`FrecencyEvent`] deltas recorded since the last persistence call.
+	pub fn take_pending_frecency_events(&mut self) -> Vec<FrecencyEvent> {
+		std::mem::take(&mut self.pending_frecency_events)
+	}
+
+	/// Prepends unsaved [`FrecencyEvent`] deltas back into the queue after a persistence error.
+	pub fn restore_pending_frecency_events(&mut self, mut failed: Vec<FrecencyEvent>) {
+		failed.append(&mut self.pending_frecency_events);
+		self.pending_frecency_events = failed;
+	}
+
+	/// Replaces the in-memory frecency store with a freshly synced snapshot, re-applying any
+	/// local events still queued for persistence.
+	pub fn replace_frecency(&mut self, mut frecency: FrecencyStore) {
+		for event in &self.pending_frecency_events {
+			frecency.apply_event(event.clone());
+		}
+		self.frecency = frecency;
+	}
+
 	/// Returns the current persisted query history and prefix-mode recent item store.
 	pub fn history(&self) -> &HistoryStore {
 		&self.history
+	}
+
+	/// Drains unsaved [`HistoryEvent`] deltas recorded since the last persistence call.
+	pub fn take_pending_history_events(&mut self) -> Vec<HistoryEvent> {
+		std::mem::take(&mut self.pending_history_events)
+	}
+
+	/// Prepends unsaved [`HistoryEvent`] deltas back into the queue after a persistence error.
+	pub fn restore_pending_history_events(&mut self, mut failed: Vec<HistoryEvent>) {
+		failed.append(&mut self.pending_history_events);
+		self.pending_history_events = failed;
+	}
+
+	/// Replaces the in-memory history store with a freshly synced snapshot, re-applying any
+	/// local events still queued for persistence.
+	pub fn replace_history(&mut self, mut history: HistoryStore) {
+		for event in &self.pending_history_events {
+			history.apply_event(event.clone());
+		}
+		self.history = history;
 	}
 
 	/// Updates the cached currency exchange-rate snapshot used by inline calculator evaluation.
@@ -1125,9 +1170,7 @@ impl LauncherState {
 				let record = hit.record;
 				match (action_id, &record.payload) {
 					(ACTION_LAUNCH_APP, ItemPayload::App { bundle_id, path }) => {
-						self
-							.frecency
-							.record_use_for_query(&record.id, &self.query, now_secs);
+						self.record_frecency_use(&record.id, now_secs);
 						// Restore the previous app's input source before activating the target app.
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::LaunchApp {
@@ -1145,9 +1188,7 @@ impl LauncherState {
 							// toggle cleanly even before async OS focus notifications arrive.
 							self.index.record_window_focus(Some(*window_id));
 						} else {
-							self
-								.frecency
-								.record_use_for_query(&record.id, &self.query, now_secs);
+							self.record_frecency_use(&record.id, now_secs);
 						}
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::FocusWindow {
@@ -1161,9 +1202,7 @@ impl LauncherState {
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_OPEN_FILE, ItemPayload::File { path, .. }) => {
-						self
-							.frecency
-							.record_use_for_query(&record.id, &self.query, now_secs);
+						self.record_frecency_use(&record.id, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::OpenFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
@@ -1179,9 +1218,7 @@ impl LauncherState {
 								.map(|path| Effect::OpenFile { path: path.clone() })
 						};
 						if let Some(effect) = effect {
-							self
-								.frecency
-								.record_use_for_query(&record.id, &self.query, now_secs);
+							self.record_frecency_use(&record.id, now_secs);
 							self.restore_input_source_if_needed(effects);
 							effects.push(effect);
 							effects.push(Effect::PersistFrecency);
@@ -1197,9 +1234,7 @@ impl LauncherState {
 							..
 						},
 					) => {
-						self
-							.frecency
-							.record_use_for_query(&record.id, &self.query, now_secs);
+						self.record_frecency_use(&record.id, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::EjectDisk {
 							mount_point: mount_point.clone(),
@@ -1219,9 +1254,7 @@ impl LauncherState {
 							path: Some(path), ..
 						},
 					) => {
-						self
-							.frecency
-							.record_use_for_query(&record.id, &self.query, now_secs);
+						self.record_frecency_use(&record.id, now_secs);
 						self.restore_input_source_if_needed(effects);
 						effects.push(Effect::RevealFile { path: path.clone() });
 						effects.push(Effect::PersistFrecency);
@@ -1263,9 +1296,7 @@ impl LauncherState {
 						self.hide_after_confirm(effects);
 					}
 					(ACTION_RUN_COMMAND, ItemPayload::Command { command_id }) => {
-						self
-							.frecency
-							.record_use_for_query(&record.id, &self.query, now_secs);
+						self.record_frecency_use(&record.id, now_secs);
 						effects.push(Effect::PersistFrecency);
 						self.record_indexed_history(&record, effects);
 						match command_id.as_str() {
@@ -1322,7 +1353,7 @@ impl LauncherState {
 				};
 				if let Some(text) = text {
 					self.restore_input_source_if_needed(effects);
-					if self.history.record_query(&self.query) {
+					if self.record_history_query() {
 						effects.push(Effect::PersistHistory);
 					}
 					effects.push(Effect::CopyText { text });
@@ -1342,13 +1373,40 @@ impl LauncherState {
 		}
 	}
 
+	fn record_frecency_use(&mut self, item_id: &str, now_secs: u64) {
+		let event = FrecencyEvent::Use {
+			item_id: item_id.to_owned(),
+			query: self.query.clone(),
+			now_secs,
+		};
+		self.frecency.apply_event(event.clone());
+		self.pending_frecency_events.push(event);
+	}
+
+	fn record_history_query(&mut self) -> bool {
+		let trimmed = self.query.trim();
+		if self.history.record_query(trimmed) {
+			self
+				.pending_history_events
+				.push(HistoryEvent::Query(trimmed.to_owned()));
+			true
+		} else {
+			false
+		}
+	}
+
 	fn record_indexed_history(&mut self, record: &IndexRecord, effects: &mut Vec<Effect>) {
 		let mut changed = false;
-		if let Some(recent_file) = RecentFile::from_record(record) {
-			changed |= self.history.record_file(recent_file);
+		if let Some(recent_file) = RecentFile::from_record(record)
+			&& self.history.record_file(recent_file.clone())
+		{
+			self
+				.pending_history_events
+				.push(HistoryEvent::File(recent_file));
+			changed = true;
 		}
 		if self.mode == ModeId::Default {
-			changed |= self.history.record_query(&self.query);
+			changed |= self.record_history_query();
 		}
 		if changed {
 			effects.push(Effect::PersistHistory);
@@ -1357,6 +1415,9 @@ impl LauncherState {
 
 	fn record_dictionary_history(&mut self, entry: &DictEntry, effects: &mut Vec<Effect>) {
 		if self.history.record_dict_entry(entry.clone()) {
+			self
+				.pending_history_events
+				.push(HistoryEvent::DictEntry(entry.clone()));
 			effects.push(Effect::PersistHistory);
 		}
 	}
@@ -1373,7 +1434,7 @@ impl LauncherState {
 	fn record_session_history_on_dismiss(&mut self, effects: &mut Vec<Effect>) {
 		match self.mode {
 			ModeId::Default => {
-				if self.history.record_query(&self.query) {
+				if self.record_history_query() {
 					effects.push(Effect::PersistHistory);
 				}
 			}

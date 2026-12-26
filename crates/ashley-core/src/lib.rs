@@ -27,12 +27,12 @@ pub use config::{
 pub use effect::Effect;
 pub use event::{FilePathMatchKind, InputEvent, WindowFocusUpdate};
 pub use history::{
-	DEFAULT_QUERY_HISTORY_LIMIT, DEFAULT_RECENT_DICT_LIMIT, DEFAULT_RECENT_FILES_LIMIT, HistoryStore,
-	RecentFile,
+	DEFAULT_QUERY_HISTORY_LIMIT, DEFAULT_RECENT_DICT_LIMIT, DEFAULT_RECENT_FILES_LIMIT, HistoryEvent,
+	HistoryStore, RecentFile,
 };
 pub use index::{
-	EmptyQueryOptions, FrecencyEntry, FrecencyStore, IndexRecord, ItemKind, ItemPayload, SearchHit,
-	SearchIndex,
+	EmptyQueryOptions, FrecencyEntry, FrecencyEvent, FrecencyStore, IndexRecord, ItemKind,
+	ItemPayload, SearchHit, SearchIndex,
 };
 pub use mode::{ModeId, ModeSpec};
 pub use state::LauncherState;
