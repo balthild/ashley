@@ -26,6 +26,14 @@ pub(crate) struct CalcArgs {
 	#[arg(short = 'n', long)]
 	pub(crate) number_only: bool,
 
+	/// Do not fetch exchange rates over the network; use locally cached rates only.
+	#[arg(long)]
+	pub(crate) offline: bool,
+
+	/// Force refreshing the shared exchange-rate cache before evaluating.
+	#[arg(long, conflicts_with = "offline")]
+	pub(crate) refresh_rates: bool,
+
 	/// Expression to evaluate. Reads from stdin or starts a REPL when omitted.
 	#[arg(trailing_var_arg = true, allow_hyphen_values = true)]
 	pub(crate) expression: Vec<String>,
@@ -78,15 +86,31 @@ mod tests {
 
 	#[test]
 	fn parses_calc_flags_before_negative_expression() {
-		let cli = Cli::try_parse_from(["ashley", "calc", "-n", "-d", "-2^2"]).unwrap();
+		let cli = Cli::try_parse_from(["ashley", "calc", "-n", "-d", "--offline", "-2^2"]).unwrap();
 		match cli.command {
 			Command::Calc(args) => {
 				assert!(args.number_only);
 				assert!(args.degrees);
+				assert!(args.offline);
+				assert!(!args.refresh_rates);
 				assert_eq!(args.expression, vec!["-2^2"]);
 			}
 			Command::Match(_) => panic!("expected calc subcommand"),
 		}
+	}
+
+	#[test]
+	fn rejects_conflicting_offline_and_refresh_rates_flags() {
+		assert!(
+			Cli::try_parse_from([
+				"ashley",
+				"calc",
+				"--offline",
+				"--refresh-rates",
+				"10 usd in cny"
+			])
+			.is_err()
+		);
 	}
 
 	#[test]

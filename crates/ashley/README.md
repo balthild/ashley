@@ -14,11 +14,15 @@ cargo install ashley
 
 ### Calculator (`ashley calc`)
 
-Evaluate mathematical, SI/IEC unit, and whitespace-sensitive expressions, or launch an interactive
-REPL when called without arguments:
+Evaluate mathematical, SI/IEC unit, currency, and whitespace-sensitive expressions, or launch an
+interactive REPL when called without arguments. Currency conversions share `exchange_rates.json`
+with the Ashley desktop app and refresh from Frankfurter on demand when missing or stale (6h TTL):
 
 ```sh
 ashley calc "5000 MiB / 50 Mbps"
+ashley calc "100 usd in cny"
+ashley calc --offline "100 usd in cny"
+ashley calc --refresh-rates
 ashley calc "sin 2pi"
 ashley calc -d "sin 90"
 ashley calc -n "100 km/h in m/s"

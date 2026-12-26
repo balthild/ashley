@@ -4,6 +4,7 @@
 
 mod cli;
 mod commands;
+mod exchange_rates;
 
 use std::process::ExitCode;
 
