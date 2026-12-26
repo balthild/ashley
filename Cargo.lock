@@ -93,6 +93,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "toml",
  "ureq",
 ]
 

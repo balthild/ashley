@@ -33,7 +33,8 @@ ashley calc
 ### Bilingual Fuzzy Filter (`ashley match`)
 
 Filter and rank lines from `stdin` using Latin fuzzy matching and polyphone-aware Mandarin pinyin
-syllable graphs:
+syllable graphs. Reads `[fuzzy_pinyin]` read-only from Ashley's shared `config.toml` by default
+(override with `--fuzzy`, `--no-fuzzy`, `--no-config`, or `--config <PATH>`):
 
 ```sh
 printf "系统设置\n重启电脑\nSafari\n" | ashley match chongqi

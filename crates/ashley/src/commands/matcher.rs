@@ -5,6 +5,7 @@ use std::ops::Range;
 use ashley_match::{FuzzyPinyin, MatchConfig, MatchProfile, Matcher};
 
 use crate::cli::{ColorChoice, MatchArgs};
+use crate::config;
 
 const HIGHLIGHT_START: &str = "\x1b[1;31m";
 const HIGHLIGHT_END: &str = "\x1b[0m";
@@ -17,13 +18,42 @@ struct RankedMatch {
 }
 
 pub(crate) fn run(args: MatchArgs) -> Result<(), String> {
+	let fuzzy_pinyin = resolve_fuzzy_pinyin(&args)?;
 	let stdin = io::stdin();
 	let stdout = io::stdout();
 	let use_color = should_colorize(args.color, stdout.is_terminal());
 
 	let mut reader = stdin.lock();
 	let mut out = BufWriter::new(stdout.lock());
-	run_io(&args, use_color, &mut reader, &mut out)
+	run_io(&args, fuzzy_pinyin, use_color, &mut reader, &mut out)
+}
+
+fn resolve_fuzzy_pinyin(args: &MatchArgs) -> Result<FuzzyPinyin, String> {
+	if args.fuzzy {
+		return Ok(FuzzyPinyin {
+			zh_z: true,
+			ch_c: true,
+			sh_s: true,
+			l_n: true,
+			f_h: true,
+			an_ang: true,
+			en_eng: true,
+			in_ing: true,
+		});
+	}
+	if args.no_fuzzy || args.no_config {
+		return Ok(FuzzyPinyin::default());
+	}
+	if let Some(path) = args.config.as_deref() {
+		return Ok(config::load_from(path)?.fuzzy_pinyin.into());
+	}
+	match config::load_default_if_present() {
+		Ok(cfg) => Ok(cfg.fuzzy_pinyin.into()),
+		Err(warning) => {
+			eprintln!("warning: {warning}; using default matching settings");
+			Ok(FuzzyPinyin::default())
+		}
+	}
 }
 
 fn should_colorize(choice: ColorChoice, is_tty: bool) -> bool {
@@ -34,25 +64,11 @@ fn should_colorize(choice: ColorChoice, is_tty: bool) -> bool {
 	}
 }
 
-fn build_config(args: &MatchArgs) -> MatchConfig {
+fn build_config(args: &MatchArgs, fuzzy_pinyin: FuzzyPinyin) -> MatchConfig {
 	let profile = if args.path {
 		MatchProfile::Path
 	} else {
 		MatchProfile::Default
-	};
-	let fuzzy_pinyin = if args.fuzzy {
-		FuzzyPinyin {
-			zh_z: true,
-			ch_c: true,
-			sh_s: true,
-			l_n: true,
-			f_h: true,
-			an_ang: true,
-			en_eng: true,
-			in_ing: true,
-		}
-	} else {
-		FuzzyPinyin::default()
 	};
 	MatchConfig {
 		profile,
@@ -62,11 +78,12 @@ fn build_config(args: &MatchArgs) -> MatchConfig {
 
 fn run_io<R: BufRead, W: Write>(
 	args: &MatchArgs,
+	fuzzy_pinyin: FuzzyPinyin,
 	use_color: bool,
 	reader: &mut R,
 	out: &mut W,
 ) -> Result<(), String> {
-	let mut matcher = Matcher::new(build_config(args));
+	let mut matcher = Matcher::new(build_config(args, fuzzy_pinyin));
 	let mut matches = Vec::new();
 	let mut buf = Vec::new();
 	let delimiter = if args.zero { b'\0' } else { b'\n' };
@@ -176,6 +193,9 @@ mod tests {
 			query: query.to_owned(),
 			path: false,
 			fuzzy: false,
+			no_fuzzy: false,
+			no_config: true,
+			config: None,
 			limit: None,
 			scores: false,
 			color: ColorChoice::Never,
@@ -189,7 +209,8 @@ mod tests {
 		let mut input = Cursor::new("系统设置\n重启电脑\n重要文件\nSafari\n");
 		let mut out = Vec::new();
 
-		run_io(&args, false, &mut input, &mut out).unwrap();
+		let fuzzy = resolve_fuzzy_pinyin(&args).unwrap();
+		run_io(&args, fuzzy, false, &mut input, &mut out).unwrap();
 		assert_eq!(String::from_utf8(out).unwrap(), "重启电脑\n");
 	}
 
@@ -203,7 +224,8 @@ mod tests {
 		let mut input = Cursor::new("中文文档\n英文文档\n");
 		let mut out = Vec::new();
 
-		run_io(&args, false, &mut input, &mut out).unwrap();
+		let fuzzy = resolve_fuzzy_pinyin(&args).unwrap();
+		run_io(&args, fuzzy, false, &mut input, &mut out).unwrap();
 		let rendered = String::from_utf8(out).unwrap();
 		let lines: Vec<&str> = rendered.lines().collect();
 		assert_eq!(lines.len(), 1);
@@ -218,11 +240,40 @@ mod tests {
 		let mut input = Cursor::new("网易云音乐\0微信\0WeChat\0");
 		let mut out = Vec::new();
 
-		run_io(&args, true, &mut input, &mut out).unwrap();
+		let fuzzy = resolve_fuzzy_pinyin(&args).unwrap();
+		run_io(&args, fuzzy, true, &mut input, &mut out).unwrap();
 		let rendered = String::from_utf8(out).unwrap();
 		assert!(rendered.ends_with('\0'));
 		assert!(rendered.contains(HIGHLIGHT_START));
 		assert!(rendered.contains(HIGHLIGHT_END));
 		assert!(rendered.contains("网易"));
+	}
+
+	#[test]
+	fn inherits_fuzzy_pinyin_from_config_toml_unless_overridden() {
+		let dir = std::env::temp_dir().join(format!("ashley-cli-cfg-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let cfg_path = dir.join("config.toml");
+		std::fs::write(&cfg_path, "[fuzzy_pinyin]\nzh_z = true\n").unwrap();
+
+		let mut args = default_args("zongwen");
+		args.no_config = false;
+		args.config = Some(cfg_path.clone());
+
+		let fuzzy = resolve_fuzzy_pinyin(&args).unwrap();
+		assert!(fuzzy.zh_z);
+		assert!(!fuzzy.an_ang);
+
+		let mut input = Cursor::new("中文文档\n英文文档\n");
+		let mut out = Vec::new();
+		run_io(&args, fuzzy, false, &mut input, &mut out).unwrap();
+		assert_eq!(String::from_utf8(out).unwrap(), "中文文档\n");
+
+		// `--no-fuzzy` overrides config.toml.
+		args.no_fuzzy = true;
+		let overridden = resolve_fuzzy_pinyin(&args).unwrap();
+		assert_eq!(overridden, FuzzyPinyin::default());
+
+		let _ = std::fs::remove_dir_all(&dir);
 	}
 }

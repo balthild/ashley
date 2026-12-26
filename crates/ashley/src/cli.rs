@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Parser)]
@@ -59,9 +61,21 @@ pub(crate) struct MatchArgs {
 	#[arg(short = 'p', long)]
 	pub(crate) path: bool,
 
-	/// Enable Mandarin fuzzy-sound (zh/z, ch/c, sh/s, l/n, f/h, an/ang, en/eng, in/ing) matching.
-	#[arg(short = 'f', long)]
+	/// Enable all Mandarin fuzzy-sound (zh/z, ch/c, sh/s, l/n, f/h, an/ang, en/eng, in/ing) rules.
+	#[arg(short = 'f', long, conflicts_with = "no_fuzzy")]
 	pub(crate) fuzzy: bool,
+
+	/// Disable all fuzzy-sound rules even if enabled in config.toml.
+	#[arg(long)]
+	pub(crate) no_fuzzy: bool,
+
+	/// Ignore Ashley's shared config.toml and use built-in matching defaults.
+	#[arg(long, conflicts_with = "config")]
+	pub(crate) no_config: bool,
+
+	/// Read matching preferences from an explicit config.toml path.
+	#[arg(long, value_name = "PATH")]
+	pub(crate) config: Option<PathBuf>,
 
 	/// Return at most N top-ranked matches.
 	#[arg(short = 'l', long, value_name = "N")]
@@ -132,5 +146,21 @@ mod tests {
 			}
 			Command::Calc(_) => panic!("expected match subcommand"),
 		}
+	}
+
+	#[test]
+	fn rejects_conflicting_match_flags() {
+		assert!(Cli::try_parse_from(["ashley", "match", "--fuzzy", "--no-fuzzy", "zw"]).is_err());
+		assert!(
+			Cli::try_parse_from([
+				"ashley",
+				"match",
+				"--no-config",
+				"--config",
+				"config.toml",
+				"zw"
+			])
+			.is_err()
+		);
 	}
 }

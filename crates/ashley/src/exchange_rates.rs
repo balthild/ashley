@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ashley_calc::ExchangeRates;
 use serde::Deserialize;
 
-const APP_DISPLAY_NAME: &str = "Ashley";
-const APP_UNIX_NAME: &str = "ashley";
+use crate::config;
+
 const EXCHANGE_RATES_FILE_NAME: &str = "exchange_rates.json";
 
 /// Keyless Frankfurter v2 endpoint shared with the Ashley desktop shells.
@@ -30,9 +30,7 @@ pub(crate) fn now_unix_secs() -> u64 {
 
 /// Returns the shared `exchange_rates.json` path used by both Ashley desktop and CLI.
 pub(crate) fn default_cache_path() -> Option<PathBuf> {
-	ashley_store::app_data_dir(APP_DISPLAY_NAME, APP_UNIX_NAME)
-		.ok()
-		.map(|dir| dir.join(EXCHANGE_RATES_FILE_NAME))
+	config::default_data_dir().map(|dir| dir.join(EXCHANGE_RATES_FILE_NAME))
 }
 
 /// Loads cached exchange rates from `path`, returning `None` when absent or unreadable.
