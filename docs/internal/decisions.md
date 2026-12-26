@@ -57,19 +57,39 @@ and dropped for the stated reason.
   - `xtool`: does not support macOS targets.
   - Hand-maintained `.xcodeproj` / XcodeGen: duplicates the target graph and drifts easily.
 
+### Pure-Rust JSONL journal + generation snapshot compaction (`ashley-store`)
+
+- **Reason**: Persisted launcher interaction state (`frecency`, `history`) is small (tens of KiB),
+  loaded completely into memory by `ashley-core`, and naturally expressed as timestamped events. A
+  dedicated pure-Rust leaf crate (`ashley-store`, `MPL-2.0`) built on `std::fs::File::lock`, unique
+  per-process atomic temporary files, and generation-switched `manifest.json` + `snapshot.<g>.json`
+  - `events.<g>.jsonl` lets desktop shells and the CLI/TUI share state safely across processes with
+    zero C dependencies and incremental byte-offset sync.
+- **Rejected**:
+  - Whole-file JSON overwrite from long-lived RAM snapshots: causes silent Lost Updates whenever
+    desktop and CLI/TUI both write.
+  - SQLite WAL (`rusqlite` / `libsqlite3-sys`): adds a C toolchain dependency and binary overhead
+    for KiB-scale in-memory state (still a candidate later for large read-only offline dictionaries
+    or persistent full-disk file indexes).
+  - `redb`: enforces single-process exclusive database locking and cannot coordinate a resident
+    desktop app alongside short-lived CLI/TUI processes.
+  - Turso Rust rewrite (`turso` / Limbo): multi-process WAL coordination is still experimental and
+    pulls a full async SQL engine for a tiny state store.
+
 ### Lockstep crates.io publishing and split licensing (`MPL-2.0` / `GPL-3.0-or-later`)
 
-- **Reason**: `ashley` (CLI/TUI binary) and its leaf engines (`ashley-calc`, `ashley-match`) are
-  published to crates.io in strict lockstep (`shared-version = true` and exact `=X` workspace
-  dependency pins) without per-crate SemVer guarantees, avoiding version-skew breakage and per-crate
-  release overhead. `ashley-calc` and `ashley-match` use `MPL-2.0` (matching `nucleo-matcher` and
-  permitting file-level copyleft reuse), while `ashley` and the remaining launcher crates stay
-  `GPL-3.0-or-later`. The workspace keeps its nightly `rust-toolchain.toml` without MSRV linting
-  until external consumers require stable-toolchain guarantees.
+- **Reason**: `ashley` (CLI/TUI binary) and its reusable leaf crates (`ashley-calc`, `ashley-match`,
+  `ashley-store`) are published to crates.io in strict lockstep (`shared-version = true` and exact
+  `=X` workspace dependency pins) without per-crate SemVer guarantees, avoiding version-skew
+  breakage and per-crate release overhead. `ashley-calc`, `ashley-match`, and `ashley-store` use
+  `MPL-2.0` (matching `nucleo-matcher` and permitting file-level copyleft reuse), while `ashley` and
+  the remaining launcher crates stay `GPL-3.0-or-later`. The workspace keeps its nightly
+  `rust-toolchain.toml` without MSRV linting until external consumers require stable-toolchain
+  guarantees.
 - **Publishing mechanics**: `cargo-release` handles lockstep version bumping, exact `=X` dependency
   updates, tagging, and pushing with `publish = false`, while actual crates.io uploads use native
   `cargo publish --workspace` (which packages, verifies against a temporary local registry, and
-  uploads `ashley-calc`, `ashley-match`, and `ashley` in topological order).
+  uploads `ashley-calc`, `ashley-match`, `ashley-store`, and `ashley` in topological order).
 - **Rejected**:
   - Independent per-crate SemVer bumps for `ashley-calc` and `ashley-match`: unnecessary API
     stability burden while the engines evolve alongside Ashley.

@@ -1,0 +1,17 @@
+[package]
+name = "ashley-store"
+version.workspace = true
+categories = ["filesystem", "database-implementations"]
+edition.workspace = true
+keywords = ["storage", "journal", "jsonl", "atomic", "persistence"]
+license = "MPL-2.0"
+publish = true
+repository.workspace = true
+description = "Crash-safe atomic file helpers and multi-process JSONL journal store with snapshot compaction"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

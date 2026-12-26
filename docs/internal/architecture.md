@@ -37,14 +37,15 @@ InputEvent ──> ashley-core ──> (ViewState, Vec<Effect>)
   and local persistence.
 
 Native shells do not parse mode prefixes, rank items, or decide action availability. Crate
-dependencies are strictly one-way (`calc`, `match`, and `dict` are leaves):
+dependencies are strictly one-way (`calc`, `match`, `store`, and `dict` are leaves):
 
 ```text
 ashley-calc  ──┬─> ashley (CLI)
 ashley-match ──┤
                ├─> ashley-core ────────────────┐
 ashley-dict  ──┘        │                      ├─> ashley-ffi
-     └──────────────────┴──> ashley-platform ──┘
+     └──────────────────┼──> ashley-platform ──┘
+ashley-store ───────────┘ (also consumed by ashley)
 ```
 
 | Crate | Must not |
@@ -52,6 +53,7 @@ ashley-dict  ──┘        │                      ├─> ashley-ffi
 | `ashley` | Duplicate core algorithms or depend on native desktop GUI frameworks. |
 | `ashley-calc` | Perform I/O, network requests, or hold app state. |
 | `ashley-match` | Touch OS APIs or hold app state. |
+| `ashley-store` | Depend on `ashley-core`, domain models, or native desktop GUI frameworks. |
 | `ashley-dict` | Depend on platform UI frameworks. |
 | `ashley-core` | Perform I/O or call OS APIs. |
 | `ashley-platform` | Own UI interaction state. |

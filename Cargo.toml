@@ -16,6 +16,7 @@ ashley-dict = { path = "crates/ashley-dict" }
 ashley-ffi = { path = "crates/ashley-ffi" }
 ashley-match = { path = "crates/ashley-match", version = "=0.2.3" }
 ashley-platform = { path = "crates/ashley-platform" }
+ashley-store = { path = "crates/ashley-store", version = "=0.2.3" }
 clap = { version = "4.6.10", features = ["derive"] }
 ignore = "0.4.35"
 libc = "0.2"

@@ -136,6 +136,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ashley-store"
+version = "0.2.3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "askama"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

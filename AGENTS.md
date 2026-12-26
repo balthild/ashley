@@ -56,16 +56,18 @@ Current files in `docs/internal/`:
 | `crates/ashley` | Cross-platform CLI (`ashley` binary) exposing `ashley-calc` and `ashley-match` (roadmap: TUI shell). |
 | `crates/ashley-calc` | Whitespace-sensitive Pratt expression evaluator, math functions, dimensional/currency algebra (`MPL-2.0`). |
 | `crates/ashley-match` | Bilingual fuzzy matching, polyphone pinyin graphs, boundary scoring (`MPL-2.0`). |
+| `crates/ashley-store` | Crash-safe atomic files and multi-process JSONL journal store with snapshot compaction (`MPL-2.0`). |
 | `crates/ashley-dict` | Structured dictionary entry model and provider trait. |
 | `crates/ashley-core` | Pure state machine: modes, index, frecency, view state, effects, settings schema. |
 | `crates/ashley-platform` | OS integrations: discovery, window switching, system dictionary, icons, effects. |
 | `crates/ashley-ffi` | UniFFI `0.32.2` `staticlib`: events in, view state and effects out. |
 | `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `Scripts/bundle.sh`. |
 
-- **One-way dependencies**: `calc`, `match`, and `dict` are leaves, `ashley` depends on `calc` and
-  `match`, `core` depends on all three leaves, `platform` depends on `core` and `dict`, and `ffi`
-  depends on `core` and `platform`. Workspace `unused_dependencies` is allowed because layering
-  edges are declared ahead of code. Do not remove them.
+- **One-way dependencies**: `calc`, `match`, `store`, and `dict` are leaves, `ashley` depends on
+  `calc` and `match` (and `store` when persisting shared cache/state), `core` depends on `calc`,
+  `match`, and `dict`, `platform` depends on `core`, `dict`, and `store`, and `ffi` depends on
+  `core` and `platform`. Workspace `unused_dependencies` is allowed because layering edges are
+  declared ahead of code. Do not remove them.
 - **Nightly Rust**: Selected by `rust-toolchain.toml`. Enable unstable features per crate with
   `#![feature(..)]` where genuinely helpful. Do not add `.cargo/config.toml` for this.
 - **Dev environment**: `flake.nix` (loaded by `direnv`) provides `dprint`, `rustup`, `cargo-deny`,
@@ -87,12 +89,12 @@ Current files in `docs/internal/`:
   `Scripts/package-dmg.sh` (with `Scripts/dmg-background.swift` and `mkdmg`) to build
   `apps/macos/build/dist/Ashley-v<version>.dmg`. Bare `swift build` does not rebuild Rust.
 - **Releases**: Run `cargo release <level|version> --execute` locally to bump `Cargo.toml` (shared
-  workspace version and exact `=X` workspace dependencies for `ashley-calc` and `ashley-match`),
-  create a single release commit and `v<version>` tag, and push. Publish the three public crates
-  (`ashley-calc`, `ashley-match`, `ashley`) to crates.io in lockstep with `cargo publish
-  --workspace`. `.github/workflows/release.yml` builds and signs the `arm64` macOS DMG on `macos-26`
-  (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`), publishes the GitHub Release with
-  `SHA256SUMS.txt`, and dispatches `balthild/homebrew-tap`'s `update-cask.yml` via
+  workspace version and exact `=X` workspace dependencies for `ashley-calc`, `ashley-match`, and
+  `ashley-store`), create a single release commit and `v<version>` tag, and push. Publish the public
+  crates (`ashley-calc`, `ashley-match`, `ashley-store`, `ashley`) to crates.io in lockstep with
+  `cargo publish --workspace`. `.github/workflows/release.yml` builds and signs the `arm64` macOS
+  DMG on `macos-26` (using `SIGNING_P12_BASE64` / `SIGNING_P12_PASSWORD`), publishes the GitHub
+  Release with `SHA256SUMS.txt`, and dispatches `balthild/homebrew-tap`'s `update-cask.yml` via
   `HOMEBREW_TAP_GITHUB_PAT` for stable releases.
 - **LaunchServices**: `make macos-run` launches via `open -n`. Running the binary directly bypasses
   LaunchServices and can suppress macOS TCC prompts.
