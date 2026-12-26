@@ -247,6 +247,8 @@ where
 					.sync_data()
 					.map_err(|e| StoreError::io(events_path.clone(), e))?;
 			}
+			// Close the active generation's handle before compaction removes superseded files.
+			drop(file);
 
 			for event in events {
 				(self.apply)(&mut self.state, event);

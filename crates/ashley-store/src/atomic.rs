@@ -98,12 +98,39 @@ pub(crate) fn write_atomic_inner(path: &Path, bytes: &[u8], sync: bool) -> Resul
 		return Err(StoreError::io(tmp_path, err));
 	}
 
-	if let Err(err) = fs::rename(&tmp_path, path) {
+	if let Err(err) = rename_atomic(&tmp_path, path) {
 		let _ = fs::remove_file(&tmp_path);
 		return Err(StoreError::io(path.to_path_buf(), err));
 	}
 
 	Ok(())
+}
+
+fn rename_atomic(src: &Path, dst: &Path) -> io::Result<()> {
+	#[cfg(not(windows))]
+	{
+		fs::rename(src, dst)
+	}
+	#[cfg(windows)]
+	{
+		// On Windows, `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` transiently returns
+		// `PermissionDenied` (`ERROR_ACCESS_DENIED`) when concurrent writers or readers
+		// contend on the destination file.
+		const MAX_ATTEMPTS: u32 = 10;
+		let mut delay = std::time::Duration::from_millis(1);
+		let mut attempt = 1;
+		loop {
+			match fs::rename(src, dst) {
+				Ok(()) => return Ok(()),
+				Err(err) if err.kind() == io::ErrorKind::PermissionDenied && attempt < MAX_ATTEMPTS => {
+					std::thread::sleep(delay);
+					delay = (delay * 2).min(std::time::Duration::from_millis(50));
+					attempt += 1;
+				}
+				Err(err) => return Err(err),
+			}
+		}
+	}
 }
 
 /// Reads and deserializes a JSON file, returning `Ok(None)` when `path` does not exist.
