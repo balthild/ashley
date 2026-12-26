@@ -24,7 +24,7 @@ pub struct FilePathMatchResult {
 	pub items: Vec<IndexRecord>,
 }
 
-/// Resolves a filesystem path query (`~...` or `/...`) for `f ` mode.
+/// Resolves a filesystem path query (`~...`, `/...`, or Windows drive/UNC path) for `f ` mode.
 ///
 /// - Existing directory or symlink to a directory: lists its contents.
 /// - Existing file (or non-directory): returns only that file itself.
@@ -39,7 +39,8 @@ fn match_file_path_with_home(
 	limit: usize,
 	home_dir: Option<&Path>,
 ) -> FilePathMatchResult {
-	let home_dir_str = home_dir.map(|p| p.to_string_lossy().into_owned());
+	let windows = cfg!(windows);
+	let home_dir_str = home_dir.map(|p| normalize_separators(&p.to_string_lossy(), windows));
 	let not_found = || FilePathMatchResult {
 		kind: FilePathMatchKind::NotFound,
 		home_dir: home_dir_str.clone(),
@@ -50,50 +51,23 @@ fn match_file_path_with_home(
 		return not_found();
 	}
 
-	let (resolved, ends_with_slash, dot_prefix) = if query == "~" {
-		let Some(home) = home_dir else {
-			return not_found();
-		};
-		(collapse_slashes(&home.to_string_lossy()), false, false)
-	} else if let Some(rest) = query.strip_prefix("~/") {
-		let Some(home) = home_dir else {
-			return not_found();
-		};
-		let clean_rest = rest.trim_start_matches('/');
-		let joined = if clean_rest.is_empty() {
-			home.to_path_buf()
-		} else {
-			home.join(clean_rest)
-		};
-		(
-			collapse_slashes(&joined.to_string_lossy()),
-			query.ends_with('/'),
-			query.ends_with("/."),
-		)
-	} else if query.starts_with('/') {
-		(
-			collapse_slashes(query),
-			query.ends_with('/'),
-			query.ends_with("/."),
-		)
-	} else {
+	let Some((resolved, ends_with_sep, dot_prefix)) =
+		resolve_query_path(query, home_dir_str.as_deref(), windows)
+	else {
 		return not_found();
 	};
 
 	if dot_prefix {
-		let parent_str = resolved.strip_suffix("/.").unwrap_or("/");
-		let parent = if parent_str.is_empty() {
-			Path::new("/")
-		} else {
-			Path::new(parent_str)
+		let Some((parent_str, _)) = split_parent_and_prefix(&resolved, windows) else {
+			return not_found();
 		};
-		return prefix_match_in_dir(parent, ".", limit, home_dir, home_dir_str);
+		return prefix_match_in_dir(Path::new(parent_str), ".", limit, home_dir, home_dir_str);
 	}
 
 	let path = Path::new(&resolved);
 	match std::fs::metadata(path) {
 		Ok(meta) if meta.is_dir() => {
-			let dir_str = strip_trailing_slash(&resolved);
+			let dir_str = strip_trailing_sep(&resolved, windows);
 			let items = list_directory_entries(Path::new(dir_str), limit, home_dir);
 			return FilePathMatchResult {
 				kind: FilePathMatchKind::Directory,
@@ -102,7 +76,7 @@ fn match_file_path_with_home(
 			};
 		}
 		Ok(_) => {
-			let file_str = strip_trailing_slash(&resolved);
+			let file_str = strip_trailing_sep(&resolved, windows);
 			let file_path = Path::new(file_str);
 			if let Some(file_name) = file_path.file_name().and_then(|n| n.to_str()) {
 				return FilePathMatchResult {
@@ -114,7 +88,7 @@ fn match_file_path_with_home(
 			return not_found();
 		}
 		Err(_) => {
-			if !ends_with_slash
+			if !ends_with_sep
 				&& std::fs::symlink_metadata(path).is_ok()
 				&& let Some(file_name) = path.file_name().and_then(|n| n.to_str())
 			{
@@ -127,22 +101,13 @@ fn match_file_path_with_home(
 		}
 	}
 
-	if ends_with_slash {
+	if ends_with_sep {
 		return not_found();
 	}
 
-	let Some(slash_idx) = resolved.rfind('/') else {
+	let Some((parent_str, prefix)) = split_parent_and_prefix(&resolved, windows) else {
 		return not_found();
 	};
-	let parent_str = if slash_idx == 0 {
-		"/"
-	} else {
-		&resolved[..slash_idx]
-	};
-	let prefix = &resolved[slash_idx + 1..];
-	if prefix.is_empty() {
-		return not_found();
-	}
 
 	prefix_match_in_dir(Path::new(parent_str), prefix, limit, home_dir, home_dir_str)
 }
@@ -270,29 +235,153 @@ fn starts_with_ignore_case(text: &str, prefix: &str) -> bool {
 	false
 }
 
-fn collapse_slashes(raw: &str) -> String {
+fn is_windows_drive_path(path: &str) -> bool {
+	let bytes = path.as_bytes();
+	bytes.len() >= 3
+		&& bytes[0].is_ascii_alphabetic()
+		&& bytes[1] == b':'
+		&& matches!(bytes[2], b'/' | b'\\')
+}
+
+fn resolve_query_path(
+	query: &str,
+	home_dir: Option<&str>,
+	windows: bool,
+) -> Option<(String, bool, bool)> {
+	let is_sep = |ch: char| ch == '/' || (windows && ch == '\\');
+	let sep = if windows { '\\' } else { '/' };
+
+	if query == "~" {
+		let home = home_dir.filter(|h| !h.is_empty())?;
+		return Some((normalize_separators(home, windows), false, false));
+	}
+
+	if query.starts_with('~') && query[1..].chars().next().is_some_and(is_sep) {
+		let home = home_dir.filter(|h| !h.is_empty())?;
+		let rest = &query[2..];
+		let ends_with_sep = query.chars().next_back().is_some_and(is_sep);
+		let dot_prefix = query.ends_with("/.") || (windows && query.ends_with("\\."));
+		let clean_rest = rest.trim_start_matches(is_sep);
+		let home_norm = normalize_separators(home, windows);
+		let resolved = if clean_rest.is_empty() {
+			home_norm
+		} else {
+			let base = strip_trailing_sep(&home_norm, windows);
+			let rest_norm = normalize_separators(clean_rest, windows);
+			if base.ends_with(sep) {
+				format!("{base}{rest_norm}")
+			} else {
+				format!("{base}{sep}{rest_norm}")
+			}
+		};
+		return Some((resolved, ends_with_sep, dot_prefix));
+	}
+
+	let is_rooted = if windows {
+		query.starts_with('/') || query.starts_with('\\') || is_windows_drive_path(query)
+	} else {
+		query.starts_with('/')
+	};
+	if is_rooted {
+		let ends_with_sep = query.chars().next_back().is_some_and(is_sep);
+		let dot_prefix = query.ends_with("/.") || (windows && query.ends_with("\\."));
+		return Some((
+			normalize_separators(query, windows),
+			ends_with_sep,
+			dot_prefix,
+		));
+	}
+
+	None
+}
+
+fn normalize_separators(raw: &str, windows: bool) -> String {
+	if !windows {
+		let mut out = String::with_capacity(raw.len());
+		let mut prev_slash = false;
+		for ch in raw.chars() {
+			if ch == '/' {
+				if !prev_slash {
+					out.push('/');
+					prev_slash = true;
+				}
+			} else {
+				out.push(ch);
+				prev_slash = false;
+			}
+		}
+		return out;
+	}
+
 	let mut out = String::with_capacity(raw.len());
-	let mut prev_slash = false;
-	for ch in raw.chars() {
-		if ch == '/' {
-			if !prev_slash {
-				out.push('/');
-				prev_slash = true;
+	let bytes = raw.as_bytes();
+	// Preserve a leading UNC prefix (`\\server\share` or `\\?\...`) before collapsing
+	// duplicate separators in the remainder of the path.
+	let rest =
+		if bytes.len() >= 2 && matches!(bytes[0], b'/' | b'\\') && matches!(bytes[1], b'/' | b'\\') {
+			out.push_str("\\\\");
+			raw.trim_start_matches(['/', '\\'])
+		} else {
+			raw
+		};
+
+	let mut prev_sep = false;
+	for ch in rest.chars() {
+		if ch == '/' || ch == '\\' {
+			if !prev_sep {
+				out.push('\\');
+				prev_sep = true;
 			}
 		} else {
 			out.push(ch);
-			prev_slash = false;
+			prev_sep = false;
 		}
 	}
 	out
 }
 
-fn strip_trailing_slash(path: &str) -> &str {
-	if path == "/" {
-		"/"
-	} else {
-		path.trim_end_matches('/')
+fn strip_trailing_sep(path: &str, windows: bool) -> &str {
+	if !windows {
+		return if path == "/" {
+			"/"
+		} else {
+			path.trim_end_matches('/')
+		};
 	}
+
+	if path == "\\\\" || path == "//" {
+		return path;
+	}
+	let trimmed = path.trim_end_matches(['/', '\\']);
+	if trimmed.is_empty() {
+		return &path[..1];
+	}
+	// Keep the root separator on drive roots (`C:\`), because bare `C:` on Windows
+	// resolves against the process's drive-relative working directory instead of the root.
+	if trimmed.len() == 2
+		&& trimmed.as_bytes()[0].is_ascii_alphabetic()
+		&& trimmed.as_bytes()[1] == b':'
+	{
+		return &path[..3];
+	}
+	trimmed
+}
+
+fn split_parent_and_prefix(resolved: &str, windows: bool) -> Option<(&str, &str)> {
+	let sep = if windows { '\\' } else { '/' };
+	if windows && resolved == "\\\\" {
+		return None;
+	}
+	let slash_idx = resolved.rfind(sep)?;
+	if windows && resolved.starts_with("\\\\") && slash_idx <= 1 {
+		return None;
+	}
+	let prefix = &resolved[slash_idx + 1..];
+	if prefix.is_empty() {
+		return None;
+	}
+	let parent_str = strip_trailing_sep(&resolved[..=slash_idx], windows);
+	Some((parent_str, prefix))
 }
 
 fn current_home_dir() -> Option<PathBuf> {
@@ -474,15 +563,24 @@ fn searchable_parent_dir(path: &Path, root: &Path, home: Option<&Path>) -> Optio
 }
 
 fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
+	let windows = cfg!(windows);
 	if raw == "~"
 		&& let Some(home) = home
 	{
-		return home.to_path_buf();
+		return PathBuf::from(normalize_separators(&home.to_string_lossy(), windows));
 	}
-	if let Some(rest) = raw.strip_prefix("~/")
+	let rest = raw
+		.strip_prefix("~/")
+		.or_else(|| windows.then(|| raw.strip_prefix("~\\")).flatten());
+	if let Some(rest) = rest
 		&& let Some(home) = home
 	{
-		return home.join(rest);
+		let home_norm = normalize_separators(&home.to_string_lossy(), windows);
+		let clean_rest = rest.trim_start_matches(|ch| ch == '/' || (windows && ch == '\\'));
+		if clean_rest.is_empty() {
+			return PathBuf::from(home_norm);
+		}
+		return PathBuf::from(home_norm).join(normalize_separators(clean_rest, windows));
 	}
 	PathBuf::from(raw)
 }
@@ -619,11 +717,37 @@ fn path_to_record_with_metadata(
 
 fn shorten_home_with(path: &str, home_dir: Option<&Path>) -> String {
 	if let Some(home) = home_dir {
-		let home_str = home.to_string_lossy();
-		let home_trimmed = home_str.trim_end_matches('/');
+		return shorten_home_str(path, &home.to_string_lossy(), cfg!(windows));
+	}
+	path.to_owned()
+}
+
+fn shorten_home_str(path: &str, home: &str, windows: bool) -> String {
+	if !windows {
+		let home_trimmed = home.trim_end_matches('/');
 		if !home_trimmed.is_empty()
 			&& let Some(rest) = path.strip_prefix(home_trimmed)
 			&& (rest.is_empty() || rest.starts_with('/'))
+		{
+			return if rest.is_empty() {
+				"~".into()
+			} else {
+				format!("~{rest}")
+			};
+		}
+		return path.to_owned();
+	}
+
+	let home_norm = normalize_separators(home, true);
+	let home_trimmed = strip_trailing_sep(&home_norm, true);
+	let is_root = home_trimmed.is_empty()
+		|| home_trimmed == "\\"
+		|| home_trimmed == "\\\\"
+		|| (home_trimmed.len() == 3 && is_windows_drive_path(home_trimmed));
+	if !is_root {
+		let path_norm = normalize_separators(path, true);
+		if let Some(rest) = path_norm.strip_prefix(home_trimmed)
+			&& (rest.is_empty() || rest.starts_with('\\'))
 		{
 			return if rest.is_empty() {
 				"~".into()
@@ -788,12 +912,23 @@ mod tests {
 			assert_eq!(broken_res.items[0].title, "broken_link");
 		}
 
-		// Existing file shows only that file itself.
+		// Existing file shows only that file itself and shortens nested home subtitles.
 		let file_res = match_file_path_with_home("~/notes.txt", 50, Some(&root));
 		assert_eq!(file_res.kind, FilePathMatchKind::File);
 		assert_eq!(file_res.items.len(), 1);
 		assert_eq!(file_res.items[0].title, "notes.txt");
 		assert_eq!(file_res.items[0].subtitle.as_deref(), Some("~"));
+
+		let nested_res = match_file_path_with_home("~/Projects/README.md", 50, Some(&root));
+		assert_eq!(nested_res.kind, FilePathMatchKind::File);
+		assert_eq!(
+			nested_res.items[0].subtitle.as_deref(),
+			Some(if cfg!(windows) {
+				"~\\Projects"
+			} else {
+				"~/Projects"
+			})
+		);
 
 		// Nonexistent path uses case-insensitive prefix matching.
 		let prefix_res = match_file_path_with_home("~/pro", 50, Some(&root));
@@ -822,7 +957,7 @@ mod tests {
 		assert_eq!(missing_dir.kind, FilePathMatchKind::NotFound);
 		assert!(missing_dir.items.is_empty());
 
-		// Absolute `/` path matching works without requiring `~`.
+		// Absolute path matching works without requiring `~`.
 		let abs_query = format!("{}/not", root.to_string_lossy());
 		let abs_res = match_file_path_with_home(&abs_query, 50, Some(&root));
 		assert_eq!(
@@ -834,5 +969,79 @@ mod tests {
 		assert!(abs_res.items.iter().any(|r| r.title == "notes.txt"));
 
 		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	#[test]
+	fn resolves_and_shortens_windows_drive_unc_and_tilde_paths() {
+		// Forward-slash and backslash `~` queries against a Windows home directory.
+		let (resolved, ends_sep, dot) =
+			resolve_query_path("~/pro", Some("C:\\Users\\dev"), true).unwrap();
+		assert_eq!(resolved, "C:\\Users\\dev\\pro");
+		assert!(!ends_sep);
+		assert!(!dot);
+		assert_eq!(
+			split_parent_and_prefix(&resolved, true),
+			Some(("C:\\Users\\dev", "pro"))
+		);
+
+		let (dot_resolved, _, dot_flag) =
+			resolve_query_path("~/.", Some("C:/Users/dev/"), true).unwrap();
+		assert!(dot_flag);
+		assert_eq!(
+			split_parent_and_prefix(&dot_resolved, true),
+			Some(("C:\\Users\\dev", "."))
+		);
+
+		let (bs_dot, _, bs_dot_flag) =
+			resolve_query_path("~\\.", Some("C:\\Users\\dev"), true).unwrap();
+		assert!(bs_dot_flag);
+		assert_eq!(
+			split_parent_and_prefix(&bs_dot, true),
+			Some(("C:\\Users\\dev", "."))
+		);
+
+		// Drive-root queries preserve the trailing backslash on `C:\`.
+		let (drive_prefix, _, _) = resolve_query_path("C:/pro", None, true).unwrap();
+		assert_eq!(drive_prefix, "C:\\pro");
+		assert_eq!(
+			split_parent_and_prefix(&drive_prefix, true),
+			Some(("C:\\", "pro"))
+		);
+		assert_eq!(strip_trailing_sep("C:\\", true), "C:\\");
+
+		let (drive_dot, _, drive_dot_flag) = resolve_query_path("C:\\.", None, true).unwrap();
+		assert!(drive_dot_flag);
+		assert_eq!(
+			split_parent_and_prefix(&drive_dot, true),
+			Some(("C:\\", "."))
+		);
+
+		// UNC paths keep their leading `\\` prefix.
+		let (unc_resolved, _, _) =
+			resolve_query_path("\\\\server\\share//docs/rep", None, true).unwrap();
+		assert_eq!(unc_resolved, "\\\\server\\share\\docs\\rep");
+		assert_eq!(
+			split_parent_and_prefix(&unc_resolved, true),
+			Some(("\\\\server\\share\\docs", "rep"))
+		);
+		assert_eq!(split_parent_and_prefix("\\\\server", true), None);
+
+		// Home-directory shortening handles mixed separators and avoids shortening drive roots.
+		assert_eq!(
+			shorten_home_str("C:\\Users\\dev\\Projects", "C:/Users/dev/", true),
+			"~\\Projects"
+		);
+		assert_eq!(
+			shorten_home_str("C:\\Users\\dev", "C:\\Users\\dev", true),
+			"~"
+		);
+		assert_eq!(
+			shorten_home_str("C:\\Users\\developer", "C:\\Users\\dev", true),
+			"C:\\Users\\developer"
+		);
+		assert_eq!(
+			shorten_home_str("C:\\Projects", "C:\\", true),
+			"C:\\Projects"
+		);
 	}
 }

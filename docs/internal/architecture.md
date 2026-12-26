@@ -92,14 +92,15 @@ ashley-store ───────────┘
   names only so matching a directory name does not flood results with descendant files, whereas
   multi-term queries also match against each entry's shortened relative parent directory in a
   separate secondary pre-filter bucket (so directory hits cannot starve filename hits) and rank
-  parent-directory matches at a lower field weight than filename matches. Queries starting with `/`
-  or `~` (`~` and `~/...` expanded against the home directory) switch to direct filesystem path
-  matching (`Effect::MatchFilePath` / `InputEvent::FilePathResults`). Existing directories (and
-  symlinks to directories) list their contents (`Directory`), existing files and non-directory
-  symlinks return that entry (`File`), and nonexistent paths prefix-match entries in their parent
-  directory (`Prefix`, including trailing `/.` for dotfiles). Pressing `Tab`
-  (`InputEvent::CompleteSelection`) fills the selected entry's path for `Directory` and `Prefix`
-  results, preserving `~` prefix formatting and appending `/` for directories.
+  parent-directory matches at a lower field weight than filename matches. Queries starting with `/`,
+  `~` (`~`, `~/...`, and `~\...` expanded against the home directory), or a Windows root (`C:\`,
+  `C:/`, `\\...`) switch to direct filesystem path matching (`Effect::MatchFilePath` /
+  `InputEvent::FilePathResults`). Existing directories (and symlinks to directories) list their
+  contents (`Directory`), existing files and non-directory symlinks return that entry (`File`), and
+  nonexistent paths prefix-match entries in their parent directory (`Prefix`, including trailing
+  `/.` or `\.` for dotfiles). Pressing `Tab` (`InputEvent::CompleteSelection`) fills the selected
+  entry's path for `Directory` and `Prefix` results, preserving `~` prefix and separator formatting
+  and appending the matching directory separator.
 - **Disk ejection**: Entering `ModeId::Eject` emits `Effect::RefreshDisks` and lists or searches
   mounted removable drives, external disks, and virtual disk images without a split detail pane.
   When no ejectable volumes are mounted, `ViewState` stays in `WindowTier::Compact` and overrides

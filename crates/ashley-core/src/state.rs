@@ -1858,8 +1858,23 @@ fn move_index_wrapping(current: usize, delta: i32, len: usize) -> usize {
 	(current as isize + delta as isize).rem_euclid(len_i) as usize
 }
 
+fn is_windows_drive_path(path: &str) -> bool {
+	let bytes = path.as_bytes();
+	bytes.len() >= 3
+		&& bytes[0].is_ascii_alphabetic()
+		&& bytes[1] == b':'
+		&& matches!(bytes[2], b'/' | b'\\')
+}
+
+fn is_windows_path(path: &str) -> bool {
+	is_windows_drive_path(path) || path.starts_with("\\\\")
+}
+
 fn is_file_path_query(query: &str) -> bool {
-	query.starts_with('/') || query.starts_with('~')
+	query.starts_with('/')
+		|| query.starts_with('~')
+		|| query.starts_with('\\')
+		|| is_windows_drive_path(query)
 }
 
 fn format_completed_path(
@@ -1868,25 +1883,70 @@ fn format_completed_path(
 	is_dir: bool,
 	home_dir: Option<&str>,
 ) -> String {
-	let mut base = if current_query.starts_with('~')
-		&& let Some(home) = home_dir.map(|h| h.trim_end_matches('/'))
-		&& !home.is_empty()
-	{
-		if item_path == home {
-			"~".to_owned()
-		} else if let Some(rest) = item_path.strip_prefix(home)
-			&& rest.starts_with('/')
+	let windows_paths = is_windows_path(item_path)
+		|| home_dir.is_some_and(is_windows_path)
+		|| current_query.starts_with('\\')
+		|| current_query.starts_with("~\\");
+
+	if !windows_paths {
+		let mut base = if current_query.starts_with('~')
+			&& let Some(home) = home_dir.map(|h| h.trim_end_matches('/'))
+			&& !home.is_empty()
 		{
-			format!("~{rest}")
+			if item_path == home {
+				"~".to_owned()
+			} else if let Some(rest) = item_path.strip_prefix(home)
+				&& rest.starts_with('/')
+			{
+				format!("~{rest}")
+			} else {
+				item_path.to_owned()
+			}
 		} else {
 			item_path.to_owned()
+		};
+
+		if is_dir && !base.ends_with('/') {
+			base.push('/');
 		}
+		return base;
+	}
+
+	let sep = if current_query.contains('/') && !current_query.contains('\\') {
+		'/'
 	} else {
-		item_path.to_owned()
+		'\\'
+	};
+	let format_seps = |raw: &str| {
+		if sep == '/' {
+			raw.replace('\\', "/")
+		} else {
+			raw.replace('/', "\\")
+		}
 	};
 
-	if is_dir && !base.ends_with('/') {
-		base.push('/');
+	let mut base = if current_query.starts_with('~')
+		&& let Some(raw_home) = home_dir
+	{
+		let home_norm = raw_home.replace('/', "\\");
+		let home = home_norm.trim_end_matches('\\');
+		let item_norm = item_path.replace('/', "\\");
+		if home.len() > 2 && item_norm == home {
+			"~".to_owned()
+		} else if home.len() > 2
+			&& let Some(rest) = item_norm.strip_prefix(home)
+			&& rest.starts_with('\\')
+		{
+			format!("~{}", format_seps(rest))
+		} else {
+			format_seps(item_path)
+		}
+	} else {
+		format_seps(item_path)
+	};
+
+	if is_dir && !base.ends_with(sep) {
+		base.push(sep);
 	}
 	base
 }
@@ -4458,6 +4518,77 @@ mod tests {
 				..
 			}] if query == "readme"
 		));
+	}
+
+	#[test]
+	fn file_mode_windows_drive_and_tilde_paths_complete_with_matching_separators() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::EnterMode {
+			mode: ModeId::FileSearch,
+			now_secs: 101,
+		});
+
+		// Forward-slash `~/...` against a Windows home directory preserves `/` on Tab completion.
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "~/pro".into(),
+			now_secs: 102,
+		});
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 2,
+				query: "~/pro".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+		let _ = state.step(InputEvent::FilePathResults {
+			request_id: 2,
+			kind: FilePathMatchKind::Prefix {
+				prefix: "pro".into(),
+			},
+			home_dir: Some("C:\\Users\\dev".into()),
+			items: vec![dir_record("Projects", "C:\\Users\\dev\\Projects")],
+			now_secs: 103,
+		});
+		let (view, effects) = state.step(InputEvent::CompleteSelection { now_secs: 104 });
+		assert_eq!(view.query, "~/Projects/");
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 3,
+				query: "~/Projects/".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+
+		// Native Windows drive paths trigger MatchFilePath and complete with `\`.
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "C:\\Users\\dev\\pro".into(),
+			now_secs: 105,
+		});
+		assert_eq!(
+			effects,
+			vec![Effect::MatchFilePath {
+				request_id: 4,
+				query: "C:\\Users\\dev\\pro".into(),
+				limit: FILE_PATH_MATCH_LIMIT,
+			}]
+		);
+		let _ = state.step(InputEvent::FilePathResults {
+			request_id: 4,
+			kind: FilePathMatchKind::Prefix {
+				prefix: "pro".into(),
+			},
+			home_dir: Some("C:\\Users\\dev".into()),
+			items: vec![dir_record("Projects", "C:\\Users\\dev\\Projects")],
+			now_secs: 106,
+		});
+		let (view, _) = state.step(InputEvent::CompleteSelection { now_secs: 107 });
+		assert_eq!(view.query, "C:\\Users\\dev\\Projects\\");
 	}
 
 	#[test]
