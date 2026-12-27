@@ -344,9 +344,12 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `AshleyBridge` and the `Ashley` executable target.
 - `Scripts/bundle.sh` generates `Contents/Resources/AppIcon.icns` from `assets/icon.png` via
   `Scripts/make-icns.swift` (cached in `apps/macos/build/AppIcon.icns` and referenced by
-  `CFBundleIconFile = AppIcon` in `Info.plist`). `make-icns.swift` resizes via CoreGraphics and
-  assembles the PNG-backed `.icns` chunks directly rather than calling `iconutil`, because `iconutil
-  -c icns` depends on LaunchServices and fails in sandboxed build environments.
+  `CFBundleIconFile = AppIcon` in `Info.plist`) and `Contents/Resources/StatusBarIcon.pdf` from
+  `assets/symbol.svg` via `Scripts/make-status-icon.swift` (cached in
+  `apps/macos/build/StatusBarIcon.pdf` and loaded as an `18x18` template `NSImage` by
+  `StatusBarController`). Both scripts render directly via CoreGraphics rather than invoking
+  `iconutil` or `actool`, keeping bundle assembly self-contained and working in sandboxed build
+  environments.
 - `Scripts/package-dmg.sh` generates a Retina drag-to-install background via
   `Scripts/dmg-background.swift` and invokes `mkdmg` to build
   `apps/macos/build/dist/Ashley-v<semver>.dmg`.

@@ -86,10 +86,11 @@ Current files in `docs/internal/`:
   macos-app` runs `Scripts/bundle.sh` to assemble unsigned `apps/macos/build/Ashley.app`
   (`Info.plist` stamps `Cargo.toml`'s version and git commit count and sets `LSUIElement = true` and
   `CFBundleIconFile = AppIcon`; `Scripts/make-icns.swift` compiles `assets/icon.png` into
-  `Contents/Resources/AppIcon.icns`). `make macos-sign` runs `Scripts/sign-app.sh` and verifies the
-  bundle. `make macos-package` runs `Scripts/package-dmg.sh` (with `Scripts/dmg-background.swift`
-  and `mkdmg`) to build `apps/macos/build/dist/Ashley-v<version>.dmg`. Bare `swift build` does not
-  rebuild Rust.
+  `Contents/Resources/AppIcon.icns` and `Scripts/make-status-icon.swift` compiles
+  `assets/symbol.svg` into `Contents/Resources/StatusBarIcon.pdf`). `make macos-sign` runs
+  `Scripts/sign-app.sh` and verifies the bundle. `make macos-package` runs `Scripts/package-dmg.sh`
+  (with `Scripts/dmg-background.swift` and `mkdmg`) to build
+  `apps/macos/build/dist/Ashley-v<version>.dmg`. Bare `swift build` does not rebuild Rust.
 - **Releases**: Run `cargo release <level|version> --execute` locally to bump `Cargo.toml` (shared
   workspace version and exact `=X` workspace dependencies for `ashley-calc`, `ashley-match`,
   `ashley-store`, `ashley-dict`, `ashley-core`, and `ashley-platform`), create a single release

@@ -22,9 +22,7 @@ final class StatusBarController: NSObject {
 		super.init()
 
 		if let button = statusItem.button {
-			let image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Ashley")
-			image?.isTemplate = true
-			button.image = image
+			button.image = Self.makeStatusBarImage()
 			button.toolTip = "Ashley"
 		}
 
@@ -86,5 +84,19 @@ final class StatusBarController: NSObject {
 
 	@objc private func handleQuit() {
 		NSApp.terminate(nil)
+	}
+
+	private static func makeStatusBarImage() -> NSImage? {
+		if let url = Bundle.main.url(forResource: "StatusBarIcon", withExtension: "pdf"),
+			let image = NSImage(contentsOf: url)
+		{
+			image.size = NSSize(width: 18, height: 18)
+			image.isTemplate = true
+			image.accessibilityDescription = "Ashley"
+			return image
+		}
+		let fallback = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Ashley")
+		fallback?.isTemplate = true
+		return fallback
 	}
 }

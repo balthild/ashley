@@ -55,6 +55,18 @@ if [[ ! -f "$icon_cache" || "$icon_src" -nt "$icon_cache" || "$icon_script" -nt 
 	swift "$icon_script" "$icon_src" "$icon_cache"
 fi
 
+status_icon_src="$root/assets/symbol.svg"
+status_icon_script="$macos_dir/Scripts/make-status-icon.swift"
+if [[ ! -f "$status_icon_src" ]]; then
+	echo "error: status bar icon not found at $status_icon_src" >&2
+	exit 1
+fi
+
+status_icon_cache="$macos_dir/build/StatusBarIcon.pdf"
+if [[ ! -f "$status_icon_cache" || "$status_icon_src" -nt "$status_icon_cache" || "$status_icon_script" -nt "$status_icon_cache" ]]; then
+	swift "$status_icon_script" "$status_icon_src" "$status_icon_cache"
+fi
+
 app_dir="${APP_BUNDLE:-$macos_dir/build/$app_name.app}"
 contents_dir="$app_dir/Contents"
 macos_out_dir="$contents_dir/MacOS"
@@ -66,6 +78,7 @@ mkdir -p "$macos_out_dir" "$resources_out_dir"
 cp "$bin_path" "$macos_out_dir/$app_name"
 chmod +x "$macos_out_dir/$app_name"
 cp "$icon_cache" "$resources_out_dir/AppIcon.icns"
+cp "$status_icon_cache" "$resources_out_dir/StatusBarIcon.pdf"
 cp "$macos_dir/Info.plist" "$contents_dir/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $semver" "$contents_dir/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$contents_dir/Info.plist"
