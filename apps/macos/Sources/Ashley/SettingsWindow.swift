@@ -476,7 +476,7 @@ private struct AboutSettingsView: View {
 		Form {
 			Section {
 				VStack(spacing: 10) {
-					AboutAppIconView(size: 64)
+					AboutAppIconView(size: 96)
 
 					VStack(spacing: 3) {
 						Text("Ashley")
