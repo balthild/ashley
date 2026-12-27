@@ -26,8 +26,8 @@ enum PanelPalette {
 
 	static let symbolIconGradient = LinearGradient(
 		colors: [
-			.oklch(0.763, 0.095, 244.2),
-			.oklch(0.620, 0.143, 260.4),
+			.oklch(0.763, 0.070, 244.2),
+			.oklch(0.620, 0.105, 260.4),
 		],
 		startPoint: .top,
 		endPoint: .bottom
