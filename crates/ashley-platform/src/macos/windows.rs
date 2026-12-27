@@ -360,7 +360,8 @@ pub fn quick_window_snapshot(
 			{
 				WindowFocusUpdate::Unchanged
 			} else if is_accessibility_trusted() {
-				match probe_focused_ax_window_id(fpid, QUICK_SWITCHER_AX_TIMEOUT_SECS) {
+				match probe_focused_ax_window_id(fpid, QUICK_SWITCHER_AX_TIMEOUT_SECS, Some(&onscreen_list))
+				{
 					AxFocusProbe::Resolved(Some((wid, title))) => {
 						if let Some(title) = title {
 							probed_title = Some((wid, title));
@@ -417,6 +418,8 @@ pub fn quick_window_snapshot(
 			&mut external_meta,
 			key_pid,
 			key_number,
+			key_layer,
+			key_alpha,
 			key_owner,
 			key_name,
 		);
@@ -433,6 +436,8 @@ pub fn quick_window_snapshot(
 					&mut external_meta,
 					key_pid,
 					key_number,
+					key_layer,
+					key_alpha,
 					key_owner,
 					key_name,
 				);
@@ -508,6 +513,8 @@ fn extract_window_meta_from_array(
 	out: &mut HashMap<u64, (u32, String, Option<String>)>,
 	key_pid: &CFString,
 	key_number: &CFString,
+	key_layer: &CFString,
+	key_alpha: &CFString,
 	key_owner: &CFString,
 	key_name: &CFString,
 ) {
@@ -525,6 +532,15 @@ fn extract_window_meta_from_array(
 			continue;
 		};
 		if !remaining.remove(&wid) {
+			continue;
+		}
+		// Match `enumerate_windows`: never backfill non-layer-0 modal/floating
+		// panels or transparent phantom windows into quick-switcher candidates.
+		let props = CgWindowProps {
+			layer: cf_dict_i64(&dict, key_layer),
+			alpha: cf_dict_f64(&dict, key_alpha),
+		};
+		if is_phantom_or_floating_cg_window(Some(props)) {
 			continue;
 		}
 		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
@@ -912,22 +928,33 @@ fn classify_focused_ax_element(
 	subrole: Option<&str>,
 	has_title: bool,
 	layer: Option<i64>,
+	alpha: Option<f64>,
 ) -> FocusedElementClassification {
 	if layer.is_some_and(|l| l < 0) {
 		return FocusedElementClassification::Reject;
 	}
+	// `enumerate_windows` excludes every non-zero-layer or transparent window
+	// (such as `NSModalPanelWindowLevel = 8` dialogs and `NSFloatingWindowLevel = 3`
+	// palettes), so focused focus probes must resolve them back to a layer-0 host
+	// window rather than tracking a window ID that full enumeration will drop.
+	let is_non_standard_surface = layer.is_some_and(|l| l != 0) || alpha.is_some_and(|a| a <= 0.0);
 	match role {
-		None | Some("AXWindow") => match subrole {
-			Some("AXStandardWindow") => FocusedElementClassification::DirectWindow,
-			None | Some("AXDialog" | "") => {
-				if has_title {
-					FocusedElementClassification::MaybeStandaloneDialog
-				} else {
-					FocusedElementClassification::ResolveHostWindow
-				}
+		None | Some("AXWindow") => {
+			if is_non_standard_surface {
+				return FocusedElementClassification::ResolveHostWindow;
 			}
-			Some(_) => FocusedElementClassification::ResolveHostWindow,
-		},
+			match subrole {
+				Some("AXStandardWindow") => FocusedElementClassification::DirectWindow,
+				None | Some("AXDialog" | "") => {
+					if has_title {
+						FocusedElementClassification::MaybeStandaloneDialog
+					} else {
+						FocusedElementClassification::ResolveHostWindow
+					}
+				}
+				Some(_) => FocusedElementClassification::ResolveHostWindow,
+			}
+		}
 		Some("AXSheet" | "AXDialog" | "AXPopover") => FocusedElementClassification::ResolveHostWindow,
 		Some(_) => FocusedElementClassification::Reject,
 	}
@@ -940,13 +967,17 @@ enum AxFocusProbe {
 }
 
 fn focused_ax_window_id(pid: u32) -> Option<u64> {
-	match probe_focused_ax_window_id(pid, AX_MESSAGING_TIMEOUT_SECS) {
+	match probe_focused_ax_window_id(pid, AX_MESSAGING_TIMEOUT_SECS, None) {
 		AxFocusProbe::Resolved(Some((id, _))) => Some(id),
 		AxFocusProbe::Resolved(None) | AxFocusProbe::TimedOut => None,
 	}
 }
 
-fn probe_focused_ax_window_id(pid: u32, timeout_secs: f32) -> AxFocusProbe {
+fn probe_focused_ax_window_id(
+	pid: u32,
+	timeout_secs: f32,
+	onscreen_list: Option<&CFArray>,
+) -> AxFocusProbe {
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
 	let _ = unsafe { app_ax.set_messaging_timeout(timeout_secs) };
 
@@ -965,12 +996,14 @@ fn probe_focused_ax_window_id(pid: u32, timeout_secs: f32) -> AxFocusProbe {
 	let mut cg_id: CGWindowID = 0;
 	let has_cg_id =
 		unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } == AXError::Success && cg_id != 0;
+	let focused_wid = has_cg_id.then(|| u64::from(cg_id));
 	let cg_meta = if has_cg_id {
 		cg_window_meta(cg_id)
 	} else {
 		None
 	};
 	let layer = cg_meta.as_ref().and_then(|meta| meta.layer);
+	let alpha = cg_meta.as_ref().and_then(|meta| meta.alpha);
 	let resolved_title = resolve_window_title(
 		cg_meta.as_ref().and_then(|meta| meta.name.as_deref()),
 		ax_title,
@@ -978,23 +1011,31 @@ fn probe_focused_ax_window_id(pid: u32, timeout_secs: f32) -> AxFocusProbe {
 	let has_title = resolved_title.is_some();
 
 	let resolved =
-		match classify_focused_ax_element(role.as_deref(), subrole.as_deref(), has_title, layer) {
+		match classify_focused_ax_element(role.as_deref(), subrole.as_deref(), has_title, layer, alpha)
+		{
 			FocusedElementClassification::Reject => None,
-			FocusedElementClassification::DirectWindow => {
-				has_cg_id.then(|| (u64::from(cg_id), resolved_title))
-			}
+			FocusedElementClassification::DirectWindow => focused_wid.map(|wid| (wid, resolved_title)),
 			FocusedElementClassification::MaybeStandaloneDialog => {
 				if let Some(parent_id) = resolve_parent_standard_window_id(&win_el, timeout_secs) {
 					Some((parent_id, None))
-				} else if has_cg_id && ax_windows_contains_id(&app_ax, u64::from(cg_id), timeout_secs) {
-					Some((u64::from(cg_id), resolved_title))
+				} else if let Some(wid) = focused_wid
+					&& ax_windows_contains_id(&app_ax, wid, timeout_secs)
+				{
+					Some((wid, resolved_title))
 				} else {
-					resolve_main_window_id(&app_ax, timeout_secs).map(|id| (id, None))
+					resolve_main_window_id(&app_ax, timeout_secs)
+						.filter(|&id| Some(id) != focused_wid)
+						.or_else(|| resolve_fallback_host_window_id(pid, focused_wid, onscreen_list))
+						.map(|id| (id, None))
 				}
 			}
 			FocusedElementClassification::ResolveHostWindow => {
 				resolve_parent_standard_window_id(&win_el, timeout_secs)
-					.or_else(|| resolve_main_window_id(&app_ax, timeout_secs))
+					.filter(|&id| Some(id) != focused_wid)
+					.or_else(|| {
+						resolve_main_window_id(&app_ax, timeout_secs).filter(|&id| Some(id) != focused_wid)
+					})
+					.or_else(|| resolve_fallback_host_window_id(pid, focused_wid, onscreen_list))
 					.map(|id| (id, None))
 			}
 		};
@@ -1058,10 +1099,69 @@ fn standard_ax_window_id(
 	if unsafe { _AXUIElementGetWindow(win_el, &mut cg_id) } != AXError::Success || cg_id == 0 {
 		return None;
 	}
-	if window_layer(cg_id).is_some_and(|layer| layer < 0) {
+	if is_phantom_or_floating_cg_window(cg_window_meta(cg_id).map(|meta| meta.props())) {
 		return None;
 	}
 	Some(u64::from(cg_id))
+}
+
+/// Resolves the topmost opaque on-screen `layer == 0` window owned by `pid` as a
+/// fallback host window when an app-modal dialog or floating panel has neither a
+/// standard `AXParent` nor a valid `AXMainWindow`.
+fn resolve_fallback_host_window_id(
+	pid: u32,
+	exclude_window_id: Option<u64>,
+	precomputed_onscreen_list: Option<&CFArray>,
+) -> Option<u64> {
+	if let Some(list) = precomputed_onscreen_list {
+		return top_onscreen_layer0_window_owned_by_pid_in_list(list, pid, exclude_window_id);
+	}
+	let list = CGWindowListCopyWindowInfo(
+		CGWindowListOption::ExcludeDesktopElements | CGWindowListOption::OptionOnScreenOnly,
+		kCGNullWindowID,
+	)?;
+	top_onscreen_layer0_window_owned_by_pid_in_list(&list, pid, exclude_window_id)
+}
+
+fn top_onscreen_layer0_window_owned_by_pid_in_list(
+	list: &CFArray,
+	pid: u32,
+	exclude_window_id: Option<u64>,
+) -> Option<u64> {
+	let key_layer: &CFString = unsafe { kCGWindowLayer };
+	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+	let key_number: &CFString = unsafe { kCGWindowNumber };
+	let key_alpha: &CFString = unsafe { kCGWindowAlpha };
+	let key_onscreen: &CFString = unsafe { kCGWindowIsOnscreen };
+	let key_bounds: &CFString = unsafe { kCGWindowBounds };
+
+	for idx in 0..list.count() {
+		let Some(dict) = cf_array_element::<CFDictionary>(list, idx) else {
+			continue;
+		};
+		if cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) != Some(pid) {
+			continue;
+		}
+		if cf_dict_i64(&dict, key_layer) != Some(0)
+			|| cf_dict_bool(&dict, key_onscreen) != Some(true)
+			|| cf_dict_f64(&dict, key_alpha).is_some_and(|alpha| alpha <= 0.0)
+			|| cf_dict_bounds_size(&dict, key_bounds)
+				.is_some_and(|(w, h)| w < MIN_QUICK_WINDOW_EXTENT || h < MIN_QUICK_WINDOW_EXTENT)
+		{
+			continue;
+		}
+		let Some(wid) = cf_dict_i64(&dict, key_number)
+			.and_then(|v| u32::try_from(v).ok())
+			.map(u64::from)
+		else {
+			continue;
+		};
+		if Some(wid) == exclude_window_id {
+			continue;
+		}
+		return Some(wid);
+	}
+	None
 }
 
 fn ax_windows_contains_id(app_ax: &AXUIElement, target_window_id: u64, timeout_secs: f32) -> bool {
@@ -1133,22 +1233,30 @@ fn read_ax_focus_window_meta(
 
 struct CgWindowMeta {
 	layer: Option<i64>,
+	alpha: Option<f64>,
 	name: Option<String>,
+}
+
+impl CgWindowMeta {
+	fn props(&self) -> CgWindowProps {
+		CgWindowProps {
+			layer: self.layer,
+			alpha: self.alpha,
+		}
+	}
 }
 
 fn cg_window_meta(window_id: CGWindowID) -> Option<CgWindowMeta> {
 	let list = CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window_id)?;
 	let dict = cf_array_element::<CFDictionary>(&list, 0)?;
 	let key_layer: &CFString = unsafe { kCGWindowLayer };
+	let key_alpha: &CFString = unsafe { kCGWindowAlpha };
 	let key_name: &CFString = unsafe { kCGWindowName };
 	Some(CgWindowMeta {
 		layer: cf_dict_i64(&dict, key_layer),
+		alpha: cf_dict_f64(&dict, key_alpha),
 		name: cf_dict_string(&dict, key_name),
 	})
-}
-
-fn window_layer(window_id: CGWindowID) -> Option<i64> {
-	cg_window_meta(window_id).and_then(|meta| meta.layer)
 }
 
 fn top_onscreen_layer0_window_for_pid(pid: u32, exclude_pid: u32) -> Option<u64> {
@@ -2250,27 +2358,43 @@ mod tests {
 	#[test]
 	fn classifies_focused_ax_elements_for_sheets_dialogs_and_desktop() {
 		assert_eq!(
-			classify_focused_ax_element(Some("AXWindow"), Some("AXStandardWindow"), true, Some(0)),
+			classify_focused_ax_element(
+				Some("AXWindow"),
+				Some("AXStandardWindow"),
+				true,
+				Some(0),
+				Some(1.0)
+			),
 			FocusedElementClassification::DirectWindow
 		);
 		assert_eq!(
-			classify_focused_ax_element(Some("AXSheet"), None, false, Some(0)),
+			classify_focused_ax_element(Some("AXSheet"), None, false, Some(0), Some(1.0)),
 			FocusedElementClassification::ResolveHostWindow
 		);
 		assert_eq!(
-			classify_focused_ax_element(Some("AXWindow"), Some("AXSheet"), true, Some(0)),
+			classify_focused_ax_element(Some("AXWindow"), Some("AXSheet"), true, Some(0), Some(1.0)),
 			FocusedElementClassification::ResolveHostWindow
 		);
 		assert_eq!(
-			classify_focused_ax_element(Some("AXWindow"), Some("AXDialog"), false, Some(0)),
+			classify_focused_ax_element(
+				Some("AXWindow"),
+				Some("AXDialog"),
+				false,
+				Some(0),
+				Some(1.0)
+			),
 			FocusedElementClassification::ResolveHostWindow
 		);
 		assert_eq!(
-			classify_focused_ax_element(Some("AXWindow"), Some("AXDialog"), true, Some(0)),
+			classify_focused_ax_element(Some("AXWindow"), Some("AXDialog"), true, Some(0), Some(1.0)),
 			FocusedElementClassification::MaybeStandaloneDialog
 		);
+		// Positive-layer modal panels (e.g. NSModalPanelWindowLevel = 8) and
+		// floating palettes (NSFloatingWindowLevel = 3) are excluded by
+		// `enumerate_windows` and must resolve back to a layer-0 host window
+		// regardless of title or subrole.
 		assert_eq!(
-			classify_focused_ax_element(Some("AXWindow"), Some("AXFloatingWindow"), true, Some(3)),
+			classify_focused_ax_element(Some("AXWindow"), Some("AXDialog"), true, Some(8), Some(1.0)),
 			FocusedElementClassification::ResolveHostWindow
 		);
 		assert_eq!(
@@ -2278,22 +2402,277 @@ mod tests {
 				Some("AXWindow"),
 				Some("AXStandardWindow"),
 				true,
-				Some(-2_147_483_623)
+				Some(8),
+				Some(1.0)
+			),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(
+				Some("AXWindow"),
+				Some("AXFloatingWindow"),
+				true,
+				Some(3),
+				Some(1.0)
+			),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(
+				Some("AXWindow"),
+				Some("AXStandardWindow"),
+				true,
+				Some(0),
+				Some(0.0)
+			),
+			FocusedElementClassification::ResolveHostWindow
+		);
+		assert_eq!(
+			classify_focused_ax_element(
+				Some("AXWindow"),
+				Some("AXStandardWindow"),
+				true,
+				Some(-2_147_483_623),
+				Some(1.0)
 			),
 			FocusedElementClassification::Reject
 		);
 		assert_eq!(
-			classify_focused_ax_element(Some("AXScrollArea"), None, false, Some(0)),
+			classify_focused_ax_element(Some("AXScrollArea"), None, false, Some(0), Some(1.0)),
+			FocusedElementClassification::Reject
+		);
+		assert_eq!(
+			classify_focused_ax_element(Some("AXScrollArea"), None, false, Some(8), Some(1.0)),
 			FocusedElementClassification::Reject
 		);
 	}
 
 	#[test]
-	fn window_layer_returns_none_for_missing_window_id() {
-		assert_eq!(window_layer(u32::MAX), None);
+	fn cg_window_meta_returns_none_for_missing_window_id() {
+		assert!(cg_window_meta(u32::MAX).is_none());
 		let empty: CFRetained<CFArray<CFString>> = CFArray::from_objects(&[]);
 		assert!(cf_array_element::<CFString>(empty.as_opaque(), 0).is_none());
 		assert!(cf_array_element::<CFString>(empty.as_opaque(), -1).is_none());
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn make_cg_window_dict(
+		window_id: i64,
+		pid: i64,
+		layer: i64,
+		alpha: f64,
+		onscreen: bool,
+		owner: &str,
+		name: Option<&str>,
+		size: (f64, f64),
+	) -> CFRetained<CFDictionary<CFString, CFType>> {
+		let key_number: &CFString = unsafe { kCGWindowNumber };
+		let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+		let key_layer: &CFString = unsafe { kCGWindowLayer };
+		let key_alpha: &CFString = unsafe { kCGWindowAlpha };
+		let key_onscreen: &CFString = unsafe { kCGWindowIsOnscreen };
+		let key_owner: &CFString = unsafe { kCGWindowOwnerName };
+		let key_name: &CFString = unsafe { kCGWindowName };
+		let key_bounds: &CFString = unsafe { kCGWindowBounds };
+
+		let width_key = CFString::from_str("Width");
+		let height_key = CFString::from_str("Height");
+		let width_val = CFNumber::new_f64(size.0);
+		let height_val = CFNumber::new_f64(size.1);
+		let bounds =
+			CFDictionary::from_slices(&[&*width_key, &*height_key], &[&*width_val, &*height_val]);
+
+		let num_val = CFNumber::new_i64(window_id);
+		let pid_val = CFNumber::new_i64(pid);
+		let layer_val = CFNumber::new_i64(layer);
+		let alpha_val = CFNumber::new_f64(alpha);
+		let onscreen_val = CFBoolean::new(onscreen);
+		let owner_val = CFString::from_str(owner);
+		let name_val = name.map(CFString::from_str);
+
+		let mut keys: Vec<&CFString> = vec![
+			key_number,
+			key_pid,
+			key_layer,
+			key_alpha,
+			key_onscreen,
+			key_owner,
+			key_bounds,
+		];
+		let mut vals: Vec<&CFType> = vec![
+			num_val.as_ref(),
+			pid_val.as_ref(),
+			layer_val.as_ref(),
+			alpha_val.as_ref(),
+			onscreen_val.as_ref(),
+			owner_val.as_ref(),
+			bounds.as_ref(),
+		];
+		if let Some(ref name_cf) = name_val {
+			keys.push(key_name);
+			vals.push(name_cf.as_ref());
+		}
+
+		CFDictionary::from_slices(&keys, &vals)
+	}
+
+	#[test]
+	fn quick_snapshot_backfill_rejects_modal_floating_and_transparent_windows() {
+		let modal = make_cg_window_dict(
+			23767,
+			55813,
+			8,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("图层样式"),
+			(769.0, 532.0),
+		);
+		let floating = make_cg_window_dict(
+			23464,
+			55813,
+			3,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("Palette"),
+			(257.0, 175.0),
+		);
+		let phantom = make_cg_window_dict(
+			23000,
+			55813,
+			0,
+			0.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("Hidden"),
+			(400.0, 300.0),
+		);
+		let main_win = make_cg_window_dict(
+			22758,
+			55813,
+			0,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("Untitled-1"),
+			(1479.0, 971.0),
+		);
+		let list = CFArray::from_objects(&[
+			modal.as_opaque(),
+			floating.as_opaque(),
+			phantom.as_opaque(),
+			main_win.as_opaque(),
+		]);
+
+		let mut remaining: HashSet<u64> = [23767, 23464, 23000, 22758].into_iter().collect();
+		let mut out = HashMap::new();
+		unsafe {
+			extract_window_meta_from_array(
+				list.as_opaque(),
+				99999,
+				&mut remaining,
+				&mut out,
+				kCGWindowOwnerPID,
+				kCGWindowNumber,
+				kCGWindowLayer,
+				kCGWindowAlpha,
+				kCGWindowOwnerName,
+				kCGWindowName,
+			);
+		}
+
+		assert!(remaining.is_empty());
+		assert_eq!(out.len(), 1);
+		assert_eq!(
+			out.get(&22758),
+			Some(&(
+				55813,
+				"Adobe Photoshop 2024".to_owned(),
+				Some("Untitled-1".to_owned())
+			))
+		);
+	}
+
+	#[test]
+	fn fallback_host_window_skips_modal_floating_offscreen_and_excluded_entries() {
+		let other_app = make_cg_window_dict(
+			10001,
+			42000,
+			0,
+			1.0,
+			true,
+			"Finder",
+			Some("Downloads"),
+			(900.0, 600.0),
+		);
+		let modal = make_cg_window_dict(
+			23767,
+			55813,
+			8,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("图层样式"),
+			(769.0, 532.0),
+		);
+		let floating = make_cg_window_dict(
+			23464,
+			55813,
+			3,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("Palette"),
+			(257.0, 175.0),
+		);
+		let tiny = make_cg_window_dict(
+			22752,
+			55813,
+			0,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			None,
+			(1.0, 29.0),
+		);
+		let offscreen = make_cg_window_dict(
+			22746,
+			55813,
+			0,
+			1.0,
+			false,
+			"Adobe Photoshop 2024",
+			None,
+			(760.0, 510.0),
+		);
+		let main_win = make_cg_window_dict(
+			22758,
+			55813,
+			0,
+			1.0,
+			true,
+			"Adobe Photoshop 2024",
+			Some("Untitled-1"),
+			(1479.0, 971.0),
+		);
+		let list = CFArray::from_objects(&[
+			other_app.as_opaque(),
+			modal.as_opaque(),
+			floating.as_opaque(),
+			tiny.as_opaque(),
+			offscreen.as_opaque(),
+			main_win.as_opaque(),
+		]);
+
+		assert_eq!(
+			top_onscreen_layer0_window_owned_by_pid_in_list(list.as_opaque(), 55813, Some(23767)),
+			Some(22758)
+		);
+		assert_eq!(
+			top_onscreen_layer0_window_owned_by_pid_in_list(list.as_opaque(), 55813, Some(22758)),
+			None
+		);
 	}
 
 	#[test]
