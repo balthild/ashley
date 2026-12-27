@@ -12,7 +12,7 @@ final class StatusBarController: NSObject {
 
 	init(controller: LauncherController) {
 		self.controller = controller
-		self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+		self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
 		self.toggleMenuItem = NSMenuItem(
 			title: "Toggle Ashley",
 			action: #selector(handleToggle),
@@ -90,7 +90,6 @@ final class StatusBarController: NSObject {
 		if let url = Bundle.main.url(forResource: "StatusBarIcon", withExtension: "pdf"),
 			let image = NSImage(contentsOf: url)
 		{
-			image.size = NSSize(width: 18, height: 18)
 			image.isTemplate = true
 			image.accessibilityDescription = "Ashley"
 			return image

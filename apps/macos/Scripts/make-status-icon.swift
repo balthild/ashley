@@ -270,9 +270,20 @@ guard !delegate.paths.isEmpty else {
 
 let compiledPaths = delegate.paths.map { (path: parsePathData($0.data), evenOdd: $0.evenOdd) }
 
-let aspect = viewBox.width / viewBox.height
-let targetWidth = aspect >= 1 ? pointSize : pointSize * aspect
-let targetHeight = aspect >= 1 ? pointSize / aspect : pointSize
+var artworkBounds = CGRect.null
+for item in compiledPaths {
+	artworkBounds = artworkBounds.union(item.path.boundingBoxOfPath)
+}
+guard !artworkBounds.isNull, artworkBounds.width > 0, artworkBounds.height > 0 else {
+	fail("SVG \(inputURL.path) has empty path bounds")
+}
+
+// Keep the vertical scale defined by `viewBox` and trim excess horizontal
+// whitespace so `NSStatusItem.variableLength` matches system icon spacing and
+// highlight pill width (leaving ~0.5 pt+ margin per side against clipping).
+let scale = pointSize / viewBox.height
+let targetHeight = pointSize
+let targetWidth = min(viewBox.width * scale, ceil(artworkBounds.width * scale + 1.0))
 var mediaBox = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
 
 let pdfBuffer = NSMutableData()
@@ -284,10 +295,11 @@ else {
 }
 
 pdfContext.beginPDFPage(nil)
-// Flip Y so SVG's top-left origin maps onto PDF's bottom-left origin.
-pdfContext.translateBy(x: 0, y: targetHeight)
-pdfContext.scaleBy(x: targetWidth / viewBox.width, y: -targetHeight / viewBox.height)
-pdfContext.translateBy(x: -viewBox.minX, y: -viewBox.minY)
+// Flip Y so SVG's top-left origin maps onto PDF's bottom-left origin, and center
+// the artwork horizontally inside the trimmed media box.
+pdfContext.translateBy(x: targetWidth / 2, y: targetHeight)
+pdfContext.scaleBy(x: scale, y: -scale)
+pdfContext.translateBy(x: -artworkBounds.midX, y: -viewBox.minY)
 pdfContext.setFillColor(CGColor(gray: 0, alpha: 1))
 
 for item in compiledPaths {
