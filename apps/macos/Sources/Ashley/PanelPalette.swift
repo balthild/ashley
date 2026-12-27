@@ -24,7 +24,7 @@ enum PanelPalette {
 
 	static let modePillFill = Color.oklch(0.622, 0.108, 255.9)
 
-	static let symbolBadgeGradient = LinearGradient(
+	static let symbolIconGradient = LinearGradient(
 		colors: [
 			.oklch(0.763, 0.095, 244.2),
 			.oklch(0.620, 0.143, 260.4),
@@ -33,9 +33,11 @@ enum PanelPalette {
 		endPoint: .bottom
 	)
 
-	static let chipFill = Color.black.opacity(0.08)
-	static let badgeFill = Color.black.opacity(0.05)
-	static let badgeFillSelected = Color.black.opacity(0.09)
+	static let keycapFill = Color.black.opacity(0.08)
+	static let detailTagFill = Color.black.opacity(0.08)
+
+	static let rowBadgeFill = Color.black.opacity(0.05)
+	static let rowBadgeFillSelected = Color.black.opacity(0.09)
 
 	static let hoverFill = Color.black.opacity(0.06)
 	static let pressedFill = Color.black.opacity(0.12)

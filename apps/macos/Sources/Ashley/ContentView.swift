@@ -228,7 +228,7 @@ struct ContentView: View {
 				.padding(.horizontal, 6)
 				.padding(.vertical, 2)
 				.background(
-					PanelPalette.chipFill,
+					PanelPalette.keycapFill,
 					in: RoundedRectangle(cornerRadius: 4, style: .continuous)
 				)
 			Text(label)
@@ -309,7 +309,7 @@ private struct FooterHintButton: View {
 					.padding(.horizontal, 5)
 					.padding(.vertical, 2)
 					.background(
-						PanelPalette.chipFill,
+						PanelPalette.keycapFill,
 						in: RoundedRectangle(cornerRadius: 4, style: .continuous)
 					)
 			}

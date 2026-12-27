@@ -512,7 +512,7 @@ private struct ResultRowContent: View, Equatable {
 					.padding(.vertical, 2)
 					.background(
 						Capsule()
-							.fill(isSelected ? PanelPalette.badgeFillSelected : PanelPalette.badgeFill)
+							.fill(isSelected ? PanelPalette.rowBadgeFillSelected : PanelPalette.rowBadgeFill)
 					)
 			}
 		}
@@ -585,7 +585,7 @@ private struct SymbolBadgeIconView: View {
 			// SwiftUI's shadow radius maps close to Gaussian sigma rather than the 2x
 			// blur diameter used in 1024px icon templates (blur ~28px, y 12px).
 			shape
-				.fill(PanelPalette.symbolBadgeGradient)
+				.fill(PanelPalette.symbolIconGradient)
 				.shadow(
 					color: .black.opacity(0.22),
 					radius: max(0.5, size * (15.0 / 1024.0)),

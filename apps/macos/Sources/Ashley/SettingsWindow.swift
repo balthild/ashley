@@ -546,7 +546,7 @@ private struct AboutAppIconView: View {
 
 			ZStack {
 				shape
-					.fill(PanelPalette.symbolBadgeGradient)
+					.fill(PanelPalette.symbolIconGradient)
 					.shadow(
 						color: .black.opacity(0.22),
 						radius: max(0.5, size * (15.0 / 1024.0)),

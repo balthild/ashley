@@ -57,7 +57,7 @@ private struct DictionaryDetailView: View {
 								.foregroundStyle(PanelPalette.secondaryText)
 								.padding(.horizontal, 7)
 								.padding(.vertical, 2)
-								.background(PanelPalette.chipFill, in: Capsule())
+								.background(PanelPalette.detailTagFill, in: Capsule())
 						}
 					}
 
