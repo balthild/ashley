@@ -16,14 +16,14 @@ guard arguments.count == 2 || arguments.count == 3 else {
 
 let inputURL = URL(fileURLWithPath: arguments[0])
 let outputURL = URL(fileURLWithPath: arguments[1])
-let pointSize: CGFloat
+let explicitHeight: CGFloat?
 if arguments.count == 3 {
 	guard let parsed = Double(arguments[2]), parsed > 0 else {
 		fail("invalid point size: \(arguments[2])")
 	}
-	pointSize = CGFloat(parsed)
+	explicitHeight = CGFloat(parsed)
 } else {
-	pointSize = 18
+	explicitHeight = nil
 }
 
 struct SVGPathElement {
@@ -278,11 +278,12 @@ guard !artworkBounds.isNull, artworkBounds.width > 0, artworkBounds.height > 0 e
 	fail("SVG \(inputURL.path) has empty path bounds")
 }
 
-// Keep the vertical scale defined by `viewBox` and trim excess horizontal
-// whitespace so `NSStatusItem.variableLength` matches system icon spacing and
-// highlight pill width (leaving ~0.5 pt+ margin per side against clipping).
-let scale = pointSize / viewBox.height
-let targetHeight = pointSize
+// Preserve 1:1 SVG units when `viewBox` height already fits within macOS's
+// 22 pt menu bar thickness (clamping larger canvases down to 22 pt unless an
+// explicit height is passed), and trim excess horizontal whitespace so
+// `NSStatusItem.variableLength` matches system icon spacing and highlight width.
+let targetHeight = explicitHeight ?? min(viewBox.height, 22)
+let scale = targetHeight / viewBox.height
 let targetWidth = min(viewBox.width * scale, ceil(artworkBounds.width * scale + 1.0))
 var mediaBox = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
 
