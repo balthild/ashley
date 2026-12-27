@@ -84,8 +84,11 @@ impl RecentFile {
 /// Persisted delta event for [`HistoryStore`] journals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryEvent {
-	/// Records a default-mode query in MRU order.
+	/// Records a confirmed default-mode query in MRU order.
 	Query(String),
+	/// Records a default-mode query dismissed without confirming an item,
+	/// replacing the newest entry when it was also recorded on dismissal.
+	DismissedQuery(String),
 	/// Records a recently accessed file or directory.
 	File(RecentFile),
 	/// Records a recently looked-up dictionary entry.
@@ -98,6 +101,9 @@ pub enum HistoryEvent {
 pub struct HistoryStore {
 	/// Most-recently-used default-mode queries (index 0 is newest).
 	queries: Vec<String>,
+	/// Whether `queries[0]` was recorded on panel dismissal without confirming an item.
+	#[serde(skip_serializing_if = "std::ops::Not::not")]
+	latest_query_dismissed: bool,
 	/// Most-recently-used files for file-search empty-query results (index 0 is newest).
 	recent_files: Vec<RecentFile>,
 	/// Most-recently-used dictionary entries for dictionary empty-query results (index 0 is newest).
@@ -115,6 +121,9 @@ impl HistoryStore {
 		match event {
 			HistoryEvent::Query(query) => {
 				self.record_query(&query);
+			}
+			HistoryEvent::DismissedQuery(query) => {
+				self.record_dismissed_query(&query);
 			}
 			HistoryEvent::File(file) => {
 				self.record_file(file);
@@ -140,8 +149,33 @@ impl HistoryStore {
 		&self.recent_dict_entries
 	}
 
-	/// Records a default-mode query in MRU order, returning `true` if the store changed.
+	/// Records a confirmed default-mode query in MRU order, returning `true` if the store changed.
 	pub fn record_query(&mut self, query: &str) -> bool {
+		let trimmed = query.trim();
+		if trimmed.is_empty() {
+			return false;
+		}
+		if self.queries.first().map(String::as_str) == Some(trimmed) {
+			if self.latest_query_dismissed {
+				self.latest_query_dismissed = false;
+				return true;
+			}
+			return false;
+		}
+		self.queries.retain(|existing| existing != trimmed);
+		self.queries.insert(0, trimmed.to_owned());
+		self.queries.truncate(DEFAULT_QUERY_HISTORY_LIMIT);
+		self.latest_query_dismissed = false;
+		true
+	}
+
+	/// Records a default-mode query dismissed without confirming an item, returning `true`
+	/// if the store changed.
+	///
+	/// When the newest stored query was also recorded on dismissal, it is replaced instead of
+	/// accumulating consecutive cancelled inputs. Re-recording a query that already exists in
+	/// retained history moves it to the front without making it replaceable on a later dismissal.
+	pub fn record_dismissed_query(&mut self, query: &str) -> bool {
 		let trimmed = query.trim();
 		if trimmed.is_empty() {
 			return false;
@@ -149,9 +183,14 @@ impl HistoryStore {
 		if self.queries.first().map(String::as_str) == Some(trimmed) {
 			return false;
 		}
+		if self.latest_query_dismissed && !self.queries.is_empty() {
+			self.queries.remove(0);
+		}
+		let existed = self.queries.iter().any(|existing| existing == trimmed);
 		self.queries.retain(|existing| existing != trimmed);
 		self.queries.insert(0, trimmed.to_owned());
 		self.queries.truncate(DEFAULT_QUERY_HISTORY_LIMIT);
+		self.latest_query_dismissed = !existed;
 		true
 	}
 
@@ -219,6 +258,73 @@ mod tests {
 			store.queries()[0],
 			format!("q{}", DEFAULT_QUERY_HISTORY_LIMIT + 24)
 		);
+	}
+
+	#[test]
+	fn dismissed_query_replaces_previous_dismissed_query_only() {
+		let mut store = HistoryStore::new();
+		assert!(!store.record_dismissed_query("   "));
+
+		// Consecutive dismissed queries replace the newest entry instead of stacking.
+		assert!(store.record_dismissed_query("first"));
+		assert_eq!(store.queries(), &["first"]);
+		assert!(!store.record_dismissed_query(" first "));
+		assert!(store.record_dismissed_query("second"));
+		assert_eq!(store.queries(), &["second"]);
+
+		// Confirming a different query retains the previous entry and clears the dismissed flag.
+		assert!(store.record_query("safari"));
+		assert_eq!(store.queries(), &["safari", "second"]);
+
+		// Dismissing the confirmed head is a no-op and keeps it protected.
+		assert!(!store.record_dismissed_query("safari"));
+		assert!(store.record_dismissed_query("draft1"));
+		assert_eq!(store.queries(), &["draft1", "safari", "second"]);
+		assert!(store.record_dismissed_query("draft2"));
+		assert_eq!(store.queries(), &["draft2", "safari", "second"]);
+
+		// Confirming the current dismissed head promotes it so later dismissals prepend instead of replacing.
+		assert!(store.record_query("draft2"));
+		assert!(!store.record_query("draft2"));
+		assert!(store.record_dismissed_query("draft3"));
+		assert_eq!(store.queries(), &["draft3", "draft2", "safari", "second"]);
+
+		// Re-dismissing an already-retained query moves it to the front without making it replaceable.
+		assert!(store.record_dismissed_query("safari"));
+		assert_eq!(store.queries(), &["safari", "draft2", "second"]);
+		assert!(store.record_dismissed_query("draft4"));
+		assert_eq!(store.queries(), &["draft4", "safari", "draft2", "second"]);
+	}
+
+	#[test]
+	fn dismissed_query_replacement_preserves_oldest_entry_at_limit() {
+		let mut store = HistoryStore::new();
+		for i in 0..(DEFAULT_QUERY_HISTORY_LIMIT - 1) {
+			store.record_query(&format!("q{i}"));
+		}
+		assert!(store.record_dismissed_query("draft1"));
+		assert_eq!(store.queries().len(), DEFAULT_QUERY_HISTORY_LIMIT);
+		assert_eq!(store.queries().last().map(String::as_str), Some("q0"));
+
+		assert!(store.record_dismissed_query("draft2"));
+		assert_eq!(store.queries().len(), DEFAULT_QUERY_HISTORY_LIMIT);
+		assert_eq!(store.queries()[0], "draft2");
+		assert_eq!(store.queries().last().map(String::as_str), Some("q0"));
+	}
+
+	#[test]
+	fn dismissed_query_events_apply_consistently() {
+		let mut store = HistoryStore::new();
+		store.apply_event(HistoryEvent::Query("safari".into()));
+		store.apply_event(HistoryEvent::DismissedQuery("draft1".into()));
+		assert_eq!(store.queries(), &["draft1", "safari"]);
+
+		store.apply_event(HistoryEvent::DismissedQuery("draft2".into()));
+		assert_eq!(store.queries(), &["draft2", "safari"]);
+
+		store.apply_event(HistoryEvent::Query("draft2".into()));
+		store.apply_event(HistoryEvent::DismissedQuery("draft3".into()));
+		assert_eq!(store.queries(), &["draft3", "draft2", "safari"]);
 	}
 
 	#[test]

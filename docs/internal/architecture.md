@@ -109,11 +109,13 @@ ashley-store ───────────┘
 ### History, Recent Items, and Input Source State
 
 - **Default query history**: Default mode persists an MRU query history recorded on actionable
-  confirmation and on panel dismissal (`Escape` or `PanelHidden`). Pressing `Up` on empty input
-  while at selection index `0` enters shell-style `Up`/`Down` recall, and stepping `Down` past the
-  newest entry restores empty input. Entering a prefix mode never writes the bare prefix keyword
-  into default query history, whereas a default-mode query matching a prefix keyword without a
-  trailing space is recorded normally.
+  confirmation and on panel dismissal (`Escape` or `PanelHidden`). Consecutive dismissals without
+  confirming an item replace the previous dismissed entry instead of stacking cancelled queries,
+  while confirming an item promotes or prepends the query so later dismissals do not overwrite it.
+  Pressing `Up` on empty input while at selection index `0` enters shell-style `Up`/`Down` recall,
+  and stepping `Down` past the newest entry restores empty input. Entering a prefix mode never
+  writes the bare prefix keyword into default query history, whereas a default-mode query matching a
+  prefix keyword without a trailing space is recorded normally.
 - **Prefix-mode recent items**: `FileSearch` and `Dictionary` maintain separate persisted recent
   lists surfaced when their mode query is empty. Missing recent files are pruned on startup load,
   and dictionary history records both confirmed/copied entries and any resolved entry selected when

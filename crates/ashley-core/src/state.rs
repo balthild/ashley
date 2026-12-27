@@ -1425,6 +1425,18 @@ impl LauncherState {
 		}
 	}
 
+	fn record_dismissed_history_query(&mut self) -> bool {
+		let trimmed = self.query.trim();
+		if self.history.record_dismissed_query(trimmed) {
+			self
+				.pending_history_events
+				.push(HistoryEvent::DismissedQuery(trimmed.to_owned()));
+			true
+		} else {
+			false
+		}
+	}
+
 	fn record_indexed_history(&mut self, record: &IndexRecord, effects: &mut Vec<Effect>) {
 		let mut changed = false;
 		if let Some(recent_file) = RecentFile::from_record(record)
@@ -1464,7 +1476,7 @@ impl LauncherState {
 	fn record_session_history_on_dismiss(&mut self, effects: &mut Vec<Effect>) {
 		match self.mode {
 			ModeId::Default => {
-				if self.record_history_query() {
+				if self.record_dismissed_history_query() {
 					effects.push(Effect::PersistHistory);
 				}
 			}
@@ -2456,6 +2468,7 @@ mod tests {
 					bundle_id: Some("com.apple.Safari".into()),
 				},
 				Effect::PersistFrecency,
+				Effect::PersistHistory,
 				Effect::HidePanel,
 			]
 		);
@@ -3070,7 +3083,7 @@ mod tests {
 		assert_eq!(state.history().queries(), &["saf"]);
 
 		// Typing text matching a mode prefix keyword in Default mode (without entering the mode)
-		// is saved as a normal query when closed.
+		// is saved as a dismissed query and replaces the previous dismissed query instead of stacking.
 		let _ = state.step(InputEvent::PanelShown {
 			now_secs: 103,
 			current_input_source: None,
@@ -3083,7 +3096,7 @@ mod tests {
 		let (view, effects) = state.step(InputEvent::Cancel);
 		assert!(!view.visible);
 		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
-		assert_eq!(state.history().queries(), &["f", "saf"]);
+		assert_eq!(state.history().queries(), &["f"]);
 
 		// Dismissing with whitespace-only default query does not persist history.
 		let _ = state.step(InputEvent::PanelShown {
@@ -3097,7 +3110,7 @@ mod tests {
 		let (view, effects) = state.step(InputEvent::Cancel);
 		assert!(!view.visible);
 		assert_eq!(effects, vec![Effect::HidePanel]);
-		assert_eq!(state.history().queries(), &["f", "saf"]);
+		assert_eq!(state.history().queries(), &["f"]);
 
 		// Escape inside Windows or FileSearch mode closes directly without recording bare prefixes.
 		for prefix_query in ["w ", "w safari", "f ", "f notes"] {
@@ -3122,8 +3135,95 @@ mod tests {
 			assert_eq!(hidden.mode, ModeId::Default);
 			assert!(hidden.query.is_empty());
 			assert_eq!(effects, vec![Effect::HidePanel]);
-			assert_eq!(state.history().queries(), &["f", "saf"]);
+			assert_eq!(state.history().queries(), &["f"]);
 		}
+	}
+
+	#[test]
+	fn consecutive_dismissals_replace_previous_dismissed_query_until_confirmed() {
+		let mut state = LauncherState::default();
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![
+				app_record("com.apple.Safari", "Safari", &[]),
+				app_record("com.tencent.xinWeChat", "WeChat", &[]),
+			],
+			now_secs: 100,
+		});
+
+		// First Cancel records a dismissed query.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 101,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "typo1".into(),
+			now_secs: 102,
+		});
+		let (_, effects) = state.step(InputEvent::Cancel);
+		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
+		assert_eq!(state.history().queries(), &["typo1"]);
+
+		// Subsequent PanelHidden replaces the previous dismissed query.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 103,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 104,
+		});
+		let (_, effects) = state.step(InputEvent::PanelHidden);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(state.history().queries(), &["saf"]);
+
+		// Confirming the same query promotes it so a later dismissal does not overwrite it.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 105,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 106,
+		});
+		let (_, effects) = state.step(InputEvent::Confirm { now_secs: 107 });
+		assert!(effects.contains(&Effect::PersistHistory));
+		assert_eq!(state.history().queries(), &["saf"]);
+
+		// Dismissing a new query now prepends ahead of the confirmed entry, and a second dismiss
+		// replaces only that newest dismissed entry.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 108,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "draft1".into(),
+			now_secs: 109,
+		});
+		let (_, effects) = state.step(InputEvent::Cancel);
+		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
+		assert_eq!(state.history().queries(), &["draft1", "saf"]);
+
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 110,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "draft2".into(),
+			now_secs: 111,
+		});
+		let (_, effects) = state.step(InputEvent::Cancel);
+		assert_eq!(effects, vec![Effect::PersistHistory, Effect::HidePanel]);
+		assert_eq!(state.history().queries(), &["draft2", "saf"]);
+		assert_eq!(
+			state.take_pending_history_events(),
+			vec![
+				HistoryEvent::DismissedQuery("typo1".into()),
+				HistoryEvent::DismissedQuery("saf".into()),
+				HistoryEvent::Query("saf".into()),
+				HistoryEvent::DismissedQuery("draft1".into()),
+				HistoryEvent::DismissedQuery("draft2".into()),
+			]
+		);
 	}
 
 	#[test]

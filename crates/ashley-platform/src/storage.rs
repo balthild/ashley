@@ -342,12 +342,36 @@ mod tests {
 			Some("macOS"),
 		));
 		save_history_to(&history_path, &history).unwrap();
-		assert!(!fs::read_to_string(&history_path).unwrap().contains('\n'));
+		let history_json = fs::read_to_string(&history_path).unwrap();
+		assert!(!history_json.contains('\n'));
+		assert!(!history_json.contains("latest_query_dismissed"));
 		let mut loaded_history = load_history_from(&history_path).unwrap();
 		assert_eq!(loaded_history, history);
 		prune_missing_files(&mut loaded_history);
 		assert_eq!(loaded_history.recent_files().len(), 1);
 		assert_eq!(loaded_history.recent_files()[0].title, "keep.txt");
+
+		// Dismissed-query state round-trips through JSON snapshots and preserves legacy defaults.
+		let dismissed_history_path = dir.join("history-dismissed.json");
+		let mut dismissed_history = HistoryStore::new();
+		dismissed_history.record_query("safari");
+		dismissed_history.record_dismissed_query("draft1");
+		save_history_to(&dismissed_history_path, &dismissed_history).unwrap();
+		assert!(
+			fs::read_to_string(&dismissed_history_path)
+				.unwrap()
+				.contains("latest_query_dismissed")
+		);
+		let mut restored_dismissed = load_history_from(&dismissed_history_path).unwrap();
+		assert_eq!(restored_dismissed, dismissed_history);
+		restored_dismissed.record_dismissed_query("draft2");
+		assert_eq!(restored_dismissed.queries(), &["draft2", "safari"]);
+
+		let legacy_history_path = dir.join("history-legacy.json");
+		fs::write(&legacy_history_path, r#"{"queries":["safari"]}"#).unwrap();
+		let mut legacy_history = load_history_from(&legacy_history_path).unwrap();
+		legacy_history.record_dismissed_query("draft");
+		assert_eq!(legacy_history.queries(), &["draft", "safari"]);
 
 		let rates_path = dir.join("exchange_rates.json");
 		assert_eq!(load_exchange_rates_from(&rates_path).unwrap(), None);
@@ -448,8 +472,20 @@ mod tests {
 		desktop_hist
 			.append(HistoryEvent::Query("zed".into()))
 			.unwrap();
-		let reopened_hist = open_history_journal_in(&dir).unwrap();
-		assert_eq!(reopened_hist.state().queries(), &["zed", "safari"]);
+		desktop_hist
+			.append(HistoryEvent::DismissedQuery("draft1".into()))
+			.unwrap();
+		let mut reopened_hist = open_history_journal_in(&dir).unwrap();
+		assert_eq!(
+			reopened_hist.state().queries(),
+			&["draft1", "zed", "safari"]
+		);
+
+		reopened_hist
+			.append(HistoryEvent::DismissedQuery("draft2".into()))
+			.unwrap();
+		assert!(desktop_hist.sync().unwrap());
+		assert_eq!(desktop_hist.state().queries(), &["draft2", "zed", "safari"]);
 
 		let _ = fs::remove_dir_all(&dir);
 	}
