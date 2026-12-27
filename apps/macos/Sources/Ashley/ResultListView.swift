@@ -547,14 +547,6 @@ private struct RowIconView: View, Equatable {
 private struct SymbolBadgeIconView: View {
 	private static let bodyRatio: CGFloat = 824.0 / 1024.0
 	private static let cornerRadiusRatio: CGFloat = 185.4 / 824.0
-	private static let skyGradient = LinearGradient(
-		colors: [
-			Color(hue: 0.56, saturation: 0.50, brightness: 0.90),
-			Color(hue: 0.58, saturation: 0.74, brightness: 0.85),
-		],
-		startPoint: .top,
-		endPoint: .bottom
-	)
 	private static let rimHighlight = LinearGradient(
 		colors: [
 			Color.white.opacity(0.32),
@@ -593,7 +585,7 @@ private struct SymbolBadgeIconView: View {
 			// SwiftUI's shadow radius maps close to Gaussian sigma rather than the 2x
 			// blur diameter used in 1024px icon templates (blur ~28px, y 12px).
 			shape
-				.fill(Self.skyGradient)
+				.fill(PanelPalette.symbolBadgeGradient)
 				.shadow(
 					color: .black.opacity(0.22),
 					radius: max(0.5, size * (15.0 / 1024.0)),
