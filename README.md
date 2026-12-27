@@ -1,6 +1,12 @@
 # Ashley
 
-A cross-platform application launcher with a unified Rust state machine and native platform shells.
+A cross-platform launcher.
+
+## Installation
+
+```shell
+brew --cask install balthild/tap/ashley
+```
 
 ## License
 
