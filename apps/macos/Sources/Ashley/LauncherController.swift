@@ -218,16 +218,23 @@ final class LauncherController {
 	private var appDirectoryWatcher: AppDirectoryWatcher?
 	private var windowFocusTracker: WindowFocusTracker?
 	private var inputSourceObserver: InputSourceObserver?
+	private struct PendingInputSourceRestore {
+		let previousSourceId: String
+		let expectedCurrentSourceId: String
+	}
+
 	private var windowRefreshGeneration: UInt64 = 0
 	private var pendingShowGeneration: UInt64?
 	private var pendingShowWindows: [IndexRecord]?
 	private var pendingShowFocus: UInt64??
+	private var pendingInputSourceRestore: PendingInputSourceRestore?
 	private var quickSwitcherActive = false
 	private var quickSwitcherPanelShown = false
 	private var actionMenuWasOpenOnPanelMouseDown = false
 	private var footerMenuWasOpenOnPanelMouseDown = false
 
 	var isPanelOnActiveSpace: (() -> Bool)?
+	var isPanelHideTeardownPending: (() -> Bool)?
 	var onPanelVisibilityChange: ((Bool) -> Void)?
 	var onPanelLayoutChange: ((ViewState, Config) -> Void)?
 	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
@@ -348,7 +355,6 @@ final class LauncherController {
 		}
 
 		refreshPermissions()
-		let currentInputSource = platformCurrentInputSource()
 		let frontmostPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
 		let ownPid = ProcessInfo.processInfo.processIdentifier
 		let selfWindows = openSelfWindowsSnapshot()
@@ -380,10 +386,7 @@ final class LauncherController {
 		pendingShowTask = Task { @MainActor [weak self] in
 			try? await Task.sleep(for: Self.showRefreshBudget)
 			guard let self, !Task.isCancelled else { return }
-			self.presentPanel(
-				generation: generation,
-				currentInputSource: currentInputSource
-			)
+			self.presentPanel(generation: generation)
 		}
 
 		refreshFocusTask = Task { @MainActor [weak self] in
@@ -394,10 +397,7 @@ final class LauncherController {
 			if self.pendingShowGeneration == generation {
 				self.pendingShowFocus = .some(focusedWindowId)
 				if self.pendingShowWindows != nil {
-					self.presentPanel(
-						generation: generation,
-						currentInputSource: currentInputSource
-					)
+					self.presentPanel(generation: generation)
 				}
 			} else {
 				self.recordWindowFocus(focusedWindowId)
@@ -412,10 +412,7 @@ final class LauncherController {
 			if self.pendingShowGeneration == generation {
 				self.pendingShowWindows = items
 				if self.pendingShowFocus != nil {
-					self.presentPanel(
-						generation: generation,
-						currentInputSource: currentInputSource
-					)
+					self.presentPanel(generation: generation)
 				}
 			} else {
 				self.dispatch(.windowsUpdated(items: items, nowSecs: Self.nowSecs()))
@@ -435,9 +432,40 @@ final class LauncherController {
 		stopInputSourceMonitoring()
 		if viewState.visible {
 			dispatch(.panelHidden)
-			if wasPanelVisiblyShown {
-				onPanelVisibilityChange?(false)
+			if wasPanelVisiblyShown, let onPanelVisibilityChange {
+				onPanelVisibilityChange(false)
+			} else {
+				flushPendingInputSourceRestoreIfReady()
 			}
+		} else {
+			flushPendingInputSourceRestoreIfReady()
+		}
+	}
+
+	/// Flushes any input-source restore queued during dismissal once `LauncherPanel`
+	/// has ordered out and cleared its hidden field-editor state.
+	func completePanelHideTeardown() {
+		flushPendingInputSourceRestoreIfReady()
+	}
+
+	private func flushPendingInputSourceRestoreIfReady() {
+		guard !viewState.visible,
+			pendingShowGeneration == nil,
+			isPanelHideTeardownPending?() != true,
+			let pending = pendingInputSourceRestore
+		else {
+			return
+		}
+		pendingInputSourceRestore = nil
+		do {
+			try platformExecuteEffect(
+				effect: .restoreInputSource(
+					previousSourceId: pending.previousSourceId,
+					expectedCurrentSourceId: pending.expectedCurrentSourceId
+				)
+			)
+		} catch {
+			// Keep panel teardown non-blocking if an input source switch fails.
 		}
 	}
 
@@ -697,8 +725,10 @@ final class LauncherController {
 			cancelPendingShow()
 			cancelAsyncQueries()
 			stopInputSourceMonitoring()
-			if shouldHideWindow {
-				onPanelVisibilityChange?(false)
+			if shouldHideWindow, let onPanelVisibilityChange {
+				onPanelVisibilityChange(false)
+			} else {
+				flushPendingInputSourceRestoreIfReady()
 			}
 
 		case .openSettingsWindow(let group):
@@ -881,13 +911,15 @@ final class LauncherController {
 				// Keep panel interactions non-blocking if an input source switch fails.
 			}
 
-		case .restoreInputSource:
+		case .restoreInputSource(let previousSourceId, let expectedCurrentSourceId):
 			stopInputSourceMonitoring()
-			do {
-				try platformExecuteEffect(effect: effect)
-			} catch {
-				// Keep panel interactions non-blocking if an input source switch fails.
-			}
+			// Defer restoring the previous OS input source until `LauncherPanel` has
+			// ordered out and resigned key focus so `IMKServer` / `SystemUIServer` IPC
+			// does not run on the synchronous dismissal frame.
+			pendingInputSourceRestore = PendingInputSourceRestore(
+				previousSourceId: previousSourceId,
+				expectedCurrentSourceId: expectedCurrentSourceId
+			)
 		}
 	}
 
@@ -1027,10 +1059,7 @@ final class LauncherController {
 		}
 	}
 
-	private func presentPanel(
-		generation: UInt64,
-		currentInputSource: String?
-	) {
+	private func presentPanel(generation: UInt64) {
 		guard pendingShowGeneration == generation else { return }
 		let freshWindows = pendingShowWindows
 		let resolvedFocus = pendingShowFocus
@@ -1039,6 +1068,19 @@ final class LauncherController {
 		pendingShowFocus = nil
 		pendingShowTask?.cancel()
 		pendingShowTask = nil
+
+		let liveInputSource = platformCurrentInputSource()
+		let currentInputSource: String?
+		if let pending = pendingInputSourceRestore {
+			pendingInputSourceRestore = nil
+			if liveInputSource == pending.expectedCurrentSourceId {
+				currentInputSource = pending.previousSourceId
+			} else {
+				currentInputSource = liveInputSource
+			}
+		} else {
+			currentInputSource = liveInputSource
+		}
 
 		let now = Self.nowSecs()
 		if case .some(let focusedWindowId) = resolvedFocus {

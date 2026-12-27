@@ -2,6 +2,204 @@ import AppKit
 import AshleyBridge
 import SwiftUI
 
+/// Non-`NSView` forwarding target for `NSTextInputContext`.
+///
+/// On macOS 14+, `-[NSTextInputContext activate]` unconditionally invokes
+/// `-[TUINSCursorUIController activate:]` with `self.client`. When `client` is an
+/// `NSView`, `TextInputUIMacHelper` attaches `TUINSWindow` (backed by an out-of-process
+/// `ViewBridge` `NSRemoteView` to `CursorUIViewService`) and registers KVO on the host
+/// window's `"visible"` keypath. On a `.nonactivatingPanel` in an `LSUIElement` app,
+/// those `ViewBridge` transactions stall Ashley's `SLSConnection` behind 500 ms
+/// `SLSCATransaction` fences during `orderOut(nil)`, `CA::Transaction::commit()`, and
+/// `-[TUINSWindow close]`.
+///
+/// `-[TUINSCursorUIController activate:]` checks `[client isKindOfClass:[NSView class]]`
+/// and exits before setting `client`, registering KVO, or connecting `ViewBridge` when
+/// `client` is not an `NSView`. Forwarding `NSTextInputClient` through a plain `NSObject`
+/// bypasses `TUINSWindow` while preserving full IME marked-text composition, candidate
+/// window geometry (`firstRect`), and key-command routing on `NSTextView`.
+@MainActor
+private final class TextInputClientProxy: NSObject, @preconcurrency NSTextInputClient {
+	private weak var target: NSTextView?
+
+	init(target: NSTextView) {
+		self.target = target
+		super.init()
+	}
+
+	func insertText(_ string: Any, replacementRange: NSRange) {
+		target?.insertText(string, replacementRange: replacementRange)
+	}
+
+	func doCommand(by selector: Selector) {
+		target?.doCommand(by: selector)
+	}
+
+	func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+		target?.setMarkedText(
+			string,
+			selectedRange: selectedRange,
+			replacementRange: replacementRange
+		)
+	}
+
+	func unmarkText() {
+		target?.unmarkText()
+	}
+
+	func selectedRange() -> NSRange {
+		target?.selectedRange() ?? NSRange(location: NSNotFound, length: 0)
+	}
+
+	func markedRange() -> NSRange {
+		target?.markedRange() ?? NSRange(location: NSNotFound, length: 0)
+	}
+
+	func hasMarkedText() -> Bool {
+		target?.hasMarkedText() ?? false
+	}
+
+	func attributedSubstring(
+		forProposedRange range: NSRange,
+		actualRange: NSRangePointer?
+	) -> NSAttributedString? {
+		target?.attributedSubstring(forProposedRange: range, actualRange: actualRange)
+	}
+
+	func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+		target?.validAttributesForMarkedText() ?? []
+	}
+
+	func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+		target?.firstRect(forCharacterRange: range, actualRange: actualRange) ?? .zero
+	}
+
+	func characterIndex(for point: NSPoint) -> Int {
+		target?.characterIndex(for: point) ?? NSNotFound
+	}
+
+	func attributedString() -> NSAttributedString {
+		target?.attributedString() ?? NSAttributedString()
+	}
+
+	func fractionOfDistanceThroughGlyph(for point: NSPoint) -> CGFloat {
+		target?.fractionOfDistanceThroughGlyph(for: point) ?? 0
+	}
+
+	func baselineDeltaForCharacter(at anIndex: Int) -> CGFloat {
+		target?.baselineDeltaForCharacter(at: anIndex) ?? 0
+	}
+
+	func windowLevel() -> Int {
+		target?.window?.level.rawValue ?? 0
+	}
+
+	func drawsVerticallyForCharacter(at charIndex: Int) -> Bool {
+		target?.drawsVerticallyForCharacter(at: charIndex) ?? false
+	}
+
+	func documentVisibleRect() -> NSRect {
+		target?.enclosingScrollView?.documentVisibleRect ?? target?.visibleRect ?? .zero
+	}
+}
+
+/// Persistent AppKit field editor isolated from `TUINSCursorUIController` and kept
+/// attached as `firstResponder` across launcher hide/show cycles.
+///
+/// In an `LSUIElement` app with `.nonactivatingPanel`, `makeKeyAndOrderFront(nil)` runs
+/// `-[NSTextInputContext activate]` (`HIToolbox:ActivateTSMDocument`) before WindowServer
+/// delivers the asynchronous key-focus `CGNotification` (`TSMHandleCGNotification`). If
+/// the previous session detached the field editor via `makeFirstResponder(nil)` or
+/// destroyed its `NSTextInputContext`, `HIToolbox` clears its saved deactivated document
+/// slot, so `TSMSimulateAppActivated` skips immediate activation and arms a 250 ms
+/// `InstallActivateTSMDocument_Timer` that buffers early IME keystrokes. Keeping the
+/// field editor and its `NSTextInputContext` attached across `orderOut(nil)` preserves
+/// that slot for instant reactivation on subsequent summons, while a one-shot post-focus
+/// `activate()` covers the initial cold summon.
+@MainActor
+final class LauncherFieldEditor: NSTextView {
+	private var clientProxy: TextInputClientProxy?
+	private var managedInputContext: NSTextInputContext?
+	private var hasCompletedKeyFocusActivation = false
+	private var needsPostKeyFocusActivation = false
+
+	convenience init() {
+		self.init(frame: .zero)
+		isFieldEditor = true
+	}
+
+	override var inputContext: NSTextInputContext? {
+		if let managedInputContext {
+			return managedInputContext
+		}
+		let proxy = TextInputClientProxy(target: self)
+		let context = NSTextInputContext(client: proxy)
+		clientProxy = proxy
+		managedInputContext = context
+		return context
+	}
+
+	override func keyDown(with event: NSEvent) {
+		if needsPostKeyFocusActivation {
+			needsPostKeyFocusActivation = false
+			hasCompletedKeyFocusActivation = true
+			inputContext?.activate()
+		}
+		super.keyDown(with: event)
+	}
+
+	/// Arms a one-shot `inputContext?.activate()` after WindowServer grants key focus
+	/// when no prior deactivated `TSMDocument` slot is available for this editor.
+	func armKeyFocusActivationIfNeeded(force: Bool = false) {
+		if force || !hasCompletedKeyFocusActivation {
+			needsPostKeyFocusActivation = true
+		}
+	}
+
+	/// Completes the pending one-shot `TSMDocument` activation once the host panel is
+	/// visible and key, cancelling HIToolbox's 250 ms activation timer early.
+	func activateInputContextIfNeeded() {
+		guard needsPostKeyFocusActivation,
+			let window,
+			window.isVisible,
+			window.isKeyWindow,
+			window.firstResponder === self
+		else {
+			return
+		}
+		needsPostKeyFocusActivation = false
+		hasCompletedKeyFocusActivation = true
+		inputContext?.activate()
+	}
+
+	/// Clears uncommitted IME composition, text, and undo state after `orderOut(nil)`
+	/// without resigning `firstResponder` or tearing down `NSTextInputContext`.
+	func clearSessionText() {
+		if hasMarkedText() {
+			inputContext?.discardMarkedText()
+			unmarkText()
+		}
+		if !string.isEmpty {
+			string = ""
+			selectedRange = NSRange(location: 0, length: 0)
+			(delegate as? NSView)?.needsDisplay = true
+		}
+		undoManager?.removeAllActions()
+	}
+
+	/// Clears active IME composition and detaches from `firstResponder` on app exit.
+	func detachForTermination() {
+		needsPostKeyFocusActivation = false
+		if hasMarkedText() {
+			inputContext?.discardMarkedText()
+			unmarkText()
+		}
+		if window?.firstResponder === self {
+			window?.makeFirstResponder(nil)
+		}
+	}
+}
+
 @MainActor
 final class LauncherPanel: NSPanel {
 	/// Fraction down from the top of the cursor screen's visible frame where the
@@ -18,6 +216,7 @@ final class LauncherPanel: NSPanel {
 	private let controller: LauncherController
 	let actionMenuPanel: ActionMenuPanel
 	let footerMenuPanel: FooterMenuPanel
+	private let searchFieldEditor = LauncherFieldEditor()
 	private var keyMonitor: Any?
 
 	private var currentPanelWidth: CGFloat
@@ -30,7 +229,10 @@ final class LauncherPanel: NSPanel {
 	private var latestReportedListMeasurement: (key: ListLayoutKey, height: CGFloat)?
 
 	private var pendingAsyncResizeTarget: NSSize?
+	private var postShowActivationTask: Task<Void, Never>?
 	private var visibilityGeneration: UInt64 = 0
+	private var actionMenuWasKeyBeforeHide = false
+	private(set) var isHideTeardownPending = false
 
 	init(controller: LauncherController) {
 		self.controller = controller
@@ -108,23 +310,41 @@ final class LauncherPanel: NSPanel {
 
 	override var canBecomeKey: Bool { true }
 
-	/// Removes the local keyboard monitor and hides any child panels before teardown.
+	/// Returns the panel's dedicated field editor for AppKit text fields.
+	func fieldEditor(for client: Any?) -> NSTextView? {
+		guard client is NSTextField else { return nil }
+		return searchFieldEditor
+	}
+
+	/// Removes the local keyboard monitor, hides child panels, and detaches any
+	/// active field editors before process teardown.
 	func teardown() {
-		actionMenuPanel.dismiss(from: self)
+		postShowActivationTask?.cancel()
+		postShowActivationTask = nil
+		isHideTeardownPending = false
+		actionMenuPanel.dismiss(from: self, deferEditorCleanupToParent: true)
 		footerMenuPanel.dismiss(from: self)
 		if let monitor = keyMonitor {
 			NSEvent.removeMonitor(monitor)
 			keyMonitor = nil
 		}
+		actionMenuPanel.detachFieldEditorForTermination()
+		searchFieldEditor.detachForTermination()
 	}
 
 	/// Hides both child menu panels and the launcher panel itself.
 	///
-	/// Defers input-context dismissal (`discardMarkedText` / `makeFirstResponder(nil)`)
-	/// by one runloop turn so CoreAnimation commits `orderOut(nil)` immediately without
-	/// blocking behind synchronous `IMKServer` XPC deactivation.
-	func hidePanel() {
-		actionMenuPanel.dismiss(from: self)
+	/// Orders the window out first so Ashley immediately resigns key focus, then
+	/// clears any uncommitted IME marked text and search text on the next runloop
+	/// turn while keeping `searchFieldEditor` attached as `firstResponder` before
+	/// `onTeardownComplete` restores the previous OS input source.
+	func hidePanel(onTeardownComplete: (() -> Void)? = nil) {
+		postShowActivationTask?.cancel()
+		postShowActivationTask = nil
+		if actionMenuPanel.isKeyWindow || actionMenuPanel.isVisible {
+			actionMenuWasKeyBeforeHide = true
+		}
+		actionMenuPanel.dismiss(from: self, deferEditorCleanupToParent: true)
 		footerMenuPanel.dismiss(from: self)
 		pendingAsyncResizeTarget = nil
 		currentListLayoutKey = nil
@@ -132,13 +352,14 @@ final class LauncherPanel: NSPanel {
 		currentEstimatedListHeight = 0
 		visibilityGeneration &+= 1
 		let generation = visibilityGeneration
+		isHideTeardownPending = true
 		orderOut(nil)
 		DispatchQueue.main.async { [weak self] in
 			guard let self, self.visibilityGeneration == generation, !self.isVisible else { return }
-			if let editor = self.firstResponder as? NSTextView {
-				editor.inputContext?.discardMarkedText()
-			}
-			self.makeFirstResponder(nil)
+			self.actionMenuPanel.clearFilterEditorNow()
+			self.searchFieldEditor.clearSessionText()
+			self.isHideTeardownPending = false
+			onTeardownComplete?()
 		}
 	}
 
@@ -313,7 +534,13 @@ final class LauncherPanel: NSPanel {
 	/// Sizes and positions the panel on the cursor's screen in a single frame
 	/// update, flushes SwiftUI drawing, and makes it key.
 	func showOnCursorScreen(for viewState: ViewState, config: Config) {
+		postShowActivationTask?.cancel()
+		postShowActivationTask = nil
 		visibilityGeneration &+= 1
+		let generation = visibilityGeneration
+		isHideTeardownPending = false
+		searchFieldEditor.armKeyFocusActivationIfNeeded(force: actionMenuWasKeyBeforeHide)
+		actionMenuWasKeyBeforeHide = false
 		updateLayoutMetrics(for: viewState, config: config)
 		let targetSize = resolvedPanelSize()
 		if let targetOrigin = cursorScreenOrigin(for: targetSize) {
@@ -333,6 +560,13 @@ final class LauncherPanel: NSPanel {
 		displayIfNeeded()
 		makeKeyAndOrderFront(nil)
 		syncActionMenu(for: viewState)
+		postShowActivationTask = Task { @MainActor [weak self] in
+			try? await Task.sleep(for: .milliseconds(15))
+			guard let self, !Task.isCancelled, self.visibilityGeneration == generation else {
+				return
+			}
+			self.searchFieldEditor.activateInputContextIfNeeded()
+		}
 	}
 
 	private func installKeyMonitor() {
@@ -342,7 +576,7 @@ final class LauncherPanel: NSPanel {
 				return self.handleFooterMenuKeyDown(event)
 			}
 			// Discard stray keystrokes delivered to our panel during the dismissal turn
-			// before the deferred field-editor teardown finishes.
+			// before the deferred post-hide editor cleanup finishes.
 			if event.window === self && !self.controller.viewState.visible {
 				return nil
 			}

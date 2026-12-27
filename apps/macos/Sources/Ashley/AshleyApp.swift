@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			self?.panel?.isOnActiveSpace ?? false
 		}
 
+		controller.isPanelHideTeardownPending = { [weak self] in
+			self?.panel?.isHideTeardownPending ?? false
+		}
+
 		controller.onPanelVisibilityChange = { [weak self] visible in
 			guard let self, let panel = self.panel else { return }
 			self.outsideMonitoringGeneration &+= 1
@@ -50,9 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 					self.startOutsideDismissMonitoring()
 				}
 			} else {
-				panel.hidePanel()
+				panel.hidePanel { [weak self] in
+					self?.controller.completePanelHideTeardown()
+				}
 				// Defer global monitor teardown by one runloop turn alongside `hidePanel`'s
-				// deferred input-context teardown so `orderOut(nil)` commits immediately.
+				// deferred editor cleanup so `orderOut(nil)` commits immediately.
 				DispatchQueue.main.async { [weak self] in
 					guard let self,
 						self.outsideMonitoringGeneration == generation,
@@ -165,7 +171,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		hotKeyManager?.unregister()
 		cmdTabInterceptor?.stop()
 		panel?.teardown()
+		controller.completePanelHideTeardown()
 		destroySettingsWindow(refreshWindows: false)
+	}
+
+	func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+		if let launcherPanel = sender as? LauncherPanel {
+			return launcherPanel.fieldEditor(for: client)
+		}
+		if let actionPanel = sender as? ActionMenuPanel {
+			return actionPanel.fieldEditor(for: client)
+		}
+		return nil
 	}
 
 	func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool

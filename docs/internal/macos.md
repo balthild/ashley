@@ -84,27 +84,51 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 ### CJK IME and Carbon TIS Input Sources
 
-- **IME-safe search input and shortcuts**: `SearchField` wraps AppKit `NSTextField` via
-  `NSViewRepresentable` so `control(_:textView:doCommandBy:)` inspects `NSTextView.hasMarkedText()`
-  before intercepting `Up`, `Down`, `Return`, `Tab`, `Escape`, or empty-input `Backspace`.
-  `LauncherPanel`'s local key monitor likewise checks `hasMarkedText()` before intercepting modifier
-  shortcuts (`Cmd+K`, `Ctrl+N`/`P`, `Cmd+,`, `Cmd+Return`, `Cmd+Shift+C`) and discards stray keys
-  reaching the panel after dismissal starts. On panel dismissal, `LauncherPanel.hidePanel()` calls
-  `orderOut(nil)` immediately and defers `discardMarkedText()` + `makeFirstResponder(nil)` by one
-  runloop turn (while `SearchField.updateNSView` skips mutating `stringValue` on a hidden live field
-  editor), because tearing down an active `NSTextInputContext` triggers synchronous `IMKServer` XPC
-  that can otherwise stall CoreAnimation from committing `orderOut(nil)`.
-- **Carbon TIS input source switching and change observation**:
-  `ashley-platform::macos::input_source` executes `Effect::SelectInputSource` and
-  `Effect::RestoreInputSource` synchronously on `@MainActor` via Carbon TIS
-  (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`, `TISGetInputSourceProperty`,
-  `TISSelectInputSource`), which works reliably inside `.nonactivatingPanel` where
-  `NSTextInputContext.current()` may be absent. While an auto-switched panel session is visible,
-  `LauncherController` observes both `kTISNotifySelectedKeyboardInputSourceChanged` on
-  `DistributedNotificationCenter` (registered with `.deliverImmediately` so inactive `.accessory`
-  delivery is never coalesced) and `NSTextInputContext.keyboardSelectionDidChangeNotification` on
-  `NotificationCenter.default`, forwarding the live TIS source ID via `recordInputSourceChange` and
-  stopping observation once a divergence clears the pending restore or the panel dismisses.
+- **IME-safe search input, `NSTextInputClient` proxy isolation, and persistent field editors**:
+  `SearchField` wraps AppKit `NSTextField` via `NSViewRepresentable` so
+  `control(_:textView:doCommandBy:)` inspects `NSTextView.hasMarkedText()` before intercepting `Up`,
+  `Down`, `Return`, `Tab`, `Escape`, or empty-input `Backspace`, and mutates the live field editor's
+  `string` directly rather than `NSTextField.stringValue` (which triggers `NSControl.abortEditing`
+  and tears down `NSTextInputContext`). `LauncherPanel`'s local key monitor likewise checks
+  `hasMarkedText()` before intercepting modifier shortcuts (`Cmd+K`, `Ctrl+N`/`P`, `Cmd+,`,
+  `Cmd+Return`, `Cmd+Shift+C`) and discards stray keys reaching the panel after dismissal starts.
+  `LauncherPanel` and `ActionMenuPanel` each supply a dedicated `LauncherFieldEditor` (`NSTextView`)
+  via `windowWillReturnFieldEditor(_:to:)` whose `inputContext` wraps a non-`NSView`
+  `TextInputClientProxy` (`NSObject: NSTextInputClient`). On macOS 14+, `-[NSTextInputContext
+  activate]` unconditionally calls `-[TUINSCursorUIController activate:]` with `self.client`. When
+  `client` is an `NSView`, `TextInputUIMacHelper` attaches `TUINSWindow` (backed by a `ViewBridge`
+  `NSRemoteView` to `CursorUIViewService`) and registers KVO on the window's `"visible"` keypath,
+  stalling `orderOut(nil)`, `CA::Transaction::commit()`, and `-[TUINSWindow close]` behind 500 ms
+  `SLSCATransaction` fences on `.nonactivatingPanel` (even when `TISSelectInputSource` ran before
+  show, because `SystemUIServer` replies asynchronously 15-110 ms later). Because
+  `-[TUINSCursorUIController activate:]` checks `[client isKindOfClass:[NSView class]]`, forwarding
+  through `TextInputClientProxy` prevents `TUINSWindow` and `ViewBridge` from attaching while
+  preserving IME marked text and candidate-window positioning (`firstRect`). On dismissal,
+  `LauncherPanel.hidePanel()` calls `orderOut(nil)` immediately and clears marked text (only when
+  `hasMarkedText()` is true), editor text, and undo history on the next runloop turn without calling
+  `makeFirstResponder(nil)` or destroying `NSTextInputContext`. Keeping the field editor attached
+  preserves HIToolbox's deactivated `TSMDocument` slot across `TSMSimulateAppDeactivated` and
+  `TSMSimulateAppActivated` so subsequent summons reactivate immediately instead of arming
+  HIToolbox's 250 ms `InstallActivateTSMDocument_Timer` (which buffers early IME keystrokes on
+  `.nonactivatingPanel`), while a one-shot post-key-focus `inputContext?.activate()` (on a 15 ms
+  post-show task or the first `keyDown`, whichever comes first) cancels that 250 ms timer on the
+  initial cold summon.
+- **Carbon TIS input source switching, restore deferral, and change observation**:
+  `ashley-platform::macos::input_source` implements `SelectInputSource` and `RestoreInputSource` on
+  `@MainActor` via Carbon TIS (`TISCreateInputSourceList`, `TISCopyCurrentKeyboardInputSource`,
+  `TISGetInputSourceProperty`, `TISSelectInputSource`), which works reliably inside
+  `.nonactivatingPanel` where `NSTextInputContext.current()` may be absent. `LauncherController`
+  runs `Effect::SelectInputSource` synchronously before `showOnCursorScreen` and defers
+  `Effect::RestoreInputSource` until `LauncherPanel` has ordered out and completed its post-hide
+  editor cleanup (coalescing an unexecuted restore back into `currentInputSource` if re-summoned
+  before that turn, and flushing synchronously on app termination) so `IMKServer` and
+  `SystemUIServer` IPC stay off the synchronous dismissal frame. While an auto-switched panel
+  session is visible, `LauncherController` observes both
+  `kTISNotifySelectedKeyboardInputSourceChanged` on `DistributedNotificationCenter` (registered with
+  `.deliverImmediately` so inactive `.accessory` delivery is never coalesced) and
+  `NSTextInputContext.keyboardSelectionDidChangeNotification` on `NotificationCenter.default`,
+  forwarding the live TIS source ID via `recordInputSourceChange` and stopping observation once a
+  divergence clears the pending restore or the panel dismisses.
 
 ### Shell Effect Dispatch and Icon Cache
 

@@ -24,11 +24,14 @@ final class ActionMenuPanel: NSPanel {
 	private static let bottomInset: CGFloat = LauncherPanel.footerBarHeight + 1 + 6
 
 	private weak var anchorParent: LauncherPanel?
+	private let filterFieldEditor = LauncherFieldEditor()
 	private var currentLayoutKey: ActionMenuLayoutKey?
 	private var currentEstimatedListHeight: CGFloat = 0
 	private var measuredListHeight: CGFloat?
 	private var latestReportedMeasurement: (key: ActionMenuLayoutKey, height: CGFloat)?
 	private var pendingAsyncResizeHeight: CGFloat?
+	private var postPresentActivationTask: Task<Void, Never>?
+	private var visibilityGeneration: UInt64 = 0
 
 	init(controller: LauncherController) {
 		let initialSize = NSSize(
@@ -94,9 +97,19 @@ final class ActionMenuPanel: NSPanel {
 
 	override var canBecomeKey: Bool { true }
 
+	/// Returns the action menu's dedicated field editor for its filter input.
+	func fieldEditor(for client: Any?) -> NSTextView? {
+		guard client is NSTextField else { return nil }
+		return filterFieldEditor
+	}
+
 	/// Presents or updates the floating menu anchored to the bottom-right corner
 	/// of `parent`'s scrollable result area, extending upward as needed.
 	func present(menu: ActionMenuView, attachedTo parent: LauncherPanel) {
+		postPresentActivationTask?.cancel()
+		postPresentActivationTask = nil
+		visibilityGeneration &+= 1
+		let generation = visibilityGeneration
 		anchorParent = parent
 		let nextKey = ActionMenuLayoutKey(menu: menu)
 		if nextKey != currentLayoutKey {
@@ -117,7 +130,15 @@ final class ActionMenuPanel: NSPanel {
 			parent.addChildWindow(self, ordered: .above)
 		}
 		if !wasVisible || !isKeyWindow {
+			filterFieldEditor.armKeyFocusActivationIfNeeded()
 			makeKeyAndOrderFront(nil)
+			postPresentActivationTask = Task { @MainActor [weak self] in
+				try? await Task.sleep(for: .milliseconds(15))
+				guard let self, !Task.isCancelled, self.visibilityGeneration == generation else {
+					return
+				}
+				self.filterFieldEditor.activateInputContextIfNeeded()
+			}
 		}
 	}
 
@@ -129,7 +150,9 @@ final class ActionMenuPanel: NSPanel {
 	}
 
 	/// Detaches and hides the floating action menu panel.
-	func dismiss(from parent: LauncherPanel) {
+	func dismiss(from parent: LauncherPanel, deferEditorCleanupToParent: Bool = false) {
+		postPresentActivationTask?.cancel()
+		postPresentActivationTask = nil
 		pendingAsyncResizeHeight = nil
 		currentLayoutKey = nil
 		measuredListHeight = nil
@@ -137,13 +160,34 @@ final class ActionMenuPanel: NSPanel {
 		if self.parent === parent {
 			parent.removeChildWindow(self)
 		}
-		if isVisible {
+		let wasVisible = isVisible
+		visibilityGeneration &+= 1
+		let generation = visibilityGeneration
+		if wasVisible {
 			orderOut(nil)
 		}
-		if let editor = firstResponder as? NSTextView {
-			editor.inputContext?.discardMarkedText()
+		guard !deferEditorCleanupToParent else { return }
+		if wasVisible {
+			DispatchQueue.main.async { [weak self] in
+				guard let self, self.visibilityGeneration == generation, !self.isVisible else {
+					return
+				}
+				self.clearFilterEditorNow()
+			}
+		} else {
+			clearFilterEditorNow()
 		}
-		makeFirstResponder(nil)
+	}
+
+	/// Clears any uncommitted IME composition and filter text while keeping the
+	/// filter field editor attached for instant reactivation.
+	func clearFilterEditorNow() {
+		filterFieldEditor.clearSessionText()
+	}
+
+	/// Detaches the filter field editor during application termination.
+	func detachFieldEditorForTermination() {
+		filterFieldEditor.detachForTermination()
 	}
 
 	private func updateMeasuredListHeight(_ height: CGFloat, for key: ActionMenuLayoutKey) {
