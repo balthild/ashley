@@ -42,15 +42,30 @@ if [[ ! -x "$bin_path" ]]; then
 	exit 1
 fi
 
+icon_src="$root/assets/icon.png"
+icon_script="$macos_dir/Scripts/make-icns.swift"
+if [[ ! -f "$icon_src" ]]; then
+	echo "error: app icon not found at $icon_src" >&2
+	exit 1
+fi
+
+icon_cache="$macos_dir/build/AppIcon.icns"
+mkdir -p "$(dirname "$icon_cache")"
+if [[ ! -f "$icon_cache" || "$icon_src" -nt "$icon_cache" || "$icon_script" -nt "$icon_cache" ]]; then
+	swift "$icon_script" "$icon_src" "$icon_cache"
+fi
+
 app_dir="${APP_BUNDLE:-$macos_dir/build/$app_name.app}"
 contents_dir="$app_dir/Contents"
 macos_out_dir="$contents_dir/MacOS"
+resources_out_dir="$contents_dir/Resources"
 
 rm -rf "$app_dir"
-mkdir -p "$macos_out_dir"
+mkdir -p "$macos_out_dir" "$resources_out_dir"
 
 cp "$bin_path" "$macos_out_dir/$app_name"
 chmod +x "$macos_out_dir/$app_name"
+cp "$icon_cache" "$resources_out_dir/AppIcon.icns"
 cp "$macos_dir/Info.plist" "$contents_dir/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $semver" "$contents_dir/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$contents_dir/Info.plist"

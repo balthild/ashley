@@ -342,6 +342,11 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `module.modulemap`) and `AshleyFFI` (`ashley_ffi.swift`) under `apps/macos/build/generated/`.
   `Package.swift` links `libashley_ffi.a` and required Apple frameworks into `AshleyFFI`, wrapped by
   `AshleyBridge` and the `Ashley` executable target.
+- `Scripts/bundle.sh` generates `Contents/Resources/AppIcon.icns` from `assets/icon.png` via
+  `Scripts/make-icns.swift` (cached in `apps/macos/build/AppIcon.icns` and referenced by
+  `CFBundleIconFile = AppIcon` in `Info.plist`). `make-icns.swift` resizes via CoreGraphics and
+  assembles the PNG-backed `.icns` chunks directly rather than calling `iconutil`, because `iconutil
+  -c icns` depends on LaunchServices and fails in sandboxed build environments.
 - `Scripts/package-dmg.sh` generates a Retina drag-to-install background via
   `Scripts/dmg-background.swift` and invokes `mkdmg` to build
   `apps/macos/build/dist/Ashley-v<semver>.dmg`.
