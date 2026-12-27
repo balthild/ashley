@@ -488,13 +488,11 @@ private struct AboutSettingsView: View {
 							.textSelection(.enabled)
 					}
 
-					Text(
-						"A cross-platform application launcher with a unified Rust state machine and native platform shells."
-					)
-					.font(.system(size: 12))
-					.foregroundStyle(.secondary)
-					.multilineTextAlignment(.center)
-					.frame(maxWidth: 340)
+					Text("My beloved bluey assistant.")
+						.font(.system(size: 12))
+						.foregroundStyle(.secondary)
+						.multilineTextAlignment(.center)
+						.frame(maxWidth: 340)
 				}
 				.frame(maxWidth: .infinity)
 				.padding(.vertical, 12)
