@@ -693,7 +693,7 @@ private struct HotkeySettingRow: View {
 				}
 			} label: {
 				Text(isRecording ? "Press shortcut…" : HotKeyChord.displayString(for: value))
-					.font(.system(size: 12, weight: .medium, design: .monospaced))
+					.font(.system(size: 12, weight: .medium))
 					.padding(.horizontal, 10)
 					.padding(.vertical, 4)
 					.frame(minWidth: 112)
