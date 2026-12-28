@@ -160,9 +160,11 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   visible and aligned with the unified titlebar.
 - **Activation policy switching**: While Settings is open, the app switches from `.accessory` to
   `.regular` (re-activating on the next runloop turn after WindowServer promotes the policy) so
-  Settings gets a Dock icon, App Switcher entry, and standard menu bar
-  (`Cmd+W`/`Cmd+M`/`Cmd+H`/`Cmd+Q` and Edit shortcuts, with `validateMenuItem` disabling
-  `Cmd+Q`/`Cmd+H` whenever launcher panels are key), returning to `.accessory` when Settings closes.
+  Settings gets a Dock icon, App Switcher entry, and standard menu bar (`Cmd+W`/`Cmd+M`/`Cmd+H` and
+  Edit shortcuts, with `validateMenuItem` disabling `Cmd+H` whenever launcher panels are key),
+  returning to `.accessory` when Settings closes. `Quit Ashley` intentionally omits the `Cmd+Q` key
+  equivalent in both the app menu and `StatusBarController` so `Cmd+Q` cannot accidentally terminate
+  the background launcher.
 
 ## Hotkeys, Discovery, Window Switching, and Disks
 

@@ -53,7 +53,7 @@ final class StatusBarController: NSObject {
 		let quitItem = NSMenuItem(
 			title: "Quit Ashley",
 			action: #selector(handleQuit),
-			keyEquivalent: "q"
+			keyEquivalent: ""
 		)
 		quitItem.target = self
 		menu.addItem(quitItem)

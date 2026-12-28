@@ -498,9 +498,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
 	func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
 		switch menuItem.action {
-		case #selector(handleQuitMenuItem), #selector(handleHideMenuItem):
-			// Keep Cmd+Q / Cmd+H active for the Settings window while preventing accidental
-			// dismissal or termination when only the floating launcher panels are focused.
+		case #selector(handleHideMenuItem):
+			// Keep Cmd+H active for the Settings window while preventing accidental
+			// hiding when only the floating launcher panels are focused.
 			let keyWindow = NSApp.keyWindow
 			return settingsWindowController != nil && keyWindow !== panel
 				&& keyWindow !== panel?.actionMenuPanel && keyWindow !== panel?.footerMenuPanel
@@ -632,10 +632,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			)
 		)
 		appMenu.addItem(.separator())
+		// Omit `Cmd+Q` so pressing it while Settings is open cannot accidentally quit
+		// the background launcher. Users can still quit explicitly from the menu.
 		let quitItem = NSMenuItem(
 			title: "Quit Ashley",
 			action: #selector(handleQuitMenuItem),
-			keyEquivalent: "q"
+			keyEquivalent: ""
 		)
 		quitItem.target = self
 		appMenu.addItem(quitItem)
