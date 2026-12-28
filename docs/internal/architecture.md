@@ -178,11 +178,13 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
 - **Transparent frecency**: Local selection frequency and recency break ties deterministically with
   no hidden suggestion feeds. Non-empty queries combine a low-cap global frecency bonus with a
   higher-cap query-affinity bonus (exact match or shared prefix of at least two characters against
-  previously confirmed queries, bounded per item and overall) so frequent launches under one query
-  do not override selections learned under a different query. Every indexed item exposes a `Reset
-  Ranking` action in the `⌘K` / `Ctrl+K` action menu that clears all global and per-query frecency
-  records for that item via `FrecencyEvent::ResetItem` (re-ranking in place while keeping the panel
-  open, or acting as a silent no-op when the item has no stored frecency).
+  previously confirmed queries) so frequent launches under one query do not override selections
+  learned under a different query. Stored global and per-query records are bounded per item and per
+  category (`app:`, `setting:`, `cmd:`, `file:`, `win:`, `disk:`) with frecency-preserving eviction
+  so high-churn files and ephemeral windows cannot evict long-lived app rankings. Every indexed item
+  exposes a `Reset Ranking` action in the `⌘K` / `Ctrl+K` action menu that clears all global and
+  per-query frecency records for that item via `FrecencyEvent::ResetItem` (re-ranking in place while
+  keeping the panel open, or acting as a silent no-op when the item has no stored frecency).
 
 ### Dictionary Model
 

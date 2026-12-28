@@ -183,8 +183,62 @@ const MAX_RECORDED_QUERY_BYTES: usize = 64;
 /// Maximum distinct queries retained per item in [`FrecencyStore`].
 const MAX_QUERIES_PER_ITEM: usize = 16;
 
-/// Maximum distinct items retained in the per-query affinity table.
-const MAX_QUERY_TRACKED_ITEMS: usize = 500;
+/// Retention caps per item category so high-churn items (`file:`, `win:`) cannot
+/// evict long-lived default-mode items (`app:`, `setting:`, `cmd:`) or grow
+/// `FrecencyStore` without bound.
+const MAX_APP_FRECENCY_ITEMS: usize = 500;
+const MAX_SYSTEM_SETTING_FRECENCY_ITEMS: usize = 150;
+const MAX_COMMAND_FRECENCY_ITEMS: usize = 50;
+const MAX_FILE_FRECENCY_ITEMS: usize = 250;
+const MAX_WINDOW_FRECENCY_ITEMS: usize = 64;
+const MAX_DISK_FRECENCY_ITEMS: usize = 32;
+
+/// Category bucket inferred from an [`IndexRecord::id`] prefix for independent
+/// frecency retention limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrecencyBucket {
+	/// Installed applications (`app:` and legacy unprefixed IDs).
+	App,
+	/// OS system settings panes and sub-sections (`setting:`).
+	SystemSetting,
+	/// Built-in launcher commands (`cmd:`).
+	Command,
+	/// Files and directories (`file:`).
+	File,
+	/// Ephemeral open windows (`win:`).
+	Window,
+	/// Removable drives and disk images (`disk:`).
+	Disk,
+}
+
+impl FrecencyBucket {
+	fn from_item_id(item_id: &str) -> Self {
+		if item_id.starts_with("file:") {
+			Self::File
+		} else if item_id.starts_with("win:") {
+			Self::Window
+		} else if item_id.starts_with("setting:") {
+			Self::SystemSetting
+		} else if item_id.starts_with("cmd:") {
+			Self::Command
+		} else if item_id.starts_with("disk:") {
+			Self::Disk
+		} else {
+			Self::App
+		}
+	}
+
+	const fn max_items(self) -> usize {
+		match self {
+			Self::App => MAX_APP_FRECENCY_ITEMS,
+			Self::SystemSetting => MAX_SYSTEM_SETTING_FRECENCY_ITEMS,
+			Self::Command => MAX_COMMAND_FRECENCY_ITEMS,
+			Self::File => MAX_FILE_FRECENCY_ITEMS,
+			Self::Window => MAX_WINDOW_FRECENCY_ITEMS,
+			Self::Disk => MAX_DISK_FRECENCY_ITEMS,
+		}
+	}
+}
 
 impl FrecencyStore {
 	/// Creates an empty frecency store.
@@ -219,6 +273,7 @@ impl FrecencyStore {
 	/// Records a global user confirmation of `item_id` at `now_secs`.
 	pub fn record_use(&mut self, item_id: &str, now_secs: u64) {
 		record_entry(&mut self.entries, item_id, now_secs);
+		self.enforce_entry_cap(FrecencyBucket::from_item_id(item_id), item_id, now_secs);
 	}
 
 	/// Records a user confirmation of `item_id` made under `query` at `now_secs`.
@@ -253,19 +308,63 @@ impl FrecencyStore {
 			per_item.remove(&victim);
 		}
 
-		if self.query_entries.len() > MAX_QUERY_TRACKED_ITEMS
-			&& let Some(victim_item) = self
+		self.enforce_query_item_cap(FrecencyBucket::from_item_id(item_id), item_id, now_secs);
+	}
+
+	fn enforce_entry_cap(&mut self, bucket: FrecencyBucket, keep_id: &str, now_secs: u64) {
+		let cap = bucket.max_items();
+		let mut count = self
+			.entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == bucket)
+			.count();
+
+		while count > cap {
+			let Some(victim) = self
+				.entries
+				.iter()
+				.filter(|(id, _)| id.as_str() != keep_id && FrecencyBucket::from_item_id(id) == bucket)
+				.min_by(|(id_a, ea), (id_b, eb)| {
+					entry_raw_score(**ea, now_secs)
+						.cmp(&entry_raw_score(**eb, now_secs))
+						.then_with(|| ea.last_used_secs.cmp(&eb.last_used_secs))
+						.then_with(|| ea.count.cmp(&eb.count))
+						.then_with(|| id_a.cmp(id_b))
+				})
+				.map(|(id, _)| id.clone())
+			else {
+				break;
+			};
+			self.entries.remove(&victim);
+			self.query_entries.remove(&victim);
+			count -= 1;
+		}
+	}
+
+	fn enforce_query_item_cap(&mut self, bucket: FrecencyBucket, keep_id: &str, now_secs: u64) {
+		let cap = bucket.max_items();
+		let mut count = self
+			.query_entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == bucket)
+			.count();
+
+		while count > cap {
+			let Some(victim) = self
 				.query_entries
 				.iter()
-				.filter(|(id, _)| id.as_str() != item_id)
+				.filter(|(id, _)| id.as_str() != keep_id && FrecencyBucket::from_item_id(id) == bucket)
 				.min_by(|(id_a, queries_a), (id_b, queries_b)| {
 					item_query_summary(queries_a, now_secs)
 						.cmp(&item_query_summary(queries_b, now_secs))
 						.then_with(|| id_a.cmp(id_b))
 				})
 				.map(|(id, _)| id.clone())
-		{
-			self.query_entries.remove(&victim_item);
+			else {
+				break;
+			};
+			self.query_entries.remove(&victim);
+			count -= 1;
 		}
 	}
 
@@ -407,14 +506,14 @@ fn prefix_affinity_bonus(scaled_raw: u32) -> u32 {
 		.min(MAX_PREFIX_QUERY_AFFINITY_BONUS)
 }
 
-fn item_query_summary(queries: &HashMap<String, FrecencyEntry>, now_secs: u64) -> (u64, u32) {
-	let mut max_last_used = 0u64;
+fn item_query_summary(queries: &HashMap<String, FrecencyEntry>, now_secs: u64) -> (u32, u64) {
 	let mut max_raw = 0u32;
+	let mut max_last_used = 0u64;
 	for entry in queries.values() {
-		max_last_used = max_last_used.max(entry.last_used_secs);
 		max_raw = max_raw.max(entry_raw_score(*entry, now_secs));
+		max_last_used = max_last_used.max(entry.last_used_secs);
 	}
-	(max_last_used, max_raw)
+	(max_raw, max_last_used)
 }
 
 fn normalize_frecency_query(query: &str) -> String {
@@ -2109,5 +2208,126 @@ mod tests {
 		});
 		assert_eq!(frec.get("app:slack"), None);
 		assert_eq!(frec.get_for_query("app:slack", "sa"), None);
+	}
+
+	#[test]
+	fn per_category_frecency_caps_isolate_buckets_and_preserve_hot_items() {
+		let mut frec = FrecencyStore::new();
+
+		// Seed low-count entries in every non-file/non-window bucket plus a hot file.
+		frec.record_use_for_query("app:com.apple.Safari", "saf", 1_000);
+		frec.record_use_for_query("com.legacy.App", "leg", 1_001);
+		frec.record_use_for_query("setting:com.apple.Mouse", "mouse", 1_002);
+		frec.record_use_for_query("cmd:open-settings", "set", 1_003);
+		frec.record_use_for_query("disk:/Volumes/Backup", "bak", 1_004);
+		for i in 0..5 {
+			frec.record_use_for_query("file:/Users/alice/README.md", "readme", 1_010 + i);
+		}
+
+		// Flood file and window buckets well beyond their caps with one-off entries.
+		for i in 0..(MAX_FILE_FRECENCY_ITEMS + 30) {
+			frec.record_use_for_query(
+				&format!("file:/tmp/oneoff-{i:04}.txt"),
+				&format!("f{i:04}"),
+				2_000 + i as u64,
+			);
+		}
+		for i in 0..(MAX_WINDOW_FRECENCY_ITEMS + 20) {
+			frec.record_use_for_query(&format!("win:{i}"), &format!("w{i:03}"), 3_000 + i as u64);
+		}
+
+		let file_entries = frec
+			.entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == FrecencyBucket::File)
+			.count();
+		let file_queries = frec
+			.query_entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == FrecencyBucket::File)
+			.count();
+		assert_eq!(file_entries, MAX_FILE_FRECENCY_ITEMS);
+		assert_eq!(file_queries, MAX_FILE_FRECENCY_ITEMS);
+
+		let win_entries = frec
+			.entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == FrecencyBucket::Window)
+			.count();
+		let win_queries = frec
+			.query_entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == FrecencyBucket::Window)
+			.count();
+		assert_eq!(win_entries, MAX_WINDOW_FRECENCY_ITEMS);
+		assert_eq!(win_queries, MAX_WINDOW_FRECENCY_ITEMS);
+
+		// Frequently used file survives eviction against newer one-off files.
+		assert!(frec.get("file:/Users/alice/README.md").is_some());
+		assert!(
+			frec
+				.get_for_query("file:/Users/alice/README.md", "readme")
+				.is_some()
+		);
+		// Evicted one-off files are removed from both global and query maps.
+		assert_eq!(frec.get("file:/tmp/oneoff-0000.txt"), None);
+		assert_eq!(
+			frec.get_for_query("file:/tmp/oneoff-0000.txt", "f0000"),
+			None
+		);
+
+		// Flooding file/window buckets never evicts entries from other buckets.
+		assert!(frec.get_for_query("app:com.apple.Safari", "saf").is_some());
+		assert!(frec.get_for_query("com.legacy.App", "leg").is_some());
+		assert!(
+			frec
+				.get_for_query("setting:com.apple.Mouse", "mouse")
+				.is_some()
+		);
+		assert!(frec.get_for_query("cmd:open-settings", "set").is_some());
+		assert!(frec.get_for_query("disk:/Volumes/Backup", "bak").is_some());
+	}
+
+	#[test]
+	fn over_cap_deserialized_bucket_trims_back_to_cap_on_next_write() {
+		let mut entries = HashMap::new();
+		let mut query_entries = HashMap::new();
+		for i in 0..(MAX_WINDOW_FRECENCY_ITEMS + 10) {
+			let id = format!("win:{i}");
+			let entry = FrecencyEntry {
+				count: 1,
+				last_used_secs: 1_000 + i as u64,
+			};
+			entries.insert(id.clone(), entry);
+			query_entries.insert(id, HashMap::from([("term".to_owned(), entry)]));
+		}
+		entries.insert(
+			"app:keep".to_owned(),
+			FrecencyEntry {
+				count: 1,
+				last_used_secs: 500,
+			},
+		);
+
+		let mut frec = FrecencyStore {
+			entries,
+			query_entries,
+		};
+		frec.record_use_for_query("win:9999", "term", 5_000);
+
+		let win_entries = frec
+			.entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == FrecencyBucket::Window)
+			.count();
+		let win_queries = frec
+			.query_entries
+			.keys()
+			.filter(|id| FrecencyBucket::from_item_id(id) == FrecencyBucket::Window)
+			.count();
+		assert_eq!(win_entries, MAX_WINDOW_FRECENCY_ITEMS);
+		assert_eq!(win_queries, MAX_WINDOW_FRECENCY_ITEMS);
+		assert!(frec.get("win:9999").is_some());
+		assert!(frec.get("app:keep").is_some());
 	}
 }
