@@ -252,12 +252,16 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 ### Window Enumeration, Focus MRU, and Activation
 
-- **Hybrid CG + AX enumeration (current-Space scope)**: Combines `CGWindowListCopyWindowInfo`
-  (filtering to opaque `layer == 0` entries before reading `kCGWindowName`, owner names, or z-order,
-  and batch-verifying any remaining `AXWindows` `CGWindowID`s via
-  `CGWindowListCreateDescriptionFromArray`) with concurrent per-process `AXWindows` queries via GCD
-  `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging timeout)
-  when Accessibility is trusted. Process seeding skips system UI daemons (`Window Server`,
+- **Hybrid CG + AX enumeration (current-Space scope)**: Combines `CGWindowListCopyWindowInfo` (cold
+  start) and `CGWindowListCreate` + `CGWindowListCreateDescriptionFromArray` (warm snapshots that
+  cache confirmed excluded-helper `CGWindowID`s, pruned against live IDs on every call, so thousands
+  of leaked `0x0` `CursorUIViewService` windows are skipped before plist serialization while
+  preserving exact global z-order and live metadata for every non-helper window). It filters to
+  opaque `layer == 0` entries before reading `kCGWindowName`, owner names, or z-order,
+  batch-verifies any remaining `AXWindows` `CGWindowID`s via
+  `CGWindowListCreateDescriptionFromArray`, and runs concurrent per-process `AXWindows` queries via
+  GCD `dispatch_apply_f` (batched `AXSubrole`/`AXTitle` reads and a 200ms per-element messaging
+  timeout) when Accessibility is trusted. Process seeding skips system UI daemons (`Window Server`,
   `WindowManager`, `Dock`, `Control Center`, `Notification Center`, `Spotlight`) and XPC service
   processes (`processType == 'XPC!'` via `GetProcessInformation` with `#pragma pack(push, 2)` 64-bit
   `ProcessInfoRec`, cached per `(pid, owner_name)`, with narrow user-facing exceptions for

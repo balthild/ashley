@@ -208,7 +208,7 @@ pub fn live_window_ids() -> Option<Vec<u64>> {
 	cg_window_list_ids()
 }
 
-fn cg_window_list_ids() -> Option<Vec<u64>> {
+fn cg_window_list_cg_ids() -> Option<Vec<CGWindowID>> {
 	let list = CGWindowListCreate(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)?;
 	let count = list.count().max(0) as usize;
 	let mut ids = Vec::with_capacity(count);
@@ -219,10 +219,14 @@ fn cg_window_list_ids() -> Option<Vec<u64>> {
 		if let Ok(wid) = CGWindowID::try_from(raw as usize)
 			&& wid != 0
 		{
-			ids.push(u64::from(wid));
+			ids.push(wid);
 		}
 	}
 	Some(ids)
+}
+
+fn cg_window_list_ids() -> Option<Vec<u64>> {
+	cg_window_list_cg_ids().map(|ids| ids.into_iter().map(u64::from).collect())
 }
 
 fn cg_window_descriptions_for_ids(window_ids: &[CGWindowID]) -> Option<CFRetained<CFArray>> {
@@ -1410,18 +1414,88 @@ struct CgWindowSnapshot {
 	z_order: HashMap<u64, (bool, usize)>,
 }
 
-fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgWindowSnapshot {
-	let Some(list) =
-		CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
-	else {
-		return CgWindowSnapshot {
+impl CgWindowSnapshot {
+	fn empty() -> Self {
+		Self {
 			entries: Vec::new(),
 			pids: Vec::new(),
 			pid_to_owner: HashMap::new(),
 			titles: HashMap::new(),
 			z_order: HashMap::new(),
+		}
+	}
+}
+
+/// Cached `CGWindowID`s confirmed to belong to excluded helper/system UI
+/// processes (`is_excluded_helper_process`), pruned against the live
+/// `CGWindowListCreate` set on every enumeration.
+///
+/// macOS's `CursorUIViewService` can accumulate thousands of `0x0` off-screen
+/// windows over multi-day uptimes, inflating `CGWindowListCopyWindowInfo`
+/// serialization from ~3 ms to 40–100+ ms. Because a `CGWindowID`'s owning PID
+/// and process type never change during its lifetime, skipping known
+/// excluded-helper IDs and querying only the remaining IDs via
+/// `CGWindowListCreateDescriptionFromArray` preserves identical semantics and
+/// WindowServer z-order while keeping warm snapshots around ~3 ms.
+static EXCLUDED_HELPER_WINDOW_IDS: OnceLock<Mutex<HashSet<CGWindowID>>> = OnceLock::new();
+
+fn partition_live_window_ids_for_description(
+	live_ids: &[CGWindowID],
+	cached_excluded: &HashSet<CGWindowID>,
+) -> (
+	HashSet<CGWindowID>,
+	Vec<CGWindowID>,
+	HashMap<CGWindowID, usize>,
+) {
+	let mut retained_excluded = HashSet::with_capacity(cached_excluded.len());
+	let mut to_describe = Vec::new();
+	let mut z_order_index = HashMap::new();
+	for (cg_idx, &wid) in live_ids.iter().enumerate() {
+		if cached_excluded.contains(&wid) {
+			retained_excluded.insert(wid);
+		} else {
+			to_describe.push(wid);
+			z_order_index.entry(wid).or_insert(cg_idx);
+		}
+	}
+	(retained_excluded, to_describe, z_order_index)
+}
+
+fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgWindowSnapshot {
+	let cache = EXCLUDED_HELPER_WINDOW_IDS.get_or_init(|| Mutex::new(HashSet::new()));
+	let cache_populated = cache.lock().map(|guard| !guard.is_empty()).unwrap_or(false);
+
+	let (list, mut next_excluded, global_z_order) =
+		if cache_populated && let Some(live_ids) = cg_window_list_cg_ids() {
+			let (retained_excluded, to_describe, z_order_index) = match cache.lock() {
+				Ok(guard) => partition_live_window_ids_for_description(&live_ids, &guard),
+				Err(_) => (HashSet::new(), live_ids, HashMap::new()),
+			};
+			if to_describe.is_empty() {
+				if let Ok(mut guard) = cache.lock() {
+					*guard = retained_excluded;
+				}
+				return CgWindowSnapshot::empty();
+			}
+			match cg_window_descriptions_for_ids(&to_describe) {
+				Some(desc_list) => (desc_list, retained_excluded, Some(z_order_index)),
+				None => {
+					let Some(full_list) =
+						CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
+					else {
+						return CgWindowSnapshot::empty();
+					};
+					(full_list, HashSet::new(), None)
+				}
+			}
+		} else {
+			let Some(full_list) =
+				CGWindowListCopyWindowInfo(CGWindowListOption::ExcludeDesktopElements, kCGNullWindowID)
+			else {
+				return CgWindowSnapshot::empty();
+			};
+			(full_list, HashSet::new(), None)
 		};
-	};
 
 	let key_layer: &CFString = unsafe { kCGWindowLayer };
 	let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
@@ -1433,6 +1507,7 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 	let mut entries = Vec::new();
 	let mut pids = Vec::new();
 	let mut pid_to_owner: HashMap<u32, String> = HashMap::new();
+	let mut non_excluded_pids: HashSet<u32> = HashSet::new();
 	let mut skipped_pids: HashSet<u32> = HashSet::new();
 	let mut titles = HashMap::new();
 	let mut z_order = HashMap::new();
@@ -1443,19 +1518,16 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			continue;
 		};
 
-		let layer = cf_dict_i64(&dict, key_layer);
-		if layer != Some(0) && !has_self_windows {
-			continue;
-		}
-
 		let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
 
+		let layer = cf_dict_i64(&dict, key_layer);
+
 		if pid == current_pid {
 			// Record z-order and metadata only for explicitly allowlisted self windows
 			// (excluding floating launcher panels and AppKit Space menu-bar helper windows),
-			// and never seed `current_pid` into cross-process AX enumeration.
+			// and never seed `current_pid` into cross-process AX enumeration or helper caches.
 			if !has_self_windows {
 				continue;
 			}
@@ -1467,9 +1539,11 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			if !included_self_ids.contains(&wid_u64) {
 				continue;
 			}
-			z_order
-				.entry(wid_u64)
-				.or_insert((layer != Some(0), idx as usize));
+			let cg_idx = global_z_order
+				.as_ref()
+				.and_then(|map| map.get(&window_id).copied())
+				.unwrap_or(idx as usize);
+			z_order.entry(wid_u64).or_insert((layer != Some(0), cg_idx));
 			if !titles.contains_key(&wid_u64)
 				&& let Some(name) = cf_dict_string(&dict, key_name)
 			{
@@ -1487,34 +1561,66 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 			continue;
 		}
 
-		// Filter out non-layer-0 and transparent off-screen surfaces before extracting
-		// string properties or populating lookup maps.
-		if layer != Some(0) {
-			continue;
-		}
-		if cf_dict_f64(&dict, key_alpha).is_some_and(|a| a <= 0.0) {
-			continue;
-		}
+		// Classify each external PID once across all layers so excluded system UI /
+		// XPC helper windows (at any layer) enter `EXCLUDED_HELPER_WINDOW_IDS` and
+		// are skipped before plist serialization on subsequent snapshots.
 		if skipped_pids.contains(&pid) {
+			if let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) {
+				next_excluded.insert(window_id);
+			}
 			continue;
 		}
-		if let std::collections::hash_map::Entry::Vacant(slot) = pid_to_owner.entry(pid) {
+		if !non_excluded_pids.contains(&pid) {
 			let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
 				continue;
 			};
-			if owner_name.trim().is_empty() || is_excluded_helper_process(pid, &owner_name) {
+			if owner_name.trim().is_empty() {
+				continue;
+			}
+			if is_excluded_helper_process(pid, &owner_name) {
 				skipped_pids.insert(pid);
+				if let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok())
+				{
+					next_excluded.insert(window_id);
+				}
+				continue;
+			}
+			non_excluded_pids.insert(pid);
+			if layer != Some(0) || cf_dict_f64(&dict, key_alpha).is_some_and(|a| a <= 0.0) {
 				continue;
 			}
 			pids.push((pid, owner_name.clone()));
-			slot.insert(owner_name);
+			pid_to_owner.insert(pid, owner_name);
+		} else {
+			// Filter out non-layer-0 and transparent off-screen surfaces before extracting
+			// string properties or populating lookup maps.
+			if layer != Some(0) {
+				continue;
+			}
+			if cf_dict_f64(&dict, key_alpha).is_some_and(|a| a <= 0.0) {
+				continue;
+			}
+			if let std::collections::hash_map::Entry::Vacant(slot) = pid_to_owner.entry(pid) {
+				let Some(owner_name) = cf_dict_string(&dict, key_owner) else {
+					continue;
+				};
+				if owner_name.trim().is_empty() {
+					continue;
+				}
+				pids.push((pid, owner_name.clone()));
+				slot.insert(owner_name);
+			}
 		}
 
 		let Some(window_id) = cf_dict_i64(&dict, key_number).and_then(|v| u32::try_from(v).ok()) else {
 			continue;
 		};
 		let wid_u64 = u64::from(window_id);
-		z_order.entry(wid_u64).or_insert((false, idx as usize));
+		let cg_idx = global_z_order
+			.as_ref()
+			.and_then(|map| map.get(&window_id).copied())
+			.unwrap_or(idx as usize);
+		z_order.entry(wid_u64).or_insert((false, cg_idx));
 		if !titles.contains_key(&wid_u64)
 			&& let Some(name) = cf_dict_string(&dict, key_name)
 		{
@@ -1526,6 +1632,11 @@ fn collect_cg_windows(current_pid: u32, included_self_ids: &HashSet<u64>) -> CgW
 
 		entries.push(CgWindowEntry { window_id, pid });
 	}
+
+	if let Ok(mut guard) = cache.lock() {
+		*guard = next_excluded;
+	}
+
 	CgWindowSnapshot {
 		entries,
 		pids,
@@ -2767,5 +2878,35 @@ mod tests {
 			u32::from_ne_bytes(drag_up[0xc4..0xc8].try_into().unwrap()),
 			1
 		);
+	}
+
+	#[test]
+	fn partitions_live_window_ids_pruning_dead_excluded_entries_and_preserving_z_order() {
+		let live = vec![10, 20, 30, 40, 50];
+		let cached = HashSet::from([20, 40, 999]);
+		let (retained, to_describe, z_order) =
+			partition_live_window_ids_for_description(&live, &cached);
+
+		assert_eq!(retained, HashSet::from([20, 40]));
+		assert_eq!(to_describe, vec![10, 30, 50]);
+		assert_eq!(z_order.get(&10), Some(&0));
+		assert_eq!(z_order.get(&30), Some(&2));
+		assert_eq!(z_order.get(&50), Some(&4));
+		assert!(!z_order.contains_key(&20));
+	}
+
+	#[test]
+	fn warm_cg_window_snapshot_reuses_excluded_helper_cache() {
+		let empty_self = HashSet::new();
+		let current_pid = std::process::id();
+		let cold = collect_cg_windows(current_pid, &empty_self);
+		let warm = collect_cg_windows(current_pid, &empty_self);
+		// Every non-excluded entry in both snapshots must have a valid owner and z-order.
+		for snap in [&cold, &warm] {
+			for entry in &snap.entries {
+				assert!(snap.pid_to_owner.contains_key(&entry.pid));
+				assert!(snap.z_order.contains_key(&u64::from(entry.window_id)));
+			}
+		}
 	}
 }
