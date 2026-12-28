@@ -79,6 +79,34 @@ struct HotKeyChord: Equatable, Sendable {
 		return mapped.joined(separator: " ")
 	}
 
+	/// AppKit `NSMenuItem.keyEquivalent` string for this chord's key.
+	///
+	/// Letters stay lowercase so AppKit does not implicitly add Shift unless
+	/// `.shift` is present in `modifierFlags`.
+	var menuKeyEquivalent: String {
+		Self.menuKeyEquivalent(for: keyCode) ?? ""
+	}
+
+	/// AppKit `NSMenuItem.keyEquivalentModifierMask` corresponding to Carbon `modifiers`.
+	var modifierFlags: NSEvent.ModifierFlags {
+		var flags: NSEvent.ModifierFlags = []
+		if (modifiers & UInt32(cmdKey)) != 0 { flags.insert(.command) }
+		if (modifiers & UInt32(optionKey)) != 0 { flags.insert(.option) }
+		if (modifiers & UInt32(controlKey)) != 0 { flags.insert(.control) }
+		if (modifiers & UInt32(shiftKey)) != 0 { flags.insert(.shift) }
+		return flags
+	}
+
+	private static func menuKeyEquivalent(for keyCode: UInt32) -> String? {
+		switch Int(keyCode) {
+		case kVK_Space: return " "
+		case kVK_Return: return "\r"
+		case kVK_Tab: return "\t"
+		case kVK_Escape: return "\u{1b}"
+		default: return keyName(for: keyCode)?.lowercased()
+		}
+	}
+
 	private static func keyName(for keyCode: UInt32) -> String? {
 		switch Int(keyCode) {
 		case kVK_Space: return "Space"
