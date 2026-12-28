@@ -489,6 +489,23 @@ mod tests {
 		assert!(desktop_hist.sync().unwrap());
 		assert_eq!(desktop_hist.state().queries(), &["draft2", "zed", "safari"]);
 
+		reopened_hist
+			.append(HistoryEvent::DictEntry(
+				ashley_core::dict::DictEntry::plain("apple", "a fruit", None::<&str>),
+			))
+			.unwrap();
+		reopened_hist
+			.append(HistoryEvent::RemoveFile(
+				existing_file.to_string_lossy().into_owned(),
+			))
+			.unwrap();
+		reopened_hist
+			.append(HistoryEvent::RemoveDictEntry("apple".into()))
+			.unwrap();
+		assert!(desktop_hist.sync().unwrap());
+		assert!(desktop_hist.state().recent_files().is_empty());
+		assert!(desktop_hist.state().recent_dict_entries().is_empty());
+
 		let _ = fs::remove_dir_all(&dir);
 	}
 }

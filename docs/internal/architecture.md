@@ -119,7 +119,10 @@ ashley-store ───────────┘
 - **Prefix-mode recent items**: `FileSearch` and `Dictionary` maintain separate persisted recent
   lists surfaced when their mode query is empty. Missing recent files are pruned on startup load,
   and dictionary history records both confirmed/copied entries and any resolved entry selected when
-  dismissing the panel or switching modes.
+  dismissing the panel or switching modes. When a selected item in `FileSearch` or `Dictionary`
+  exists in that mode's persisted history, the `⌘K` / `Ctrl+K` action menu exposes a destructive
+  `Remove from History` action that deletes the entry via the history journal while keeping the
+  panel open (and suppressing dismissal re-recording for a removed active dictionary lookup).
 - **Per-panel input source restoration**: When `general.panel_input_source` is configured,
   `ashley-core` records the pre-open OS input source on `InputEvent::PanelShown`, emits
   `Effect::SelectInputSource`, clears the pending restore if `InputEvent::InputSourceChanged` /

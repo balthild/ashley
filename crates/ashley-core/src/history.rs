@@ -93,6 +93,10 @@ pub enum HistoryEvent {
 	File(RecentFile),
 	/// Records a recently looked-up dictionary entry.
 	DictEntry(DictEntry),
+	/// Removes a file or directory path from recent file history.
+	RemoveFile(String),
+	/// Removes a headword from recent dictionary history.
+	RemoveDictEntry(String),
 }
 
 /// Persistent MRU store for default query history and prefix-mode recent items.
@@ -130,6 +134,12 @@ impl HistoryStore {
 			}
 			HistoryEvent::DictEntry(entry) => {
 				self.record_dict_entry(entry);
+			}
+			HistoryEvent::RemoveFile(path) => {
+				self.remove_file(&path);
+			}
+			HistoryEvent::RemoveDictEntry(headword) => {
+				self.remove_dict_entry(&headword);
 			}
 		}
 	}
@@ -224,6 +234,38 @@ impl HistoryStore {
 		self.recent_dict_entries.insert(0, entry);
 		self.recent_dict_entries.truncate(DEFAULT_RECENT_DICT_LIMIT);
 		true
+	}
+
+	/// Returns whether `path` is present in recent file history.
+	pub fn contains_file(&self, path: &str) -> bool {
+		self
+			.recent_files
+			.iter()
+			.any(|existing| existing.path == path)
+	}
+
+	/// Returns whether `headword` is present in recent dictionary history.
+	pub fn contains_dict_entry(&self, headword: &str) -> bool {
+		self
+			.recent_dict_entries
+			.iter()
+			.any(|existing| existing.headword == headword)
+	}
+
+	/// Removes `path` from recent file history, returning `true` if an entry was removed.
+	pub fn remove_file(&mut self, path: &str) -> bool {
+		let before = self.recent_files.len();
+		self.recent_files.retain(|existing| existing.path != path);
+		self.recent_files.len() != before
+	}
+
+	/// Removes `headword` from recent dictionary history, returning `true` if an entry was removed.
+	pub fn remove_dict_entry(&mut self, headword: &str) -> bool {
+		let before = self.recent_dict_entries.len();
+		self
+			.recent_dict_entries
+			.retain(|existing| existing.headword != headword);
+		self.recent_dict_entries.len() != before
 	}
 
 	/// Retains only recent files matching `predicate` (for example, paths still on disk).
@@ -361,5 +403,46 @@ mod tests {
 		assert!(!store.record_dict_entry(dict_b.clone()));
 		assert!(store.record_dict_entry(dict_a.clone()));
 		assert_eq!(store.recent_dict_entries(), &[dict_a, dict_b]);
+	}
+
+	#[test]
+	fn remove_recent_files_and_dict_entries_and_replay_events() {
+		let mut store = HistoryStore::new();
+		let file_a = RecentFile {
+			title: "a.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/a.txt".into(),
+			is_dir: false,
+			size_bytes: Some(10),
+			modified_unix_secs: Some(100),
+		};
+		let file_b = RecentFile {
+			title: "b.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/b.txt".into(),
+			is_dir: false,
+			size_bytes: Some(20),
+			modified_unix_secs: Some(200),
+		};
+		let dict_a = DictEntry::plain("apple", "a fruit", None::<&str>);
+		let dict_b = DictEntry::plain("banana", "a yellow fruit", None::<&str>);
+
+		store.apply_event(HistoryEvent::File(file_a.clone()));
+		store.apply_event(HistoryEvent::File(file_b.clone()));
+		store.apply_event(HistoryEvent::DictEntry(dict_a.clone()));
+		store.apply_event(HistoryEvent::DictEntry(dict_b.clone()));
+
+		assert!(store.contains_file(&file_a.path));
+		assert!(store.contains_dict_entry("apple"));
+		assert!(!store.remove_file("/Users/dev/docs/missing.txt"));
+		assert!(!store.remove_dict_entry("missing"));
+
+		store.apply_event(HistoryEvent::RemoveFile(file_a.path.clone()));
+		assert!(!store.contains_file(&file_a.path));
+		assert_eq!(store.recent_files(), &[file_b]);
+
+		store.apply_event(HistoryEvent::RemoveDictEntry("apple".into()));
+		assert!(!store.contains_dict_entry("apple"));
+		assert_eq!(store.recent_dict_entries(), &[dict_b]);
 	}
 }

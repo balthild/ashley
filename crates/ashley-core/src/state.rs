@@ -42,6 +42,7 @@ const ACTION_CALC_COPY_RESULT: &str = "calc.copy_result";
 const ACTION_CALC_COPY_VALUE: &str = "calc.copy_value";
 const ACTION_CALC_COPY_EXPRESSION: &str = "calc.copy_expression";
 const ACTION_CALC_RETRY_RATES: &str = "calc.retry_rates";
+const ACTION_REMOVE_FROM_HISTORY: &str = "history.remove";
 
 const CALC_ROW_ID: &str = "calc:result";
 /// Minimum cooldown in seconds before retrying a failed exchange-rate fetch automatically.
@@ -112,6 +113,7 @@ pub struct LauncherState {
 	dict_error: Option<String>,
 	dict_loading: bool,
 	dict_had_empty_result: bool,
+	suppressed_dict_history_headwords: Vec<String>,
 	next_request_id: u64,
 	latest_file_request_id: u64,
 	latest_dict_request_id: u64,
@@ -180,6 +182,7 @@ impl LauncherState {
 			dict_error: None,
 			dict_loading: false,
 			dict_had_empty_result: false,
+			suppressed_dict_history_headwords: Vec::new(),
 			next_request_id: 1,
 			latest_file_request_id: 0,
 			latest_dict_request_id: 0,
@@ -799,6 +802,10 @@ impl LauncherState {
 			return;
 		}
 
+		if self.mode == ModeId::Dictionary && self.query != text {
+			self.suppressed_dict_history_headwords.clear();
+		}
+
 		self.query = text;
 		match self.mode {
 			ModeId::Default | ModeId::Windows | ModeId::Eject => {
@@ -1109,11 +1116,21 @@ impl LauncherState {
 					action(ACTION_FOCUS_WINDOW, "Switch to Window", Some("↩")),
 					action(ACTION_COPY_TITLE, "Copy Window Title", Some("⌘⇧C")),
 				],
-				ItemPayload::File { .. } => vec![
-					action(ACTION_OPEN_FILE, "Open File", Some("↩")),
-					action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
-					action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
-				],
+				ItemPayload::File { path, .. } => {
+					let mut actions = vec![
+						action(ACTION_OPEN_FILE, "Open File", Some("↩")),
+						action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
+						action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
+					];
+					if self.mode == ModeId::FileSearch && self.history.contains_file(path) {
+						actions.push(destructive_action(
+							ACTION_REMOVE_FROM_HISTORY,
+							"Remove from History",
+							None,
+						));
+					}
+					actions
+				}
 				ItemPayload::Command { .. } => {
 					vec![action(ACTION_RUN_COMMAND, "Run Command", Some("↩"))]
 				}
@@ -1143,10 +1160,21 @@ impl LauncherState {
 					action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
 				],
 			},
-			ActiveEntry::Dictionary(_) => vec![
-				action(ACTION_COPY_DEFINITION, "Copy Definition", Some("↩")),
-				action(ACTION_COPY_HEADWORD, "Copy Headword", Some("⌘⇧C")),
-			],
+			ActiveEntry::Dictionary(dict_entry) => {
+				let mut actions = vec![
+					action(ACTION_COPY_DEFINITION, "Copy Definition", Some("↩")),
+					action(ACTION_COPY_HEADWORD, "Copy Headword", Some("⌘⇧C")),
+				];
+				if self.mode == ModeId::Dictionary && self.history.contains_dict_entry(&dict_entry.headword)
+				{
+					actions.push(destructive_action(
+						ACTION_REMOVE_FROM_HISTORY,
+						"Remove from History",
+						None,
+					));
+				}
+				actions
+			}
 			ActiveEntry::Calculator(calc) => {
 				let mut actions = vec![action(ACTION_CALC_COPY_RESULT, "Copy Result", Some("↩"))];
 				if calc.unit_symbol.is_some() {
@@ -1325,6 +1353,14 @@ impl LauncherState {
 						self.record_indexed_history(&record, effects);
 						self.hide_after_confirm(effects);
 					}
+					(ACTION_REMOVE_FROM_HISTORY, ItemPayload::File { path, .. })
+						if self.mode == ModeId::FileSearch =>
+					{
+						let previous_index = self.selected_index;
+						if self.remove_file_history(path, effects) {
+							self.recompute_after_history_removal(previous_index, now_secs);
+						}
+					}
 					(ACTION_RUN_COMMAND, ItemPayload::Command { command_id }) => {
 						self.record_frecency_use(&record.id, now_secs);
 						effects.push(Effect::PersistFrecency);
@@ -1371,6 +1407,30 @@ impl LauncherState {
 						.unwrap_or(dict_entry.headword);
 					effects.push(Effect::CopyText { text });
 					self.hide_after_confirm(effects);
+				}
+				ACTION_REMOVE_FROM_HISTORY if self.mode == ModeId::Dictionary => {
+					let previous_index = self.selected_index;
+					if self.remove_dictionary_history(&dict_entry.headword, effects) {
+						if !self.query.trim().is_empty()
+							&& !self
+								.suppressed_dict_history_headwords
+								.iter()
+								.any(|existing| existing == &dict_entry.headword)
+						{
+							self
+								.suppressed_dict_history_headwords
+								.push(dict_entry.headword.clone());
+						}
+						if self.dict_loading && self.dict_entries.is_empty() {
+							self.entries.retain(|entry| {
+								!matches!(
+									entry,
+									ActiveEntry::Dictionary(dict) if dict.headword == dict_entry.headword
+								)
+							});
+						}
+						self.recompute_after_history_removal(previous_index, now_secs);
+					}
 				}
 				_ => {}
 			},
@@ -1456,6 +1516,9 @@ impl LauncherState {
 	}
 
 	fn record_dictionary_history(&mut self, entry: &DictEntry, effects: &mut Vec<Effect>) {
+		self
+			.suppressed_dict_history_headwords
+			.retain(|existing| existing != &entry.headword);
 		if self.history.record_dict_entry(entry.clone()) {
 			self
 				.pending_history_events
@@ -1464,11 +1527,51 @@ impl LauncherState {
 		}
 	}
 
+	fn remove_file_history(&mut self, path: &str, effects: &mut Vec<Effect>) -> bool {
+		if self.history.remove_file(path) {
+			self
+				.pending_history_events
+				.push(HistoryEvent::RemoveFile(path.to_owned()));
+			effects.push(Effect::PersistHistory);
+			true
+		} else {
+			false
+		}
+	}
+
+	fn remove_dictionary_history(&mut self, headword: &str, effects: &mut Vec<Effect>) -> bool {
+		if self.history.remove_dict_entry(headword) {
+			self
+				.pending_history_events
+				.push(HistoryEvent::RemoveDictEntry(headword.to_owned()));
+			effects.push(Effect::PersistHistory);
+			true
+		} else {
+			false
+		}
+	}
+
+	fn recompute_after_history_removal(&mut self, previous_index: Option<usize>, now_secs: u64) {
+		self.recompute_entries(now_secs);
+		if let Some(prev_idx) = previous_index
+			&& !self.entries.is_empty()
+		{
+			let clamped = prev_idx.min(self.entries.len() - 1);
+			self.selected_index = Some(clamped);
+			self.selection_pinned_by_user = clamped > 0;
+		}
+	}
+
 	fn record_active_dictionary_lookup(&mut self, effects: &mut Vec<Effect>) {
 		if self.mode != ModeId::Dictionary || self.query.trim().is_empty() || self.dict_loading {
 			return;
 		}
-		if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry().cloned() {
+		if let Some(ActiveEntry::Dictionary(entry)) = self.selected_entry().cloned()
+			&& !self
+				.suppressed_dict_history_headwords
+				.iter()
+				.any(|existing| existing == &entry.headword)
+		{
 			self.record_dictionary_history(&entry, effects);
 		}
 	}
@@ -1694,6 +1797,7 @@ impl LauncherState {
 		self.dict_error = None;
 		self.dict_loading = false;
 		self.dict_had_empty_result = false;
+		self.suppressed_dict_history_headwords.clear();
 	}
 
 	fn can_fetch_exchange_rates(&self, now_secs: u64) -> bool {
@@ -1851,6 +1955,16 @@ fn action(id: &str, title: &str, shortcut: Option<&str>) -> ActionItem {
 		title: title.into(),
 		shortcut: shortcut.map(str::to_owned),
 		destructive: false,
+		children: Vec::new(),
+	}
+}
+
+fn destructive_action(id: &str, title: &str, shortcut: Option<&str>) -> ActionItem {
+	ActionItem {
+		id: id.into(),
+		title: title.into(),
+		shortcut: shortcut.map(str::to_owned),
+		destructive: true,
 		children: Vec::new(),
 	}
 }
@@ -4992,5 +5106,308 @@ mod tests {
 				.collect::<Vec<_>>(),
 			vec!["win:2", "win:1"]
 		);
+	}
+
+	#[test]
+	fn file_mode_action_menu_removes_item_from_history_and_preserves_selection() {
+		let mut history = HistoryStore::new();
+		history.record_file(RecentFile {
+			title: "c.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/c.txt".into(),
+			is_dir: false,
+			size_bytes: Some(30),
+			modified_unix_secs: Some(300),
+		});
+		history.record_file(RecentFile {
+			title: "b.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/b.txt".into(),
+			is_dir: false,
+			size_bytes: Some(20),
+			modified_unix_secs: Some(200),
+		});
+		history.record_file(RecentFile {
+			title: "a.txt".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/a.txt".into(),
+			is_dir: false,
+			size_bytes: Some(10),
+			modified_unix_secs: Some(100),
+		});
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "f ".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.mode, ModeId::FileSearch);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.title.as_str())
+				.collect::<Vec<_>>(),
+			vec!["a.txt", "b.txt", "c.txt"]
+		);
+
+		// Select middle item (`b.txt`) and open Cmd+K menu.
+		let _ = state.step(InputEvent::Navigate { delta: 1 });
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(menu_view.action_menu.open);
+		let remove_item = menu_view
+			.action_menu
+			.items
+			.iter()
+			.find(|item| item.id == ACTION_REMOVE_FROM_HISTORY)
+			.expect("Remove from History should appear for files in history");
+		assert_eq!(remove_item.title, "Remove from History");
+		assert!(remove_item.destructive);
+		assert_eq!(remove_item.shortcut, None);
+
+		// Filter for "remove" and confirm.
+		let (filtered, _) = state.step(InputEvent::ActionMenuQueryChanged {
+			text: "remove".into(),
+		});
+		assert_eq!(filtered.action_menu.items.len(), 1);
+		assert_eq!(filtered.action_menu.items[0].id, ACTION_REMOVE_FROM_HISTORY);
+
+		let (after_remove, effects) = state.step(InputEvent::Confirm { now_secs: 102 });
+		assert!(after_remove.visible);
+		assert!(!after_remove.action_menu.open);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(
+			after_remove
+				.results
+				.iter()
+				.map(|r| r.title.as_str())
+				.collect::<Vec<_>>(),
+			vec!["a.txt", "c.txt"]
+		);
+		// Selection stays at index 1 (`c.txt`), which slid into the removed slot.
+		assert_eq!(after_remove.selected_index, Some(1));
+		assert_eq!(
+			state.take_pending_history_events(),
+			vec![HistoryEvent::RemoveFile("/Users/dev/docs/b.txt".into())]
+		);
+
+		// Removing the last item (`c.txt`) clamps selection to index 0 (`a.txt`).
+		let (after_last, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_REMOVE_FROM_HISTORY.into(),
+			now_secs: 103,
+		});
+		assert!(after_last.visible);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(
+			after_last
+				.results
+				.iter()
+				.map(|r| r.title.as_str())
+				.collect::<Vec<_>>(),
+			vec!["a.txt"]
+		);
+		assert_eq!(after_last.selected_index, Some(0));
+
+		// Removing the final item collapses back to Compact tier with empty history.
+		let (after_empty, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_REMOVE_FROM_HISTORY.into(),
+			now_secs: 104,
+		});
+		assert!(after_empty.visible);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert!(after_empty.results.is_empty());
+		assert_eq!(after_empty.selected_index, None);
+		assert_eq!(after_empty.detail_pane, None);
+		assert_eq!(after_empty.window_tier, WindowTier::Compact);
+		assert!(state.history().recent_files().is_empty());
+	}
+
+	#[test]
+	fn file_mode_non_empty_query_shows_remove_from_history_only_for_recorded_files() {
+		let mut history = HistoryStore::new();
+		history.record_file(RecentFile {
+			title: "note.md".into(),
+			subtitle: Some("~/docs".into()),
+			path: "/Users/dev/docs/note.md".into(),
+			is_dir: false,
+			size_bytes: Some(10),
+			modified_unix_secs: Some(100),
+		});
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "f note".into(),
+			now_secs: 101,
+		});
+		let req_id = match effects[0] {
+			Effect::SearchFiles { request_id, .. } => request_id,
+			_ => panic!("expected SearchFiles"),
+		};
+		let (view, _) = state.step(InputEvent::FileSearchResults {
+			request_id: req_id,
+			items: vec![
+				file_record("note.md", "/Users/dev/docs/note.md"),
+				file_record("notebook.md", "/Users/dev/docs/notebook.md"),
+			],
+			now_secs: 102,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.title.as_str())
+				.collect::<Vec<_>>(),
+			vec!["note.md", "notebook.md"]
+		);
+
+		// Recorded file (`note.md`) exposes Remove from History.
+		let (menu_recorded, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			menu_recorded
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_REMOVE_FROM_HISTORY)
+		);
+		let _ = state.step(InputEvent::ToggleActionMenu);
+
+		// Unrecorded file (`notebook.md`) does not expose Remove from History.
+		let _ = state.step(InputEvent::Navigate { delta: 1 });
+		let (menu_unrecorded, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			!menu_unrecorded
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_REMOVE_FROM_HISTORY)
+		);
+		let _ = state.step(InputEvent::ToggleActionMenu);
+
+		// Removing `note.md` drops it from history while keeping search results visible,
+		// and hides Remove from History on subsequent menu opens.
+		let _ = state.step(InputEvent::Navigate { delta: -1 });
+		let (after_remove, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_REMOVE_FROM_HISTORY.into(),
+			now_secs: 103,
+		});
+		assert!(after_remove.visible);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert!(state.history().recent_files().is_empty());
+		assert_eq!(after_remove.results.len(), 2);
+
+		let (menu_after, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			!menu_after
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_REMOVE_FROM_HISTORY)
+		);
+	}
+
+	#[test]
+	fn dictionary_mode_action_menu_removes_entry_from_history_and_suppresses_dismiss_readd() {
+		let apple = DictEntry::plain("apple", "a fruit", Some("macOS"));
+		let banana = DictEntry::plain("banana", "a yellow fruit", Some("macOS"));
+		let mut history = HistoryStore::new();
+		history.record_dict_entry(banana.clone());
+		history.record_dict_entry(apple.clone());
+
+		let mut state = LauncherState::with_persisted(Config::default(), FrecencyStore::new(), history);
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "d ".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.mode, ModeId::Dictionary);
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.title.as_str())
+				.collect::<Vec<_>>(),
+			vec!["apple", "banana"]
+		);
+
+		// Empty-query dictionary history exposes destructive Remove from History.
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		let remove_item = menu_view
+			.action_menu
+			.items
+			.iter()
+			.find(|item| item.id == ACTION_REMOVE_FROM_HISTORY)
+			.expect("Remove from History should appear for dictionary history items");
+		assert!(remove_item.destructive);
+
+		let (after_remove, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_REMOVE_FROM_HISTORY.into(),
+			now_secs: 102,
+		});
+		assert!(after_remove.visible);
+		assert!(!after_remove.action_menu.open);
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert_eq!(
+			after_remove
+				.results
+				.iter()
+				.map(|r| r.title.as_str())
+				.collect::<Vec<_>>(),
+			vec!["banana"]
+		);
+		assert_eq!(
+			after_remove.detail_pane,
+			Some(DetailPane::Dictionary {
+				entry: banana.clone()
+			})
+		);
+		assert_eq!(
+			state.take_pending_history_events(),
+			vec![HistoryEvent::RemoveDictEntry("apple".into())]
+		);
+
+		// Non-empty query for recorded word (`banana`) allows removal and must not
+		// silently re-add `banana` to history when dismissing the panel.
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "banana".into(),
+			now_secs: 103,
+		});
+		let req_id = match effects[0] {
+			Effect::QueryDictionary { request_id, .. } => request_id,
+			_ => panic!("expected QueryDictionary"),
+		};
+		let _ = state.step(InputEvent::DictionaryResults {
+			request_id: req_id,
+			entries: vec![banana.clone()],
+			error: None,
+		});
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			menu_view
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_REMOVE_FROM_HISTORY)
+		);
+		let (_, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_REMOVE_FROM_HISTORY.into(),
+			now_secs: 104,
+		});
+		assert_eq!(effects, vec![Effect::PersistHistory]);
+		assert!(state.history().recent_dict_entries().is_empty());
+
+		let (_, dismiss_effects) = state.step(InputEvent::Cancel);
+		assert_eq!(dismiss_effects, vec![Effect::HidePanel]);
+		assert!(state.history().recent_dict_entries().is_empty());
 	}
 }
