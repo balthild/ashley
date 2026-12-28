@@ -465,6 +465,24 @@ mod tests {
 			1
 		);
 
+		cli_frec
+			.append(FrecencyEvent::ResetItem {
+				item_id: "app:com.apple.Safari".into(),
+			})
+			.unwrap();
+		assert!(desktop_frec.sync().unwrap());
+		assert_eq!(desktop_frec.state().get("app:com.apple.Safari"), None);
+		assert_eq!(
+			desktop_frec
+				.state()
+				.get_for_query("app:com.apple.Safari", "saf"),
+			None
+		);
+		assert_eq!(
+			desktop_frec.state().get("app:dev.zed.Zed").unwrap().count,
+			1
+		);
+
 		let mut desktop_hist = open_history_journal_in(&dir).unwrap();
 		assert_eq!(desktop_hist.generation(), 1);
 		assert_eq!(desktop_hist.state().queries(), &["safari"]);

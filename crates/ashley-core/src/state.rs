@@ -43,6 +43,7 @@ const ACTION_CALC_COPY_VALUE: &str = "calc.copy_value";
 const ACTION_CALC_COPY_EXPRESSION: &str = "calc.copy_expression";
 const ACTION_CALC_RETRY_RATES: &str = "calc.retry_rates";
 const ACTION_REMOVE_FROM_HISTORY: &str = "history.remove";
+const ACTION_RESET_RANKING: &str = "ranking.reset";
 
 const CALC_ROW_ID: &str = "calc:result";
 /// Minimum cooldown in seconds before retrying a failed exchange-rate fetch automatically.
@@ -1106,60 +1107,64 @@ impl LauncherState {
 		};
 
 		match entry {
-			ActiveEntry::Indexed(hit) => match &hit.record.payload {
-				ItemPayload::App { .. } => vec![
-					action(ACTION_LAUNCH_APP, "Launch Application", Some("↩")),
-					action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
-					action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
-				],
-				ItemPayload::Window { .. } => vec![
-					action(ACTION_FOCUS_WINDOW, "Switch to Window", Some("↩")),
-					action(ACTION_COPY_TITLE, "Copy Window Title", Some("⌘⇧C")),
-				],
-				ItemPayload::File { path, .. } => {
-					let mut actions = vec![
+			ActiveEntry::Indexed(hit) => {
+				let mut actions = match &hit.record.payload {
+					ItemPayload::App { .. } => vec![
+						action(ACTION_LAUNCH_APP, "Launch Application", Some("↩")),
+						action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
+						action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
+					],
+					ItemPayload::Window { .. } => vec![
+						action(ACTION_FOCUS_WINDOW, "Switch to Window", Some("↩")),
+						action(ACTION_COPY_TITLE, "Copy Window Title", Some("⌘⇧C")),
+					],
+					ItemPayload::File { .. } => vec![
 						action(ACTION_OPEN_FILE, "Open File", Some("↩")),
 						action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
 						action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
-					];
-					if self.mode == ModeId::FileSearch && self.history.contains_file(path) {
-						actions.push(destructive_action(
-							ACTION_REMOVE_FROM_HISTORY,
-							"Remove from History",
-							None,
-						));
+					],
+					ItemPayload::Command { .. } => {
+						vec![action(ACTION_RUN_COMMAND, "Run Command", Some("↩"))]
 					}
-					actions
-				}
-				ItemPayload::Command { .. } => {
-					vec![action(ACTION_RUN_COMMAND, "Run Command", Some("↩"))]
-				}
-				ItemPayload::SystemSetting { url, path } => {
-					let mut actions = vec![action(
-						ACTION_OPEN_SYSTEM_SETTING,
-						"Open System Setting",
-						Some("↩"),
-					)];
-					if path.is_some() {
-						actions.push(action(
-							ACTION_REVEAL_PATH,
-							"Reveal in File Manager",
-							Some("⌘↩"),
-						));
+					ItemPayload::SystemSetting { url, path } => {
+						let mut actions = vec![action(
+							ACTION_OPEN_SYSTEM_SETTING,
+							"Open System Setting",
+							Some("↩"),
+						)];
+						if path.is_some() {
+							actions.push(action(
+								ACTION_REVEAL_PATH,
+								"Reveal in File Manager",
+								Some("⌘↩"),
+							));
+						}
+						if url.is_some() {
+							actions.push(action(ACTION_COPY_URL, "Copy Settings URL", Some("⌘⇧C")));
+						} else if path.is_some() {
+							actions.push(action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")));
+						}
+						actions
 					}
-					if url.is_some() {
-						actions.push(action(ACTION_COPY_URL, "Copy Settings URL", Some("⌘⇧C")));
-					} else if path.is_some() {
-						actions.push(action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")));
-					}
-					actions
+					ItemPayload::Disk { .. } => vec![
+						action(ACTION_EJECT_DISK, "Eject Disk", Some("↩")),
+						action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
+						action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
+					],
+				};
+				actions.push(action(ACTION_RESET_RANKING, "Reset Ranking", None));
+				if self.mode == ModeId::FileSearch
+					&& let ItemPayload::File { path, .. } = &hit.record.payload
+					&& self.history.contains_file(path)
+				{
+					actions.push(destructive_action(
+						ACTION_REMOVE_FROM_HISTORY,
+						"Remove from History",
+						None,
+					));
 				}
-				ItemPayload::Disk { .. } => vec![
-					action(ACTION_EJECT_DISK, "Eject Disk", Some("↩")),
-					action(ACTION_REVEAL_PATH, "Reveal in File Manager", Some("⌘↩")),
-					action(ACTION_COPY_PATH, "Copy Path", Some("⌘⇧C")),
-				],
-			},
+				actions
+			}
 			ActiveEntry::Dictionary(dict_entry) => {
 				let mut actions = vec![
 					action(ACTION_COPY_DEFINITION, "Copy Definition", Some("↩")),
@@ -1358,7 +1363,13 @@ impl LauncherState {
 					{
 						let previous_index = self.selected_index;
 						if self.remove_file_history(path, effects) {
-							self.recompute_after_history_removal(previous_index, now_secs);
+							self.recompute_preserving_slot(previous_index, now_secs);
+						}
+					}
+					(ACTION_RESET_RANKING, _) => {
+						let previous_index = self.selected_index;
+						if self.reset_frecency_item(&record.id, effects) {
+							self.recompute_preserving_slot(previous_index, now_secs);
 						}
 					}
 					(ACTION_RUN_COMMAND, ItemPayload::Command { command_id }) => {
@@ -1429,7 +1440,7 @@ impl LauncherState {
 								)
 							});
 						}
-						self.recompute_after_history_removal(previous_index, now_secs);
+						self.recompute_preserving_slot(previous_index, now_secs);
 					}
 				}
 				_ => {}
@@ -1471,6 +1482,18 @@ impl LauncherState {
 		};
 		self.frecency.apply_event(event.clone());
 		self.pending_frecency_events.push(event);
+	}
+
+	fn reset_frecency_item(&mut self, item_id: &str, effects: &mut Vec<Effect>) -> bool {
+		if self.frecency.reset_item(item_id) {
+			self.pending_frecency_events.push(FrecencyEvent::ResetItem {
+				item_id: item_id.to_owned(),
+			});
+			effects.push(Effect::PersistFrecency);
+			true
+		} else {
+			false
+		}
 	}
 
 	fn record_history_query(&mut self) -> bool {
@@ -1551,7 +1574,7 @@ impl LauncherState {
 		}
 	}
 
-	fn recompute_after_history_removal(&mut self, previous_index: Option<usize>, now_secs: u64) {
+	fn recompute_preserving_slot(&mut self, previous_index: Option<usize>, now_secs: u64) {
 		self.recompute_entries(now_secs);
 		if let Some(prev_idx) = previous_index
 			&& !self.entries.is_empty()
@@ -2359,7 +2382,7 @@ mod tests {
 		// Open action menu, filter for "Copy", and confirm.
 		let (view, _) = state.step(InputEvent::ToggleActionMenu);
 		assert!(view.action_menu.open);
-		assert_eq!(view.action_menu.items.len(), 3);
+		assert_eq!(view.action_menu.items.len(), 4);
 
 		let (view, _) = state.step(InputEvent::ActionMenuQueryChanged {
 			text: "copy".into(),
@@ -2852,16 +2875,16 @@ mod tests {
 		// Action menu navigation also clamps at both ends.
 		let (view, _) = state.step(InputEvent::ToggleActionMenu);
 		assert!(view.action_menu.open);
-		assert_eq!(view.action_menu.items.len(), 3);
+		assert_eq!(view.action_menu.items.len(), 4);
 		assert_eq!(view.action_menu.selected_index, Some(0));
 
 		let (view, _) = state.step(InputEvent::Navigate { delta: -1 });
 		assert_eq!(view.action_menu.selected_index, Some(0));
 
-		let (view, _) = state.step(InputEvent::Navigate { delta: 2 });
-		assert_eq!(view.action_menu.selected_index, Some(2));
+		let (view, _) = state.step(InputEvent::Navigate { delta: 3 });
+		assert_eq!(view.action_menu.selected_index, Some(3));
 		let (view, _) = state.step(InputEvent::Navigate { delta: 1 });
-		assert_eq!(view.action_menu.selected_index, Some(2));
+		assert_eq!(view.action_menu.selected_index, Some(3));
 	}
 
 	#[test]
@@ -4090,7 +4113,11 @@ mod tests {
 			.collect();
 		assert_eq!(
 			action_ids,
-			vec![ACTION_OPEN_SYSTEM_SETTING, ACTION_COPY_URL]
+			vec![
+				ACTION_OPEN_SYSTEM_SETTING,
+				ACTION_COPY_URL,
+				ACTION_RESET_RANKING,
+			]
 		);
 
 		// Trigger Copy Settings URL.
@@ -4165,6 +4192,7 @@ mod tests {
 				ACTION_OPEN_SYSTEM_SETTING,
 				ACTION_REVEAL_PATH,
 				ACTION_COPY_PATH,
+				ACTION_RESET_RANKING,
 			]
 		);
 		let _ = state.step(InputEvent::ToggleActionMenu);
@@ -4310,7 +4338,12 @@ mod tests {
 			.collect();
 		assert_eq!(
 			action_ids,
-			vec![ACTION_EJECT_DISK, ACTION_REVEAL_PATH, ACTION_COPY_PATH]
+			vec![
+				ACTION_EJECT_DISK,
+				ACTION_REVEAL_PATH,
+				ACTION_COPY_PATH,
+				ACTION_RESET_RANKING,
+			]
 		);
 
 		let (_, copy_effects) = state.step(InputEvent::TriggerAction {
@@ -5409,5 +5442,209 @@ mod tests {
 		let (_, dismiss_effects) = state.step(InputEvent::Cancel);
 		assert_eq!(dismiss_effects, vec![Effect::HidePanel]);
 		assert!(state.history().recent_dict_entries().is_empty());
+	}
+
+	#[test]
+	fn action_menu_reset_ranking_clears_item_frecency_and_reranks_in_place() {
+		let mut frecency = FrecencyStore::new();
+		for ts in [100, 101, 102] {
+			frecency.record_use_for_query("app:safebox", "saf", ts);
+		}
+		let mut state = LauncherState::with_frecency(Config::default(), frecency);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![
+				app_record("app:safari", "Safari", &[]),
+				app_record("app:safebox", "My Safebox", &[]),
+			],
+			now_secs: 109,
+		});
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 110,
+			current_input_source: None,
+		});
+
+		// Frecency boosts "My Safebox" above prefix match "Safari" for "saf".
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 111,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["app:safebox", "app:safari"]
+		);
+
+		// Open Cmd+K, filter for "rank", and confirm Reset Ranking.
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		let reset_item = menu_view
+			.action_menu
+			.items
+			.iter()
+			.find(|item| item.id == ACTION_RESET_RANKING)
+			.expect("Reset Ranking should appear for indexed items");
+		assert_eq!(reset_item.title, "Reset Ranking");
+		assert!(!reset_item.destructive);
+		assert_eq!(reset_item.shortcut, None);
+
+		let (filtered, _) = state.step(InputEvent::ActionMenuQueryChanged {
+			text: "rank".into(),
+		});
+		assert_eq!(filtered.action_menu.items.len(), 1);
+		assert_eq!(filtered.action_menu.items[0].id, ACTION_RESET_RANKING);
+
+		let (after_reset, effects) = state.step(InputEvent::Confirm { now_secs: 112 });
+		assert!(after_reset.visible);
+		assert!(!after_reset.action_menu.open);
+		assert_eq!(effects, vec![Effect::PersistFrecency]);
+		assert_eq!(
+			after_reset
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["app:safari", "app:safebox"]
+		);
+		assert_eq!(after_reset.selected_index, Some(0));
+		assert_eq!(state.frecency().get("app:safebox"), None);
+		assert_eq!(state.frecency().get_for_query("app:safebox", "saf"), None);
+		assert_eq!(
+			state.take_pending_frecency_events(),
+			vec![FrecencyEvent::ResetItem {
+				item_id: "app:safebox".into(),
+			}]
+		);
+	}
+
+	#[test]
+	fn action_menu_reset_ranking_is_always_shown_for_indexed_items_and_noops_without_history() {
+		let mut state = LauncherState::new(Config::default());
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("app:safari", "Safari", &[])],
+			now_secs: 99,
+		});
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let (view, _) = state.step(InputEvent::QueryChanged {
+			text: "saf".into(),
+			now_secs: 101,
+		});
+		assert_eq!(view.results.len(), 1);
+
+		// Even with zero frecency history, Reset Ranking is visible on indexed items.
+		let (menu_view, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			menu_view
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_RESET_RANKING)
+		);
+
+		// Triggering it is an implicit no-op: closes the menu, keeps panel open, no persistence effect.
+		let (after_noop, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_RESET_RANKING.into(),
+			now_secs: 102,
+		});
+		assert!(after_noop.visible);
+		assert!(!after_noop.action_menu.open);
+		assert!(effects.is_empty());
+		assert!(state.take_pending_frecency_events().is_empty());
+		assert_eq!(after_noop.results.len(), 1);
+		assert_eq!(after_noop.selected_index, Some(0));
+
+		// Calculator and Dictionary rows do not expose Reset Ranking.
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "1 + 2".into(),
+			now_secs: 103,
+		});
+		let (calc_menu, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			!calc_menu
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_RESET_RANKING)
+		);
+		let _ = state.step(InputEvent::ToggleActionMenu);
+
+		let (_, effects) = state.step(InputEvent::QueryChanged {
+			text: "d apple".into(),
+			now_secs: 104,
+		});
+		let req_id = match effects[0] {
+			Effect::QueryDictionary { request_id, .. } => request_id,
+			_ => panic!("expected QueryDictionary"),
+		};
+		let _ = state.step(InputEvent::DictionaryResults {
+			request_id: req_id,
+			entries: vec![DictEntry::plain("apple", "a fruit", Some("macOS"))],
+			error: None,
+		});
+		let (dict_menu, _) = state.step(InputEvent::ToggleActionMenu);
+		assert!(
+			!dict_menu
+				.action_menu
+				.items
+				.iter()
+				.any(|item| item.id == ACTION_RESET_RANKING)
+		);
+	}
+
+	#[test]
+	fn action_menu_reset_ranking_removes_item_from_default_empty_query_recent_list() {
+		let mut frecency = FrecencyStore::new();
+		frecency.record_use("app:safari", 100);
+		frecency.record_use("app:notes", 200);
+		let mut state = LauncherState::with_frecency(Config::default(), frecency);
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![
+				app_record("app:safari", "Safari", &[]),
+				app_record("app:notes", "Notes", &[]),
+			],
+			now_secs: 209,
+		});
+		let (view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 210,
+			current_input_source: None,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["app:notes", "app:safari"]
+		);
+
+		let (after_first, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_RESET_RANKING.into(),
+			now_secs: 211,
+		});
+		assert!(after_first.visible);
+		assert_eq!(effects, vec![Effect::PersistFrecency]);
+		assert_eq!(
+			after_first
+				.results
+				.iter()
+				.map(|r| r.id.as_str())
+				.collect::<Vec<_>>(),
+			vec!["app:safari"]
+		);
+		assert_eq!(after_first.selected_index, Some(0));
+
+		let (after_second, effects) = state.step(InputEvent::TriggerAction {
+			action_id: ACTION_RESET_RANKING.into(),
+			now_secs: 212,
+		});
+		assert!(after_second.visible);
+		assert_eq!(effects, vec![Effect::PersistFrecency]);
+		assert!(after_second.results.is_empty());
+		assert_eq!(after_second.selected_index, None);
+		assert_eq!(after_second.window_tier, WindowTier::Compact);
 	}
 }

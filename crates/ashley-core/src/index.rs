@@ -130,6 +130,11 @@ pub enum FrecencyEvent {
 		/// Unix timestamp in seconds when the selection occurred.
 		now_secs: u64,
 	},
+	/// Clears all recorded global and per-query frecency data for `item_id`.
+	ResetItem {
+		/// Identifier of the item whose ranking history should be cleared.
+		item_id: String,
+	},
 }
 
 /// Transparent, deterministic local frecency store.
@@ -195,7 +200,20 @@ impl FrecencyStore {
 				query,
 				now_secs,
 			} => self.record_use_for_query(&item_id, &query, now_secs),
+			FrecencyEvent::ResetItem { item_id } => {
+				let _ = self.reset_item(&item_id);
+			}
 		}
+	}
+
+	/// Clears all global and per-query frecency records for `item_id`.
+	///
+	/// Returns `true` when any stored data was removed, or `false` when `item_id`
+	/// had no recorded usage history.
+	pub fn reset_item(&mut self, item_id: &str) -> bool {
+		let removed_global = self.entries.remove(item_id).is_some();
+		let removed_queries = self.query_entries.remove(item_id).is_some();
+		removed_global || removed_queries
 	}
 
 	/// Records a global user confirmation of `item_id` at `now_secs`.
@@ -2061,5 +2079,35 @@ mod tests {
 		);
 		assert_eq!(folder_hits[0].record.title, "2026");
 		assert!(folder_hits.iter().any(|h| h.record.title == "budget.xlsx"));
+	}
+
+	#[test]
+	fn reset_item_clears_global_and_query_frecency_without_affecting_other_items() {
+		let mut frec = FrecencyStore::new();
+		frec.record_use_for_query("app:safari", "sa", 1_000);
+		frec.record_use_for_query("app:safari", "safari", 1_010);
+		frec.record_use_for_query("app:slack", "sa", 1_020);
+
+		assert!(frec.score("app:safari", 1_030) > 0);
+		assert!(frec.query_bonus("app:safari", "sa", 1_030) > 0);
+		assert!(frec.reset_item("app:safari"));
+		assert_eq!(frec.get("app:safari"), None);
+		assert_eq!(frec.get_for_query("app:safari", "sa"), None);
+		assert_eq!(frec.get_for_query("app:safari", "safari"), None);
+		assert_eq!(frec.score("app:safari", 1_030), 0);
+		assert_eq!(frec.query_bonus("app:safari", "sa", 1_030), 0);
+
+		// Resetting an item with no recorded history is a no-op returning false.
+		assert!(!frec.reset_item("app:safari"));
+		assert!(!frec.reset_item("app:unrecorded"));
+
+		// Other items remain intact until reset via event replay.
+		assert!(frec.score("app:slack", 1_030) > 0);
+		assert!(frec.get_for_query("app:slack", "sa").is_some());
+		frec.apply_event(FrecencyEvent::ResetItem {
+			item_id: "app:slack".into(),
+		});
+		assert_eq!(frec.get("app:slack"), None);
+		assert_eq!(frec.get_for_query("app:slack", "sa"), None);
 	}
 }
