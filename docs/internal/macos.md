@@ -186,14 +186,17 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   delays showing `LauncherPanel` by 100ms on the initial press (revealing immediately if a second
   step arrives) so single blind switches complete via a synchronous WindowServer snapshot
   (`platform_quick_window_snapshot` / `WindowsSynced`, which uses `CGWindowListCreate` for all-layer
-  pruning without plist serialization, `OptionOnScreenOnly` for topmost layer-0 checks, on-demand
-  `CGWindowListCreateDescriptionFromArray` for off-screen verified backfill IDs filtered to opaque
-  `layer == 0` surfaces, a 15 ms-capped `AXFocusedWindow` probe only on a frontmost mismatch, and
-  strictly verified focused/MRU plus allowlisted self windows so unverified layer-0 XPC/view-service
-  helpers never flash into the list) and `WindowFocusExecutor` without flashing UI, while keeping
-  the background full AX refresh running after confirmation so authoritative titles and bilingual
-  aliases settle silently. Under macOS Secure Event Input, the OS bypasses third-party event taps
-  and falls back to the native App Switcher.
+  pruning without plist serialization, `OptionOnScreenOnly` for topmost layer-0 checks and on-screen
+  backfill of uncached MRU windows newly focused since the last full `WindowsUpdated` refresh so
+  ordered-out background windows and off-Space windows never flash into the list, on-demand
+  `CGWindowListCreateDescriptionFromArray` only when a freshly probed focused window is absent from
+  the on-screen list filtered to opaque `layer == 0` surfaces, a 15 ms-capped `AXFocusedWindow`
+  probe only on a frontmost mismatch, and strictly verified focused/MRU plus allowlisted self
+  windows so unverified layer-0 XPC/view-service helpers never flash into the list) and
+  `WindowFocusExecutor` without flashing UI, while keeping the background full AX refresh running
+  after confirmation so authoritative titles and bilingual aliases settle silently. Under macOS
+  Secure Event Input, the OS bypasses third-party event taps and falls back to the native App
+  Switcher.
 
 ### Application and System Settings Discovery
 
@@ -287,16 +290,18 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   apps whose first window appears after activation) so typing and tab switches produce zero wakeups.
   Intra-app `AXObserver` callbacks coalesce behind a 60ms quiet settle window so multi-window raise
   bursts commit only their final resting window to MRU instead of scrambling order with intermediate
-  siblings, while cross-app activations and Space transitions probe immediately.
-  `focused_window_id_for_pid` reads `AXFocusedWindow` (rejecting non-window/non-sheet roles and
-  negative desktop `kCGWindowLayer` so Finder Desktop resolves to `None`, while resolving modal
-  sheets, positive-layer modal/floating panels such as `NSModalPanelWindowLevel = 8`, transparent
-  surfaces, untitled/child dialogs, and helper panels back to an opaque `layer == 0` host window via
-  `AXParent`, `AXMainWindow`, or the process's topmost on-screen `layer == 0` `CGWindow` so
-  `Cmd+Tab` skips the focused host window) and falls back to the topmost on-screen layer-0
-  `CGWindow` owner PID when Accessibility is untrusted. On summon, `LauncherController` awaits full
-  enumeration and focus calibration for up to 45ms, falling back to `platform_quick_window_snapshot`
-  (`WindowsSynced`) before display with async completion if a busy app exceeds the budget.
+  siblings, while cross-app activations and Space transitions probe immediately (Space transitions
+  also trigger a background `refreshWindows()` when no summon or quick-switcher session is active so
+  cached windows stay aligned with the destination Space). `focused_window_id_for_pid` reads
+  `AXFocusedWindow` (rejecting non-window/non-sheet roles and negative desktop `kCGWindowLayer` so
+  Finder Desktop resolves to `None`, while resolving modal sheets, positive-layer modal/floating
+  panels such as `NSModalPanelWindowLevel = 8`, transparent surfaces, untitled/child dialogs, and
+  helper panels back to an opaque `layer == 0` host window via `AXParent`, `AXMainWindow`, or the
+  process's topmost on-screen `layer == 0` `CGWindow` so `Cmd+Tab` skips the focused host window)
+  and falls back to the topmost on-screen layer-0 `CGWindow` owner PID when Accessibility is
+  untrusted. On summon, `LauncherController` awaits full enumeration and focus calibration for up to
+  45ms, falling back to `platform_quick_window_snapshot` (`WindowsSynced`) before display with async
+  completion if a busy app exceeds the budget.
 - **Self-owned Settings window inclusion**: Ashley never queries its own PID over Accessibility IPC
   (avoiding self-IPC deadlocks, floating launcher panels, and AppKit's layer-0 Space menu-bar
   backdrop windows). Instead, the shell passes open allowlisted `SelfWindow` descriptors (currently

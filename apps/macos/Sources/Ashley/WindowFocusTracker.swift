@@ -71,6 +71,7 @@ final class WindowFocusTracker {
 	)
 	private let focusedSelfWindowId: () -> UInt64?
 	private let onFocusedWindowChange: (UInt64?) -> Void
+	private let onSpaceChange: () -> Void
 
 	private var workspaceObservers: [NSObjectProtocol] = []
 	private var activeObserver: PreparedObserver?
@@ -81,10 +82,12 @@ final class WindowFocusTracker {
 
 	init(
 		focusedSelfWindowId: @escaping () -> UInt64?,
-		onFocusedWindowChange: @escaping (UInt64?) -> Void
+		onFocusedWindowChange: @escaping (UInt64?) -> Void,
+		onSpaceChange: @escaping () -> Void = {}
 	) {
 		self.focusedSelfWindowId = focusedSelfWindowId
 		self.onFocusedWindowChange = onFocusedWindowChange
+		self.onSpaceChange = onSpaceChange
 	}
 
 	/// Starts workspace and frontmost-application focus monitoring and seeds
@@ -196,6 +199,7 @@ final class WindowFocusTracker {
 			attachAXObserverIfTrusted(for: currentPid)
 		}
 		refreshFocusedWindow(for: currentPid)
+		onSpaceChange()
 	}
 
 	private func attachAXObserverIfTrusted(for pid: pid_t?) {

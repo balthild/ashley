@@ -488,6 +488,9 @@ pub struct SearchIndex {
 	windows: Vec<CompiledRecord>,
 	/// Observed window focus history ordered most-recently-focused first.
 	window_mru: Vec<u64>,
+	/// Uncached window IDs observed via `record_window_focus` since the last full
+	/// `set_windows` refresh, eligible for fast-snapshot backfill before AX completes.
+	pending_mru_window_ids: HashSet<u64>,
 	/// Currently focused OS window identifier, or `None` when no standard user
 	/// window holds focus (for example, the macOS Finder Desktop).
 	focused_window_id: Option<u64>,
@@ -518,6 +521,7 @@ impl SearchIndex {
 	/// not yet observed in MRU focus history.
 	pub fn set_windows(&mut self, items: Vec<IndexRecord>) {
 		self.windows = items.into_iter().map(CompiledRecord::compile).collect();
+		self.pending_mru_window_ids.clear();
 	}
 
 	/// Returns the currently focused OS window identifier, or `None` when no
@@ -526,16 +530,24 @@ impl SearchIndex {
 		self.focused_window_id
 	}
 
-	/// Returns observed MRU window identifiers that are not yet present in the
-	/// cached open-window list (for example, a newly opened window whose focus
+	/// Returns MRU window identifiers newly observed since the last full
+	/// [`Self::set_windows`] refresh that are not yet present in the cached
+	/// open-window list (for example, a newly opened window whose focus
 	/// notification arrived before full AX enumeration completed).
+	///
+	/// Historical MRU entries already excluded by a completed full refresh (such
+	/// as windows ordered out to the menu bar or living on another Space) are not
+	/// returned, preventing fast snapshots from briefly resurrecting them.
 	pub fn uncached_mru_window_ids(&self) -> Vec<u64> {
+		if self.pending_mru_window_ids.is_empty() {
+			return Vec::new();
+		}
 		let cached: HashSet<u64> = self.windows.iter().filter_map(record_window_id).collect();
 		self
 			.window_mru
 			.iter()
 			.copied()
-			.filter(|id| !cached.contains(id))
+			.filter(|id| self.pending_mru_window_ids.contains(id) && !cached.contains(id))
 			.collect()
 	}
 
@@ -547,6 +559,13 @@ impl SearchIndex {
 		let mut changed = self.focused_window_id != window_id;
 		self.focused_window_id = window_id;
 		if let Some(wid) = window_id {
+			if !self
+				.windows
+				.iter()
+				.any(|entry| record_window_id(entry) == Some(wid))
+			{
+				self.pending_mru_window_ids.insert(wid);
+			}
 			match self.window_mru.iter().position(|&id| id == wid) {
 				Some(0) => {}
 				Some(pos) => {
@@ -1853,6 +1872,49 @@ mod tests {
 		// Empty live set prunes all windows.
 		assert!(index.prune_windows(&mut []));
 		assert!(index.windows.is_empty());
+	}
+
+	#[test]
+	fn uncached_mru_window_ids_only_returns_focus_since_last_full_refresh() {
+		let mut index = SearchIndex::new();
+		index.set_windows(vec![
+			sample_window(10, "Editor", "Zed"),
+			sample_window(20, "Chat", "Telegram"),
+		]);
+		index.record_window_focus(Some(10));
+		index.record_window_focus(Some(20));
+		// Already cached windows do not need fast-snapshot backfill.
+		assert!(index.uncached_mru_window_ids().is_empty());
+
+		// A newly opened window focused before the next full refresh is eligible for backfill.
+		index.record_window_focus(Some(30));
+		assert_eq!(index.uncached_mru_window_ids(), vec![30]);
+
+		// Full refresh drops hidden/ordered-out window 20 and picks up window 30.
+		index.set_windows(vec![
+			sample_window(10, "Editor", "Zed"),
+			sample_window(30, "Browser", "Brave"),
+		]);
+		// Window 20 stays in MRU history but must not be returned for fast backfill.
+		assert!(index.uncached_mru_window_ids().is_empty());
+
+		// If window 20 is later re-opened and focused before the next full refresh,
+		// it becomes eligible for backfill again and retains MRU ordering once restored.
+		index.record_window_focus(Some(20));
+		assert_eq!(index.uncached_mru_window_ids(), vec![20]);
+		index.set_windows(vec![
+			sample_window(10, "Editor", "Zed"),
+			sample_window(20, "Chat", "Telegram"),
+			sample_window(30, "Browser", "Brave"),
+		]);
+		assert!(index.uncached_mru_window_ids().is_empty());
+		let frec = FrecencyStore::new();
+		let ordered: Vec<String> = index
+			.search_windows("", MatchConfig::default(), &frec, 1_000, 10)
+			.into_iter()
+			.map(|hit| hit.record.id)
+			.collect();
+		assert_eq!(ordered, vec!["win:20", "win:30", "win:10"]);
 	}
 
 	#[test]

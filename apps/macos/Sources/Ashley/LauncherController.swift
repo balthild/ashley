@@ -1171,10 +1171,18 @@ final class LauncherController {
 			},
 			onFocusedWindowChange: { [weak self] windowId in
 				self?.recordWindowFocus(windowId)
+			},
+			onSpaceChange: { [weak self] in
+				self?.handleActiveSpaceChanged()
 			}
 		)
 		windowFocusTracker = tracker
 		tracker.start()
+	}
+
+	private func handleActiveSpaceChanged() {
+		guard pendingShowGeneration == nil, !quickSwitcherActive else { return }
+		refreshWindows()
 	}
 
 	private func recordWindowFocus(_ windowId: UInt64?) {

@@ -254,9 +254,13 @@ fn cg_window_descriptions_for_ids(window_ids: &[CGWindowID]) -> Option<CFRetaine
 /// Fetches all live `CGWindowID`s via `CGWindowListCreate` (no plist
 /// serialization) and inspects only on-screen windows via
 /// `CGWindowListCopyWindowInfo(ExcludeDesktopElements | OptionOnScreenOnly)` to
-/// locate the topmost `layer == 0` window. When backfilling metadata for `1..2`
-/// uncached verified window IDs absent from the on-screen list, queries those
-/// IDs on demand via `CGWindowListCreateDescriptionFromArray`.
+/// locate the topmost `layer == 0` window and backfill on-screen
+/// `uncached_mru_window_ids`. Restricting `uncached_mru_window_ids` backfill to
+/// on-screen windows ensures ordered-out background windows (for example, IM
+/// apps closed to the menu bar) and off-Space windows never flash into the list
+/// before full AX enumeration completes; `CGWindowListCreateDescriptionFromArray`
+/// is queried only if a freshly probed `focus_update` window is absent from the
+/// on-screen list.
 ///
 /// Runs zero Accessibility IPC on the common case where the topmost on-screen
 /// window already matches `tracked_focused_window_id`; on a mismatch (for example,
@@ -396,12 +400,16 @@ pub fn quick_window_snapshot(
 	let mut needed_external_ids: Vec<u64> = Vec::new();
 	let mut seen_candidate_ids: HashSet<u64> = HashSet::new();
 
+	let focused_external_id = match focus_update {
+		WindowFocusUpdate::Window(wid) if wid != 0 && !self_window_ids.contains(&wid) => Some(wid),
+		_ => None,
+	};
 	let mut enqueue_external = |wid: u64| {
 		if wid != 0 && !self_window_ids.contains(&wid) && seen_candidate_ids.insert(wid) {
 			needed_external_ids.push(wid);
 		}
 	};
-	if let WindowFocusUpdate::Window(wid) = focus_update {
+	if let Some(wid) = focused_external_id {
 		enqueue_external(wid);
 	}
 	for &wid in uncached_mru_window_ids {
@@ -423,25 +431,28 @@ pub fn quick_window_snapshot(
 			key_owner,
 			key_name,
 		);
-		if !remaining.is_empty() {
-			let missing_cg_ids: Vec<CGWindowID> = remaining
-				.iter()
-				.filter_map(|&wid| CGWindowID::try_from(wid).ok())
-				.collect();
-			if let Some(desc_list) = cg_window_descriptions_for_ids(&missing_cg_ids) {
-				extract_window_meta_from_array(
-					&desc_list,
-					current_pid,
-					&mut remaining,
-					&mut external_meta,
-					key_pid,
-					key_number,
-					key_layer,
-					key_alpha,
-					key_owner,
-					key_name,
-				);
-			}
+		// Only fall back to off-screen `CGWindowListCreateDescriptionFromArray` for
+		// the live probed focused window. Leaving off-screen `uncached_mru_window_ids`
+		// un-backfilled prevents ordered-out (closed-to-tray) and off-Space windows
+		// from briefly flashing before `enumerate_windows` completes.
+		if let Some(focused_wid) = focused_external_id
+			&& remaining.contains(&focused_wid)
+			&& let Ok(cg_wid) = CGWindowID::try_from(focused_wid)
+			&& let Some(desc_list) = cg_window_descriptions_for_ids(&[cg_wid])
+		{
+			let mut focused_only = HashSet::from([focused_wid]);
+			extract_window_meta_from_array(
+				&desc_list,
+				current_pid,
+				&mut focused_only,
+				&mut external_meta,
+				key_pid,
+				key_number,
+				key_layer,
+				key_alpha,
+				key_owner,
+				key_name,
+			);
 		}
 	}
 
