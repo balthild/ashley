@@ -1,8 +1,8 @@
 import AppKit
 import AshleyBridge
 
-/// Minimal macOS menu bar extra (`NSStatusItem`) providing always-reachable
-/// access to toggle Ashley, rescan apps/windows, open Settings, or quit when
+/// Minimal macOS menu bar extra (`NSStatusItem`) providing quick access
+/// to toggle Ashley, rescan apps/windows, open Settings, or quit when
 /// running as an `LSUIElement` accessory app.
 @MainActor
 final class StatusBarController: NSObject {
@@ -64,6 +64,12 @@ final class StatusBarController: NSObject {
 
 	var statusWindow: NSWindow? {
 		statusItem.button?.window
+	}
+
+	/// Removes the status item from the system status bar.
+	func remove() {
+		statusItem.menu = nil
+		NSStatusBar.system.removeStatusItem(statusItem)
 	}
 
 	func updateHotkeyDisplay(_ hotkey: String) {

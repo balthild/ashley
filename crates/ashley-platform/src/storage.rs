@@ -264,6 +264,7 @@ mod tests {
 			show_recent_on_empty_query: false,
 			replace_system_window_switcher: true,
 			panel_input_source: Some("com.apple.keylayout.ABC".into()),
+			show_status_bar_icon: false,
 			..Config::default()
 		};
 		config.fuzzy_pinyin.zh_z = true;
@@ -283,6 +284,7 @@ mod tests {
 		assert!(legacy.show_recent_on_empty_query);
 		assert!(!legacy.replace_system_window_switcher);
 		assert_eq!(legacy.panel_input_source, None);
+		assert!(legacy.show_status_bar_icon);
 
 		// Out-of-range persisted panel widths are clamped on load.
 		fs::write(&config_path, "panel_width = 5000\n").unwrap();

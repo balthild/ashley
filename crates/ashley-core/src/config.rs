@@ -105,6 +105,8 @@ pub struct Config {
 	pub replace_system_window_switcher: bool,
 	/// Optional OS input source ID selected automatically when the launcher panel opens.
 	pub panel_input_source: Option<String>,
+	/// Whether to show Ashley's status bar / menu bar icon.
+	pub show_status_bar_icon: bool,
 	/// Whether open windows appear when the default search field is empty.
 	pub show_windows_on_empty_query: bool,
 	/// Whether recently used apps and commands appear when the default search field is empty.
@@ -141,6 +143,7 @@ impl Default for Config {
 			hotkey: "Alt+Space".into(),
 			replace_system_window_switcher: false,
 			panel_input_source: None,
+			show_status_bar_icon: true,
 			show_windows_on_empty_query: true,
 			show_recent_on_empty_query: true,
 			max_results: 20,
@@ -345,6 +348,12 @@ impl Config {
 									kind: SettingKind::Hotkey,
 									value: SettingValue::Text(self.hotkey.clone()),
 								},
+								toggle_field(
+									"general.show_status_bar_icon",
+									"Show Menu Bar Icon",
+									"Display Ashley's icon in the menu bar.",
+									self.show_status_bar_icon,
+								),
 								toggle_field(
 									"general.replace_system_window_switcher",
 									"Replace ⌘Tab Switcher",
@@ -588,6 +597,9 @@ impl Config {
 				let trimmed = v.trim();
 				self.panel_input_source = (!trimmed.is_empty()).then(|| trimmed.to_owned());
 			}
+			("general.show_status_bar_icon", SettingValue::Bool(v)) => {
+				self.show_status_bar_icon = v;
+			}
 			("general.show_windows_on_empty_query", SettingValue::Bool(v)) => {
 				self.show_windows_on_empty_query = v;
 			}
@@ -701,6 +713,7 @@ impl Config {
 				"general.hotkey"
 				| "general.replace_system_window_switcher"
 				| "general.panel_input_source"
+				| "general.show_status_bar_icon"
 				| "general.show_windows_on_empty_query"
 				| "general.show_recent_on_empty_query"
 				| "general.max_results"
@@ -1141,6 +1154,33 @@ mod tests {
 				"general.replace_system_window_switcher",
 				SettingValue::Int(1),
 			)
+			.unwrap_err();
+		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
+	}
+
+	#[test]
+	fn show_status_bar_icon_defaults_true_and_validates() {
+		let mut config = Config::default();
+		assert!(config.show_status_bar_icon);
+
+		config
+			.apply_setting("general.show_status_bar_icon", SettingValue::Bool(false))
+			.unwrap();
+		assert!(!config.show_status_bar_icon);
+
+		let schema = config.schema();
+		let field = schema
+			.groups
+			.iter()
+			.flat_map(|g| &g.sections)
+			.flat_map(|s| &s.fields)
+			.find(|f| f.key == "general.show_status_bar_icon")
+			.unwrap();
+		assert_eq!(field.kind, SettingKind::Toggle);
+		assert_eq!(field.value, SettingValue::Bool(false));
+
+		let err = config
+			.apply_setting("general.show_status_bar_icon", SettingValue::Int(0))
 			.unwrap_err();
 		assert!(matches!(err, ConfigError::TypeMismatch { .. }));
 	}

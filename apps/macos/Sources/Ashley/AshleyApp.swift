@@ -92,6 +92,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 			}
 		}
 
+		controller.onShowStatusBarIconChange = { [weak self] visible in
+			self?.updateStatusBarVisibility(visible)
+		}
+
 		controller.onQuickSwitcherSessionEnded = { [weak self] in
 			self?.cmdTabInterceptor?.endSession()
 		}
@@ -155,7 +159,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		self.cmdTabInterceptor = interceptor
 		_ = interceptor.setEnabled(controller.config.replaceSystemWindowSwitcher)
 
-		self.statusBarController = StatusBarController(controller: controller)
+		updateStatusBarVisibility(controller.config.showStatusBarIcon)
 
 		controller.bootstrapIndex()
 		controller.showPanel()
@@ -170,6 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		}
 		hotKeyManager?.unregister()
 		cmdTabInterceptor?.stop()
+		updateStatusBarVisibility(false)
 		panel?.teardown()
 		controller.completePanelHideTeardown()
 		destroySettingsWindow(refreshWindows: false)
@@ -594,6 +599,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 		}
 		DispatchQueue.main.async { [weak self] in
 			self?.updateActivationPolicy()
+		}
+	}
+
+	private func updateStatusBarVisibility(_ visible: Bool) {
+		if visible {
+			if statusBarController == nil {
+				statusBarController = StatusBarController(controller: controller)
+			}
+		} else if let existing = statusBarController {
+			existing.remove()
+			statusBarController = nil
 		}
 	}
 

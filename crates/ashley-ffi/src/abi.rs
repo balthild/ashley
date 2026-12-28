@@ -319,6 +319,8 @@ pub struct Config {
 	pub replace_system_window_switcher: bool,
 	/// Optional OS input source ID selected when the launcher panel opens.
 	pub panel_input_source: Option<String>,
+	/// Whether to show Ashley's status bar / menu bar icon.
+	pub show_status_bar_icon: bool,
 	/// Whether open windows appear when the default search field is empty.
 	pub show_windows_on_empty_query: bool,
 	/// Whether recently used apps and commands appear when the default search field is empty.
@@ -355,6 +357,7 @@ impl From<core::Config> for Config {
 			hotkey: value.hotkey,
 			replace_system_window_switcher: value.replace_system_window_switcher,
 			panel_input_source: value.panel_input_source,
+			show_status_bar_icon: value.show_status_bar_icon,
 			show_windows_on_empty_query: value.show_windows_on_empty_query,
 			show_recent_on_empty_query: value.show_recent_on_empty_query,
 			max_results: value.max_results,
@@ -379,6 +382,7 @@ impl From<Config> for core::Config {
 			hotkey: value.hotkey,
 			replace_system_window_switcher: value.replace_system_window_switcher,
 			panel_input_source: value.panel_input_source,
+			show_status_bar_icon: value.show_status_bar_icon,
 			show_windows_on_empty_query: value.show_windows_on_empty_query,
 			show_recent_on_empty_query: value.show_recent_on_empty_query,
 			max_results: value.max_results,

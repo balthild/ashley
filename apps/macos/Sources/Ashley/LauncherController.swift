@@ -240,6 +240,7 @@ final class LauncherController {
 	var onMeasuredListHeightChange: ((CGFloat, ListLayoutKey) -> Void)?
 	var onHotkeyChange: ((String) -> Void)?
 	var onReplaceWindowSwitcherChange: ((Bool) -> Void)?
+	var onShowStatusBarIconChange: ((Bool) -> Void)?
 	var onQuickSwitcherSessionEnded: (() -> Void)?
 	var onAccessibilityTrustedChanged: ((Bool) -> Void)?
 	var onFooterMenuVisibilityChange: ((Bool) -> Void)?
@@ -683,6 +684,7 @@ final class LauncherController {
 		let wasVisible = viewState.visible
 		let previousHotkey = config.hotkey
 		let previousReplaceSwitcher = config.replaceSystemWindowSwitcher
+		let previousShowStatusBarIcon = config.showStatusBarIcon
 
 		let output = session.step(event: event)
 		self.viewState = output.view
@@ -707,6 +709,9 @@ final class LauncherController {
 		}
 		if self.config.replaceSystemWindowSwitcher != previousReplaceSwitcher {
 			onReplaceWindowSwitcherChange?(self.config.replaceSystemWindowSwitcher)
+		}
+		if self.config.showStatusBarIcon != previousShowStatusBarIcon {
+			onShowStatusBarIconChange?(self.config.showStatusBarIcon)
 		}
 
 		for effect in output.effects {
