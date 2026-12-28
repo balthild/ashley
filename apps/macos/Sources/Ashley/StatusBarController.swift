@@ -35,7 +35,7 @@ final class StatusBarController: NSObject {
 		let refreshItem = NSMenuItem(
 			title: "Refresh Index",
 			action: #selector(handleRefresh),
-			keyEquivalent: "r"
+			keyEquivalent: ""
 		)
 		refreshItem.target = self
 		menu.addItem(refreshItem)
