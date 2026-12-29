@@ -270,6 +270,19 @@ impl LauncherState {
 		}
 	}
 
+	/// Updates locale-sensitive built-in command aliases to match the OS preferred
+	/// language list (for example, macOS `CFLocaleCopyPreferredLanguages`).
+	pub fn set_preferred_languages<S: AsRef<str>>(&mut self, preferred_languages: &[S]) {
+		self
+			.index
+			.set_commands(crate::index::default_commands_for_languages(
+				preferred_languages,
+			));
+		if self.visible {
+			self.recompute_entries(self.last_now_secs);
+		}
+	}
+
 	/// Returns the currently tracked focused OS window identifier, if any.
 	pub fn focused_window_id(&self) -> Option<u64> {
 		self.index.focused_window_id()
@@ -4251,14 +4264,22 @@ mod tests {
 		assert_eq!(view.results[0].title, "Eject All Disks");
 		assert_eq!(view.results[0].badge.as_deref(), Some("Command"));
 
-		// Match by Chinese alias.
-		let (zh_view, _) = state.step(InputEvent::QueryChanged {
+		// Without Chinese in preferred languages, Simplified Chinese aliases are not attached.
+		let (en_only_zh_query, _) = state.step(InputEvent::QueryChanged {
 			text: "tanchu".into(),
 			now_secs: 102,
 		});
+		assert!(en_only_zh_query.results.is_empty());
+
+		// Enabling Simplified Chinese exposes Simplified Chinese aliases (and excludes Traditional).
+		state.set_preferred_languages(&["zh-Hans-US", "en-US"]);
+		let (zh_view, _) = state.step(InputEvent::QueryChanged {
+			text: "tanchu".into(),
+			now_secs: 103,
+		});
 		assert_eq!(zh_view.results[0].id, "cmd:eject-all-disks");
 
-		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 103 });
+		let (view, effects) = state.step(InputEvent::Confirm { now_secs: 104 });
 		assert!(!view.visible);
 		assert_eq!(
 			effects,

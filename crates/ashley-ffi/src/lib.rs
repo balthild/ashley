@@ -89,6 +89,7 @@ impl LauncherSession {
 		});
 
 		let mut state = LauncherState::with_persisted(config, frecency, history);
+		state.set_preferred_languages(&ashley_platform::system_preferred_languages());
 		if let Ok(Some(rates)) = storage::load_exchange_rates() {
 			state.set_exchange_rates(rates);
 		}

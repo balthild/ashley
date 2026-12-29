@@ -213,16 +213,18 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   without alias badges. Bundle inspection supports standard deep bundles (`Contents/Info.plist`),
   Apple Silicon wrapped iOS/iPadOS bundles (`WrappedBundle/Info.plist`), and shallow root bundles
   (`Info.plist` at the bundle root).
-- **Bilingual app naming**: Localization reads `Info.plist`, binary `InfoPlist.loctable`, and
+- **Locale-aware app naming**: Localization reads `Info.plist`, binary `InfoPlist.loctable`, and
   `<locale>.lproj/InfoPlist.strings` (binary/XML plists or UTF-16/UTF-8 `.strings`) across
-  `CFLocaleCopyPreferredLanguages` plus English and Chinese locales. Primary `title` resolves from
-  explicit `loctable` / `.strings` entries matching the user's preferred languages, respects
+  `CFLocaleCopyPreferredLanguages` plus an English baseline. Primary `title` resolves from explicit
+  `loctable` / `.strings` entries matching the user's preferred languages, respects
   `CFBundleDevelopmentRegion` when base localizations are omitted, and otherwise falls back to the
   `.app` filename stem (or English localized name) rather than raw `Info.plist` short names such as
-  VS Code's `Code`. `subtitle` carries the English name only when it differs from `title`, while all
-  distinct bundle names and curated `CFBundleIdentifier` aliases (historical renames such as `System
-  Preferences` / `iTunes` and cross-platform terms such as `Task Manager` / `Notepad`) remain
-  searchable without ingesting noisy Spotlight `MDItemKeywords`.
+  VS Code's `Code`. `subtitle` carries the English name only when it differs from `title`, while
+  aliases collect at most one best-matching bundle localization per preferred language (avoiding
+  cross-script leakage such as `zh-Hant` terms on a `zh-Hans` system) alongside script-filtered
+  curated `CFBundleIdentifier` aliases (historical renames such as `System Preferences` / `iTunes`
+  and cross-platform terms such as `Task Manager` / `Notepad`) without ingesting noisy Spotlight
+  `MDItemKeywords`.
 - **Live application directory watching**: `ashley-platform::macos::app_watcher::AppWatcher`
   monitors `watched_app_roots()` (`/Applications`, `/System/Applications`,
   `/System/Library/CoreServices/Applications`, `~/Applications` even before it exists, and resolved
@@ -263,11 +265,12 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   (`allowsXAppleSystemPreferencesURLScheme`) under `/System/Library/ExtensionKit/Extensions` and
   `System Settings.app/Contents/PlugIns` (skipping internal `FollowUpSettingsExtension` and
   `HeadphoneSettings`), plus third-party `.prefPane` bundles in `/Library/PreferencePanes` and
-  `~/Library/PreferencePanes`. Extracts English titles and Chinese aliases from `InfoPlist.loctable`
-  and `Localizable.loctable` (`alt_name`, polymorphic `representations` sidebar keys, and
-  `GeneralSettings.appex` `hosted_bundles`) with ASCII hyphen/whitespace normalization, augments
-  them with curated aliases and deep anchors (Privacy & Security, Network, Keyboard, Desktop & Dock,
-  Sharing), and opens panes via `Effect::OpenUrl`
+  `~/Library/PreferencePanes`. Extracts English titles and per-preferred-language aliases from
+  `InfoPlist.loctable`, `.lproj/InfoPlist.strings`, and `Localizable.loctable` (`alt_name`,
+  polymorphic `representations` sidebar keys, and `GeneralSettings.appex` `hosted_bundles`) via the
+  shared `LocaleQuery` with ASCII hyphen/whitespace normalization, augments them with
+  script-filtered curated aliases and deep anchors (Privacy & Security, Network, Keyboard, Desktop &
+  Dock, Sharing), and opens panes via `Effect::OpenUrl`
   (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or `Effect::OpenFile`.
 
 ### Window Enumeration, Focus MRU, and Activation

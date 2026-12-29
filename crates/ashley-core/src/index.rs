@@ -13,6 +13,7 @@ use ashley_match::{
 use serde::{Deserialize, Serialize};
 
 use crate::event::WindowFocusUpdate;
+use crate::locale::{AliasLanguages, LocalizedAliases};
 
 /// Category of an indexed launcher item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1342,15 +1343,54 @@ fn kind_tie_priority(kind: ItemKind) -> u8 {
 	}
 }
 
-/// Built-in commands always available in the default launcher mode.
+/// Built-in commands always available in the default launcher mode, using
+/// English baseline aliases until OS preferred languages are supplied.
 pub fn default_commands() -> Vec<IndexRecord> {
+	default_commands_for_alias_languages(AliasLanguages::default())
+}
+
+/// Built-in commands with curated aliases filtered for the given OS preferred
+/// languages.
+pub fn default_commands_for_languages<S: AsRef<str>>(
+	preferred_languages: &[S],
+) -> Vec<IndexRecord> {
+	default_commands_for_alias_languages(AliasLanguages::from_preferred_languages(
+		preferred_languages,
+	))
+}
+
+fn default_commands_for_alias_languages(langs: AliasLanguages) -> Vec<IndexRecord> {
+	const OPEN_SETTINGS_ALIASES: LocalizedAliases = LocalizedAliases {
+		en: &["Preferences"],
+		zh_hans: &["设置", "偏好设置"],
+		zh_hant: &["設定", "偏好設定"],
+	};
+	const REFRESH_INDEX_ALIASES: LocalizedAliases = LocalizedAliases {
+		en: &[],
+		zh_hans: &["刷新索引", "重新扫描"],
+		zh_hant: &["重新整理索引", "重新掃描"],
+	};
+	const EJECT_ALL_DISKS_ALIASES: LocalizedAliases = LocalizedAliases {
+		en: &["Unmount All Disks"],
+		zh_hans: &[
+			"弹出所有磁盘",
+			"弹出全部磁盘",
+			"推出所有磁盘",
+			"卸载所有磁盘",
+		],
+		zh_hant: &["退出所有磁碟", "退出全部磁碟", "卸載所有磁碟"],
+	};
+
 	vec![
 		IndexRecord {
 			id: "cmd:open-settings".into(),
 			kind: ItemKind::Command,
 			title: "Ashley Settings".into(),
 			subtitle: Some("Configure hotkeys, appearance, and search paths".into()),
-			aliases: vec!["设置".into(), "偏好设置".into(), "Preferences".into()],
+			aliases: OPEN_SETTINGS_ALIASES
+				.iter_for(langs)
+				.map(str::to_owned)
+				.collect(),
 			icon_key: "symbol:gearshape".into(),
 			payload: ItemPayload::Command {
 				command_id: "open_settings".into(),
@@ -1361,7 +1401,10 @@ pub fn default_commands() -> Vec<IndexRecord> {
 			kind: ItemKind::Command,
 			title: "Refresh Index".into(),
 			subtitle: Some("Rescan installed applications, system settings, and open windows".into()),
-			aliases: vec!["刷新索引".into(), "重新扫描".into()],
+			aliases: REFRESH_INDEX_ALIASES
+				.iter_for(langs)
+				.map(str::to_owned)
+				.collect(),
 			icon_key: "symbol:arrow.clockwise".into(),
 			payload: ItemPayload::Command {
 				command_id: "refresh_index".into(),
@@ -1372,13 +1415,10 @@ pub fn default_commands() -> Vec<IndexRecord> {
 			kind: ItemKind::Command,
 			title: "Eject All Disks".into(),
 			subtitle: Some("Eject all external drives, USB disks, and disk images".into()),
-			aliases: vec![
-				"弹出所有磁盘".into(),
-				"弹出全部磁盘".into(),
-				"推出所有磁盘".into(),
-				"卸载所有磁盘".into(),
-				"Unmount All Disks".into(),
-			],
+			aliases: EJECT_ALL_DISKS_ALIASES
+				.iter_for(langs)
+				.map(str::to_owned)
+				.collect(),
 			icon_key: "symbol:eject".into(),
 			payload: ItemPayload::Command {
 				command_id: "eject_all_disks".into(),
@@ -2329,5 +2369,22 @@ mod tests {
 		assert_eq!(win_queries, MAX_WINDOW_FRECENCY_ITEMS);
 		assert!(frec.get("win:9999").is_some());
 		assert!(frec.get("app:keep").is_some());
+	}
+
+	#[test]
+	fn filters_default_command_aliases_by_preferred_languages() {
+		let en = default_commands_for_languages(&["en-US"]);
+		let en_settings = en.iter().find(|r| r.id == "cmd:open-settings").unwrap();
+		assert_eq!(en_settings.aliases, vec!["Preferences"]);
+
+		let hans = default_commands_for_languages(&["zh-Hans-US", "en-US"]);
+		let hans_settings = hans.iter().find(|r| r.id == "cmd:open-settings").unwrap();
+		assert!(hans_settings.aliases.iter().any(|a| a == "偏好设置"));
+		assert!(!hans_settings.aliases.iter().any(|a| a == "偏好設定"));
+
+		let hant = default_commands_for_languages(&["zh-Hant-TW", "en-US"]);
+		let hant_settings = hant.iter().find(|r| r.id == "cmd:open-settings").unwrap();
+		assert!(hant_settings.aliases.iter().any(|a| a == "偏好設定"));
+		assert!(!hant_settings.aliases.iter().any(|a| a == "偏好设置"));
 	}
 }

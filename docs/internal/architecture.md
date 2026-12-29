@@ -166,8 +166,11 @@ ashley-store ───────────┘
 Existing launchers often fail bilingual users in two ways: they drop localized application names,
 and they feed flattened pinyin strings into generic fuzzy matchers.
 
-- **Bilingual alias records**: Platform discovery extracts distinct localized names across English
-  and Chinese locales and stores them as aliases on a single record.
+- **Locale-aware alias records**: Platform discovery extracts distinct localized names across the
+  user's OS preferred languages plus English (at most one best-matching localization per preferred
+  language, keeping Simplified, Traditional, and regional variants separate unless explicitly
+  configured) and filters curated aliases for apps, system settings, disks, and built-in commands
+  through `ashley-core::AliasLanguages`.
 - **Syllable-graph polyphone matching**: Inspired by PinIn's element graph, `ashley-match` compiles
   each candidate character once into a syllable graph carrying deduplicated `(full, initial, final)`
   readings from `pinyin` (`plain` + `heteronym`), `ü`/`v` variants, and high-frequency polyphone

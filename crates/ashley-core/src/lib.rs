@@ -13,6 +13,7 @@ pub mod effect;
 pub mod event;
 pub mod history;
 pub mod index;
+pub mod locale;
 pub mod mode;
 pub mod state;
 pub mod view;
@@ -34,6 +35,7 @@ pub use index::{
 	EmptyQueryOptions, FrecencyEntry, FrecencyEvent, FrecencyStore, IndexRecord, ItemKind,
 	ItemPayload, SearchHit, SearchIndex,
 };
+pub use locale::{AliasLanguages, LocalizedAliases};
 pub use mode::{ModeId, ModeSpec};
 pub use state::LauncherState;
 pub use view::{

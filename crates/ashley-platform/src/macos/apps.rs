@@ -14,7 +14,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
-use ashley_core::{IndexRecord, ItemKind, ItemPayload};
+use ashley_core::{AliasLanguages, IndexRecord, ItemKind, ItemPayload, LocalizedAliases};
 use objc2_core_foundation::{
 	CFBoolean, CFIndex, CFLocale, CFRetained, CFString, CFType, CFURL,
 	CFURLBookmarkResolutionOptions, CFURLPathStyle, kCFURLIsAliasFileKey,
@@ -42,74 +42,179 @@ pub(crate) const CORESERVICES_APPS_DIR: &str = "/System/Library/CoreServices/App
 /// Keyed by `CFBundleIdentifier` instead of ingesting raw `MDItemKeywords`,
 /// because Apple's Spotlight keywords include overly broad terms (such as
 /// `games` or `设置`) that would hijack unrelated launcher queries.
-const CURATED_APP_ALIASES: &[(&str, &[&str])] = &[
+const CURATED_APP_ALIASES: &[(&str, LocalizedAliases)] = &[
 	(
 		"com.apple.systempreferences",
-		&[
-			"System Preferences",
-			"Preferences",
-			"系统偏好设置",
-			"系統偏好設定",
-		],
+		LocalizedAliases {
+			en: &["System Preferences", "Preferences"],
+			zh_hans: &["系统偏好设置"],
+			zh_hant: &["系統偏好設定"],
+		},
 	),
-	("com.apple.ActivityMonitor", &["Task Manager", "任务管理器"]),
-	("com.apple.AddressBook", &["Address Book", "地址簿"]),
-	("com.apple.iCal", &["iCal"]),
-	("com.apple.MobileSMS", &["iMessage", "iChat", "短信"]),
-	("com.apple.Music", &["Apple Music", "iTunes"]),
-	("com.apple.iBooksX", &["Apple Books", "iBooks"]),
-	("com.apple.TV", &["Apple TV", "电视"]),
-	("com.apple.AppStore", &["Mac App Store", "MAS", "应用商店"]),
-	("com.apple.screenshot.launcher", &["Grab", "截图"]),
-	("com.apple.Passwords", &["Keychain", "钥匙串"]),
+	(
+		"com.apple.ActivityMonitor",
+		LocalizedAliases {
+			en: &["Task Manager"],
+			zh_hans: &["任务管理器"],
+			zh_hant: &["工作管理員"],
+		},
+	),
+	(
+		"com.apple.AddressBook",
+		LocalizedAliases {
+			en: &["Address Book"],
+			zh_hans: &["地址簿"],
+			zh_hant: &["通訊錄", "地址簿"],
+		},
+	),
+	(
+		"com.apple.iCal",
+		LocalizedAliases {
+			en: &["iCal"],
+			zh_hans: &[],
+			zh_hant: &[],
+		},
+	),
+	(
+		"com.apple.MobileSMS",
+		LocalizedAliases {
+			en: &["iMessage", "iChat"],
+			zh_hans: &["短信"],
+			zh_hant: &["簡訊"],
+		},
+	),
+	(
+		"com.apple.Music",
+		LocalizedAliases {
+			en: &["Apple Music", "iTunes"],
+			zh_hans: &[],
+			zh_hant: &[],
+		},
+	),
+	(
+		"com.apple.iBooksX",
+		LocalizedAliases {
+			en: &["Apple Books", "iBooks"],
+			zh_hans: &[],
+			zh_hant: &[],
+		},
+	),
+	(
+		"com.apple.TV",
+		LocalizedAliases {
+			en: &["Apple TV"],
+			zh_hans: &["电视"],
+			zh_hant: &["電視"],
+		},
+	),
+	(
+		"com.apple.AppStore",
+		LocalizedAliases {
+			en: &["Mac App Store", "MAS"],
+			zh_hans: &["应用商店"],
+			zh_hant: &["應用程式商店"],
+		},
+	),
+	(
+		"com.apple.screenshot.launcher",
+		LocalizedAliases {
+			en: &["Grab"],
+			zh_hans: &["截图"],
+			zh_hant: &["截圖", "螢幕截圖"],
+		},
+	),
+	(
+		"com.apple.Passwords",
+		LocalizedAliases {
+			en: &["Keychain"],
+			zh_hans: &["钥匙串"],
+			zh_hant: &["鑰匙圈"],
+		},
+	),
 	(
 		"com.apple.finder",
-		&["Explorer", "File Manager", "文件管理器", "资源管理器"],
+		LocalizedAliases {
+			en: &["Explorer", "File Manager"],
+			zh_hans: &["文件管理器", "资源管理器"],
+			zh_hant: &["檔案管理員", "檔案總管"],
+		},
 	),
-	("com.apple.TextEdit", &["Notepad", "记事本"]),
-	("com.apple.DigitalColorMeter", &["Color Picker", "取色器"]),
-	("com.apple.VoiceMemos", &["Recorder", "录音", "录音机"]),
-	("com.apple.Stickies", &["Sticky Notes", "便签", "便利贴"]),
-	("com.apple.Notes", &["笔记"]),
-	("com.apple.FontBook", &["Fonts", "字体"]),
-	("com.apple.SystemProfiler", &["System Report", "系统报告"]),
-	("com.apple.PhotoBooth", &["Camera", "相机"]),
+	(
+		"com.apple.TextEdit",
+		LocalizedAliases {
+			en: &["Notepad"],
+			zh_hans: &["记事本"],
+			zh_hant: &["記事本"],
+		},
+	),
+	(
+		"com.apple.DigitalColorMeter",
+		LocalizedAliases {
+			en: &["Color Picker"],
+			zh_hans: &["取色器"],
+			zh_hant: &["滴管工具", "取色器"],
+		},
+	),
+	(
+		"com.apple.VoiceMemos",
+		LocalizedAliases {
+			en: &["Recorder"],
+			zh_hans: &["录音", "录音机"],
+			zh_hant: &["錄音", "錄音機"],
+		},
+	),
+	(
+		"com.apple.Stickies",
+		LocalizedAliases {
+			en: &["Sticky Notes"],
+			zh_hans: &["便签", "便利贴"],
+			zh_hant: &["便條紙", "便利貼"],
+		},
+	),
+	(
+		"com.apple.Notes",
+		LocalizedAliases {
+			en: &[],
+			zh_hans: &["笔记"],
+			zh_hant: &["筆記"],
+		},
+	),
+	(
+		"com.apple.FontBook",
+		LocalizedAliases {
+			en: &["Fonts"],
+			zh_hans: &["字体"],
+			zh_hant: &["字體"],
+		},
+	),
+	(
+		"com.apple.SystemProfiler",
+		LocalizedAliases {
+			en: &["System Report"],
+			zh_hans: &["系统报告"],
+			zh_hant: &["系統報告"],
+		},
+	),
+	(
+		"com.apple.PhotoBooth",
+		LocalizedAliases {
+			en: &["Camera"],
+			zh_hans: &["相机"],
+			zh_hant: &["相機"],
+		},
+	),
 ];
 
-fn curated_app_aliases(bundle_id: &str) -> &'static [&'static str] {
+fn curated_app_aliases(bundle_id: &str) -> LocalizedAliases {
 	CURATED_APP_ALIASES
 		.iter()
 		.find(|(id, _)| id.eq_ignore_ascii_case(bundle_id))
-		.map_or(&[], |(_, aliases)| *aliases)
+		.map_or(LocalizedAliases::default(), |(_, aliases)| *aliases)
 }
 
-/// Preferred locales inspected for bilingual application and settings names.
-pub(crate) const LOCALES: &[&str] = &[
-	"en", "en_US", "Base", "zh_CN", "zh-Hans", "zh_TW", "zh-Hant", "zh_HK",
-];
-
-/// English locale keys ordered by priority when resolving an app's English display name.
-const ENGLISH_LOCALES: &[&str] = &[
+/// English locale keys ordered by priority when resolving an English display name.
+pub(crate) const ENGLISH_LOCALES: &[&str] = &[
 	"en", "en_US", "en-US", "English", "en_GB", "en-GB", "en_AU", "en-AU", "Base",
-];
-
-/// Chinese locale keys collected so bilingual search aliases stay complete across variants.
-const CHINESE_LOCALES: &[&str] = &[
-	"zh-Hans",
-	"zh_CN",
-	"zh-CN",
-	"zh-Hans-CN",
-	"zh_Hans",
-	"zh",
-	"Chinese",
-	"zh-Hant",
-	"zh_TW",
-	"zh-TW",
-	"zh-Hant-TW",
-	"zh_HK",
-	"zh-HK",
-	"zh-Hant-HK",
-	"zh_Hant",
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -268,25 +373,55 @@ struct ScanOptions {
 	scan_nested: bool,
 }
 
-struct LocaleQuery {
+/// Precomputed locale candidate chains derived from OS preferred languages plus
+/// the English baseline, shared across `.app` and System Settings discovery.
+pub(crate) struct LocaleQuery {
+	/// Ordered normalized-key fallback chains, one per preferred language.
+	pub(crate) language_chains: Vec<Vec<String>>,
 	/// `(locale, normalized_key)` pairs ordered by resolution priority.
-	locales: Vec<(String, String)>,
-	wanted_keys: HashSet<String>,
+	pub(crate) locales: Vec<(String, String)>,
+	pub(crate) wanted_keys: HashSet<String>,
+	pub(crate) alias_languages: AliasLanguages,
 }
 
 impl LocaleQuery {
-	fn new(preferred_languages: &[String]) -> Self {
-		let locales: Vec<(String, String)> = build_query_locales(preferred_languages)
-			.into_iter()
-			.map(|locale| {
-				let key = normalize_locale_key(&locale);
-				(locale, key)
-			})
-			.collect();
-		let wanted_keys: HashSet<String> = locales.iter().map(|(_, key)| key.clone()).collect();
+	pub(crate) fn new(preferred_languages: &[String]) -> Self {
+		let mut language_chains = Vec::with_capacity(preferred_languages.len());
+		let mut locales = Vec::new();
+		let mut seen_locales = HashSet::new();
+		let mut wanted_keys = HashSet::new();
+
+		let mut push_locale = |loc: String| {
+			let key = normalize_locale_key(&loc);
+			wanted_keys.insert(key.clone());
+			if seen_locales.insert(loc.clone()) {
+				locales.push((loc, key));
+			}
+		};
+
+		for lang in preferred_languages {
+			let mut chain = Vec::new();
+			for candidate in locale_candidates_for_language(lang) {
+				let key = normalize_locale_key(&candidate);
+				if !chain.iter().any(|existing| existing == &key) {
+					chain.push(key);
+				}
+				push_locale(candidate);
+			}
+			if !chain.is_empty() {
+				language_chains.push(chain);
+			}
+		}
+
+		for &loc in ENGLISH_LOCALES {
+			push_locale(loc.to_owned());
+		}
+
 		Self {
+			language_chains,
 			locales,
 			wanted_keys,
+			alias_languages: AliasLanguages::from_preferred_languages(preferred_languages),
 		}
 	}
 }
@@ -634,18 +769,25 @@ fn inspect_app_bundle_with_locale_query(
 		push_alias(name);
 	}
 	push_alias(&stem);
-	for (_, key) in &locale_query.locales {
-		if let Some(entry) = localized_entries.get(key) {
-			if let Some(name) = &entry.display_name {
-				push_alias(name);
-			}
-			if let Some(name) = &entry.bundle_name {
-				push_alias(name);
+	// Collect at most one best-matching localization per preferred language so
+	// fallback chains (such as `zh-Hant-TW` -> `zh-HK`) do not mix regional terms.
+	for chain in &locale_query.language_chains {
+		for key in chain {
+			if let Some(entry) = localized_entries.get(key)
+				&& (entry.display_name.is_some() || entry.bundle_name.is_some())
+			{
+				if let Some(name) = &entry.display_name {
+					push_alias(name);
+				}
+				if let Some(name) = &entry.bundle_name {
+					push_alias(name);
+				}
+				break;
 			}
 		}
 	}
 	if let Some(bid) = &bundle_id {
-		for &alias in curated_app_aliases(bid) {
+		for alias in curated_app_aliases(bid).iter_for(locale_query.alias_languages) {
 			push_alias(alias);
 		}
 	}
@@ -671,7 +813,7 @@ fn inspect_app_bundle_with_locale_query(
 }
 
 /// Reads the user's ordered system preferred languages via `CFLocaleCopyPreferredLanguages`.
-fn system_preferred_languages() -> Vec<String> {
+pub(crate) fn system_preferred_languages() -> Vec<String> {
 	let Some(langs) = CFLocale::preferred_languages() else {
 		return Vec::new();
 	};
@@ -734,32 +876,8 @@ fn resolve_english_name(localized_entries: &HashMap<String, LocalizedEntry>) -> 
 	None
 }
 
-fn build_query_locales(preferred_languages: &[String]) -> Vec<String> {
-	let mut locales = Vec::new();
-	let mut seen = HashSet::new();
-	let mut push = |loc: String| {
-		if seen.insert(loc.clone()) {
-			locales.push(loc);
-		}
-	};
-
-	for lang in preferred_languages {
-		for candidate in locale_candidates_for_language(lang) {
-			push(candidate);
-		}
-	}
-	for &loc in ENGLISH_LOCALES {
-		push(loc.to_owned());
-	}
-	for &loc in CHINESE_LOCALES {
-		push(loc.to_owned());
-	}
-
-	locales
-}
-
 /// Normalizes a locale identifier to lowercase with `-` separators for map lookups.
-fn normalize_locale_key(locale: &str) -> String {
+pub(crate) fn normalize_locale_key(locale: &str) -> String {
 	locale.trim().replace('_', "-").to_ascii_lowercase()
 }
 
@@ -1031,7 +1149,7 @@ fn collect_localized_entries(
 	out
 }
 
-fn strip_lproj_suffix(name: &str) -> Option<&str> {
+pub(crate) fn strip_lproj_suffix(name: &str) -> Option<&str> {
 	let bytes = name.as_bytes();
 	if bytes.len() > 6 && bytes[bytes.len() - 6..].eq_ignore_ascii_case(b".lproj") {
 		Some(&name[..name.len() - 6])
@@ -1253,6 +1371,7 @@ mod tests {
 		let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
 		let zh_hant = vec!["zh-Hant-TW".to_owned(), "en-US".to_owned()];
 		let en_first = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
+		let en_only = vec!["en-US".to_owned()];
 
 		let calc = Path::new("/System/Applications/Calculator.app");
 		if calc.is_dir() {
@@ -1265,11 +1384,21 @@ mod tests {
 				"expected English alias Calculator in {:?}",
 				zh_record.aliases
 			);
+			assert!(
+				!zh_record.aliases.iter().any(|a| a == "計算機"),
+				"did not expect Traditional Chinese alias 計算機 in {:?}",
+				zh_record.aliases
+			);
 
 			let tw_record = inspect_app_bundle_for_languages(calc, &zh_hant, false)
 				.expect("Calculator.app should parse");
 			assert_eq!(tw_record.title, "計算機");
 			assert_eq!(tw_record.subtitle.as_deref(), Some("Calculator"));
+			assert!(
+				!tw_record.aliases.iter().any(|a| a == "计算器"),
+				"did not expect Simplified Chinese alias 计算器 in {:?}",
+				tw_record.aliases
+			);
 
 			// When English is preferred first, Calculator omits `en` from its loctable
 			// and must resolve via `CFBundleDevelopmentRegion` rather than falling through to zh.
@@ -1282,6 +1411,17 @@ mod tests {
 				"expected Chinese alias 计算器 in {:?}",
 				en_record.aliases
 			);
+			assert!(
+				!en_record.aliases.iter().any(|a| a == "計算機"),
+				"did not expect Traditional Chinese alias 計算機 in {:?}",
+				en_record.aliases
+			);
+
+			let en_only_record = inspect_app_bundle_for_languages(calc, &en_only, false)
+				.expect("Calculator.app should parse");
+			assert_eq!(en_only_record.title, "Calculator");
+			assert!(!en_only_record.aliases.iter().any(|a| a == "计算器"));
+			assert!(!en_only_record.aliases.iter().any(|a| a == "計算機"));
 		}
 
 		let finder = Path::new("/System/Library/CoreServices/Finder.app");
@@ -1323,6 +1463,17 @@ mod tests {
 					record.aliases
 				);
 			}
+			assert!(
+				!record.aliases.iter().any(|a| a == "系統偏好設定"),
+				"did not expect Traditional Chinese curated alias in {:?}",
+				record.aliases
+			);
+
+			let en_only_record = inspect_app_bundle_for_languages(sys_settings, &en_only, false)
+				.expect("System Settings.app should parse");
+			assert!(en_only_record.aliases.iter().any(|a| a == "Preferences"));
+			assert!(!en_only_record.aliases.iter().any(|a| a == "系统偏好设置"));
+			assert!(!en_only_record.aliases.iter().any(|a| a == "系統偏好設定"));
 		}
 	}
 
@@ -1338,25 +1489,54 @@ mod tests {
 		let (root, bundle) = make_temp_bundle(
 			"System Settings",
 			info,
-			&[("zh-Hans", "\"CFBundleDisplayName\" = \"系统设置\";")],
+			&[
+				("zh-Hans", "\"CFBundleDisplayName\" = \"系统设置\";"),
+				("zh-Hant", "\"CFBundleDisplayName\" = \"系統設定\";"),
+			],
 		);
-		let en_first = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
-
-		let record = inspect_app_bundle_for_languages(&bundle, &en_first, false)
+		let en_hans = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
+		let hans_record = inspect_app_bundle_for_languages(&bundle, &en_hans, false)
 			.expect("System Settings should parse");
-		assert_eq!(record.title, "System Settings");
+		assert_eq!(hans_record.title, "System Settings");
 		for expected in [
 			"System Preferences",
 			"Preferences",
+			"系统设置",
 			"系统偏好设置",
+		] {
+			assert!(
+				hans_record.aliases.iter().any(|a| a == expected),
+				"expected alias {expected:?} in {:?}",
+				hans_record.aliases
+			);
+		}
+		assert!(!hans_record.aliases.iter().any(|a| a == "系統設定"));
+		assert!(!hans_record.aliases.iter().any(|a| a == "系統偏好設定"));
+
+		let en_hant = vec!["en-US".to_owned(), "zh-Hant-TW".to_owned()];
+		let hant_record = inspect_app_bundle_for_languages(&bundle, &en_hant, false)
+			.expect("System Settings should parse");
+		for expected in [
+			"System Preferences",
+			"Preferences",
+			"系統設定",
 			"系統偏好設定",
 		] {
 			assert!(
-				record.aliases.iter().any(|a| a == expected),
+				hant_record.aliases.iter().any(|a| a == expected),
 				"expected alias {expected:?} in {:?}",
-				record.aliases
+				hant_record.aliases
 			);
 		}
+		assert!(!hant_record.aliases.iter().any(|a| a == "系统设置"));
+		assert!(!hant_record.aliases.iter().any(|a| a == "系统偏好设置"));
+
+		let en_only = vec!["en-US".to_owned()];
+		let en_record = inspect_app_bundle_for_languages(&bundle, &en_only, false)
+			.expect("System Settings should parse");
+		assert!(en_record.aliases.iter().any(|a| a == "System Preferences"));
+		assert!(!en_record.aliases.iter().any(|a| a == "系统偏好设置"));
+		assert!(!en_record.aliases.iter().any(|a| a == "系統偏好設定"));
 
 		let _ = fs::remove_dir_all(root);
 	}
@@ -1428,7 +1608,21 @@ mod tests {
 		assert_eq!(zh_record.title, "鸣潮");
 		assert_eq!(zh_record.subtitle.as_deref(), Some("Wuthering Waves"));
 		assert!(zh_record.aliases.iter().any(|a| a == "Wuthering Waves"));
-		assert!(zh_record.aliases.iter().any(|a| a == "鳴潮"));
+		assert!(
+			!zh_record.aliases.iter().any(|a| a == "鳴潮"),
+			"did not expect zh-Hant alias under zh-Hans: {:?}",
+			zh_record.aliases
+		);
+
+		let zh_both = vec![
+			"zh-Hans-CN".to_owned(),
+			"zh-Hant-TW".to_owned(),
+			"en-US".to_owned(),
+		];
+		let both_record =
+			inspect_app_bundle_for_languages(&bundle, &zh_both, false).expect("bundle should parse");
+		assert_eq!(both_record.title, "鸣潮");
+		assert!(both_record.aliases.iter().any(|a| a == "鳴潮"));
 
 		let en_first = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
 		let en_record =
@@ -1436,6 +1630,7 @@ mod tests {
 		assert_eq!(en_record.title, "Wuthering Waves");
 		assert_eq!(en_record.subtitle, None);
 		assert!(en_record.aliases.iter().any(|a| a == "鸣潮"));
+		assert!(!en_record.aliases.iter().any(|a| a == "鳴潮"));
 
 		let _ = fs::remove_dir_all(root);
 	}

@@ -197,6 +197,7 @@ impl TuiLauncher {
 			Arc::new(FileIndexService::new(dir.to_path_buf(), idx_cfg))
 		});
 		let mut state = LauncherState::with_persisted(cfg, frecency, history);
+		state.set_preferred_languages(&ashley_platform::system_preferred_languages());
 		if let Some(rates) = rates {
 			state.set_exchange_rates(rates);
 		}

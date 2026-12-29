@@ -18,8 +18,10 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::ptr::{self, NonNull};
 
-use ashley_core::{IndexRecord, ItemKind, ItemPayload};
+use ashley_core::{AliasLanguages, IndexRecord, ItemKind, ItemPayload, LocalizedAliases};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType};
+
+use crate::macos::apps::system_preferred_languages;
 
 const MNT_LOCAL_FLAG: u32 = libc::MNT_LOCAL as u32;
 const MNT_DONTBROWSE_FLAG: u32 = libc::MNT_DONTBROWSE as u32;
@@ -145,6 +147,7 @@ pub fn enumerate_ejectable_disks() -> Vec<IndexRecord> {
 		return Vec::new();
 	};
 
+	let alias_languages = AliasLanguages::from_preferred_languages(&system_preferred_languages());
 	let mut records = Vec::new();
 	let mut seen_mounts = HashSet::new();
 
@@ -194,7 +197,7 @@ pub fn enumerate_ejectable_disks() -> Vec<IndexRecord> {
 		};
 
 		let subtitle = build_disk_subtitle(kind, size_bytes, &fs.mount_point);
-		let aliases = build_disk_aliases(&title, kind, &props, bsd_name);
+		let aliases = build_disk_aliases(&title, kind, &props, bsd_name, alias_languages);
 
 		records.push(IndexRecord {
 			id: format!("disk:{}", fs.mount_point),
@@ -548,6 +551,7 @@ fn build_disk_aliases(
 	kind: DiskKind,
 	props: &DiskProperties,
 	bsd_name: &str,
+	alias_languages: AliasLanguages,
 ) -> Vec<String> {
 	let mut aliases = Vec::new();
 	let mut push_unique = |candidate: &str| {
@@ -563,20 +567,34 @@ fn build_disk_aliases(
 		}
 	};
 
-	let kind_aliases: &[&str] = match kind {
-		DiskKind::DiskImage => &["Disk Image", "磁盘镜像", "虚拟磁盘", "镜像", "dmg"],
-		DiskKind::SdCard => &["SD Card", "SD卡", "存储卡", "记忆卡"],
-		DiskKind::UsbDrive => &["USB", "USB Drive", "U盘", "优盘", "闪存盘", "可移除磁盘"],
-		DiskKind::ExternalDrive => &[
-			"External Drive",
-			"External Disk",
-			"外置硬盘",
-			"移动硬盘",
-			"外部磁盘",
-		],
-		DiskKind::RemovableDrive => &["Removable Disk", "可移除磁盘"],
+	let kind_aliases = match kind {
+		DiskKind::DiskImage => LocalizedAliases {
+			en: &["Disk Image", "dmg"],
+			zh_hans: &["磁盘镜像", "虚拟磁盘", "镜像"],
+			zh_hant: &["磁碟映像檔", "磁碟映像", "虛擬磁碟", "映像檔"],
+		},
+		DiskKind::SdCard => LocalizedAliases {
+			en: &["SD Card"],
+			zh_hans: &["SD卡", "存储卡", "记忆卡"],
+			zh_hant: &["SD卡", "記憶卡", "儲存卡"],
+		},
+		DiskKind::UsbDrive => LocalizedAliases {
+			en: &["USB", "USB Drive"],
+			zh_hans: &["U盘", "优盘", "闪存盘", "可移除磁盘"],
+			zh_hant: &["隨身碟", "USB 隨身碟", "快閃磁碟", "可移除磁碟"],
+		},
+		DiskKind::ExternalDrive => LocalizedAliases {
+			en: &["External Drive", "External Disk"],
+			zh_hans: &["外置硬盘", "移动硬盘", "外部磁盘"],
+			zh_hant: &["外接硬碟", "行動硬碟", "外接磁碟"],
+		},
+		DiskKind::RemovableDrive => LocalizedAliases {
+			en: &["Removable Disk"],
+			zh_hans: &["可移除磁盘"],
+			zh_hant: &["可移除磁碟"],
+		},
 	};
-	for alias in kind_aliases {
+	for alias in kind_aliases.iter_for(alias_languages) {
 		push_unique(alias);
 	}
 
@@ -819,6 +837,42 @@ mod tests {
 			eject_disk("/System/Volumes/Data", None),
 			Err(DiskEjectError::Refused(_))
 		));
+	}
+
+	#[test]
+	fn filters_disk_aliases_by_preferred_languages() {
+		let props = DiskProperties::default();
+
+		let en = build_disk_aliases(
+			"MyUSB",
+			DiskKind::UsbDrive,
+			&props,
+			"disk4s1",
+			AliasLanguages::from_preferred_languages(&["en-US"]),
+		);
+		assert!(en.iter().any(|a| a == "USB Drive"));
+		assert!(!en.iter().any(|a| a == "U盘"));
+		assert!(!en.iter().any(|a| a == "隨身碟"));
+
+		let hans = build_disk_aliases(
+			"MyUSB",
+			DiskKind::UsbDrive,
+			&props,
+			"disk4s1",
+			AliasLanguages::from_preferred_languages(&["zh-Hans-US", "en-US"]),
+		);
+		assert!(hans.iter().any(|a| a == "U盘"));
+		assert!(!hans.iter().any(|a| a == "隨身碟"));
+
+		let hant = build_disk_aliases(
+			"MyUSB",
+			DiskKind::UsbDrive,
+			&props,
+			"disk4s1",
+			AliasLanguages::from_preferred_languages(&["zh-Hant-TW", "en-US"]),
+		);
+		assert!(hant.iter().any(|a| a == "隨身碟"));
+		assert!(!hant.iter().any(|a| a == "U盘"));
 	}
 
 	#[test]

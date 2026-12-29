@@ -15,6 +15,54 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+/// Returns the user's ordered OS preferred language tags (BCP-47 on macOS,
+/// or POSIX locale environment variables on other platforms).
+pub fn system_preferred_languages() -> Vec<String> {
+	#[cfg(target_os = "macos")]
+	{
+		macos::apps::system_preferred_languages()
+	}
+
+	#[cfg(not(target_os = "macos"))]
+	{
+		posix_preferred_languages()
+	}
+}
+
+#[cfg(not(target_os = "macos"))]
+fn posix_preferred_languages() -> Vec<String> {
+	let mut out = Vec::new();
+	let mut push_locale = |raw: &str| {
+		let trimmed = raw.trim();
+		let base = trimmed
+			.split('@')
+			.next()
+			.unwrap_or(trimmed)
+			.split('.')
+			.next()
+			.unwrap_or(trimmed)
+			.trim();
+		if base.is_empty() || base.eq_ignore_ascii_case("c") || base.eq_ignore_ascii_case("posix") {
+			return;
+		}
+		if !out.iter().any(|existing: &String| existing == base) {
+			out.push(base.to_owned());
+		}
+	};
+
+	if let Ok(language) = std::env::var("LANGUAGE") {
+		for entry in language.split(':') {
+			push_locale(entry);
+		}
+	}
+	for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+		if let Ok(value) = std::env::var(var) {
+			push_locale(&value);
+		}
+	}
+	out
+}
+
 /// A standard user window owned by Ashley itself (such as the Settings window)
 /// that should be included in window switching while floating launcher panels
 /// remain excluded.
