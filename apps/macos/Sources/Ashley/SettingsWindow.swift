@@ -286,6 +286,7 @@ private struct SettingsView: View {
 										Section("Permissions") {
 											accessibilityRow
 											screenRecordingRow
+											fullDiskAccessRow
 										}
 									}
 								}
@@ -369,45 +370,64 @@ private struct SettingsView: View {
 	}
 
 	private var accessibilityRow: some View {
-		HStack {
-			VStack(alignment: .leading, spacing: 2) {
-				Text("Accessibility")
-				Text("Required to enumerate titles and switch windows across Spaces.")
-					.font(.caption)
-					.foregroundStyle(.secondary)
-			}
-			Spacer()
-			if controller.accessibilityTrusted {
-				HStack(spacing: 4) {
-					Image(systemName: "checkmark.circle.fill")
-						.accessibilityHidden(true)
-					Text("Granted")
-				}
-				.foregroundStyle(.green)
-				.font(.system(size: 12, weight: .medium))
-			} else {
-				Button("Grant…") {
-					controller.requestAccessibilityPermission()
-					if let url = URL(
-						string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-					) {
-						NSWorkspace.shared.open(url)
-					}
-				}
+		permissionRow(
+			title: "Accessibility",
+			description: "Required to enumerate titles and switch windows across Spaces.",
+			granted: controller.accessibilityTrusted
+		) {
+			controller.requestAccessibilityPermission()
+			if let url = URL(
+				string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+			) {
+				NSWorkspace.shared.open(url)
 			}
 		}
 	}
 
 	private var screenRecordingRow: some View {
+		permissionRow(
+			title: "Screen Recording",
+			description: "Optional. Reads native window titles instead of accessibility labels.",
+			granted: controller.screenRecordingGranted
+		) {
+			controller.requestScreenRecordingPermission()
+			if let url = URL(
+				string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+			) {
+				NSWorkspace.shared.open(url)
+			}
+		}
+	}
+
+	private var fullDiskAccessRow: some View {
+		permissionRow(
+			title: "Full Disk Access",
+			description: "Optional. Indexes and searches protected folders without repeated prompts.",
+			granted: controller.fullDiskAccessGranted
+		) {
+			if let url = URL(
+				string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+			) {
+				NSWorkspace.shared.open(url)
+			}
+		}
+	}
+
+	private func permissionRow(
+		title: String,
+		description: String,
+		granted: Bool,
+		onGrant: @escaping () -> Void
+	) -> some View {
 		HStack {
 			VStack(alignment: .leading, spacing: 2) {
-				Text("Screen Recording")
-				Text("Optional. Reads native window titles instead of accessibility labels.")
+				Text(title)
+				Text(description)
 					.font(.caption)
 					.foregroundStyle(.secondary)
 			}
 			Spacer()
-			if controller.screenRecordingGranted {
+			if granted {
 				HStack(spacing: 4) {
 					Image(systemName: "checkmark.circle.fill")
 						.accessibilityHidden(true)
@@ -416,14 +436,7 @@ private struct SettingsView: View {
 				.foregroundStyle(.green)
 				.font(.system(size: 12, weight: .medium))
 			} else {
-				Button("Grant…") {
-					controller.requestScreenRecordingPermission()
-					if let url = URL(
-						string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-					) {
-						NSWorkspace.shared.open(url)
-					}
-				}
+				Button("Grant…", action: onGrant)
 			}
 		}
 	}

@@ -203,6 +203,7 @@ final class LauncherController {
 	private(set) var config: Config
 	private(set) var accessibilityTrusted: Bool
 	private(set) var screenRecordingGranted: Bool
+	private(set) var fullDiskAccessGranted: Bool
 	private(set) var footerMenuOpen = false
 
 	private var fileSearchTask: Task<Void, Never>?
@@ -259,6 +260,7 @@ final class LauncherController {
 		self.config = session.config()
 		self.accessibilityTrusted = platformIsAccessibilityTrusted()
 		self.screenRecordingGranted = platformIsScreenRecordingGranted()
+		self.fullDiskAccessGranted = platformIsFullDiskAccessGranted()
 	}
 
 	/// Current Unix timestamp in seconds for deterministic Rust frecency updates.
@@ -565,11 +567,16 @@ final class LauncherController {
 	/// Refreshes cached macOS permission flags used by the panel and Settings window.
 	func refreshPermissions() {
 		let wasTrusted = accessibilityTrusted
+		let wasFullDiskAccessGranted = fullDiskAccessGranted
 		accessibilityTrusted = platformIsAccessibilityTrusted()
 		screenRecordingGranted = platformIsScreenRecordingGranted()
+		fullDiskAccessGranted = platformIsFullDiskAccessGranted()
 		if !wasTrusted && accessibilityTrusted {
 			windowFocusTracker?.reattachIfNeeded()
 			onAccessibilityTrustedChanged?(true)
+		}
+		if !wasFullDiskAccessGranted && fullDiskAccessGranted {
+			session.refreshFileIndex()
 		}
 	}
 

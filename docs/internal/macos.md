@@ -150,8 +150,8 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 - **Zero-idle lifecycle and custom views**: Instantiated only on `Effect::OpenSettingsWindow` and
   deallocated in `windowWillClose`. Renders standard `SettingsSchema` groups declaratively while
-  appending a native macOS `Permissions` section (Accessibility and Screen Recording) to `general`
-  and rendering a native `AboutSettingsView` for the `about` group.
+  appending a native macOS `Permissions` section (Accessibility, Screen Recording, and Full Disk
+  Access) to `general` and rendering a native `AboutSettingsView` for the `about` group.
 - **Unified titlebar and permanent sidebar**: Uses `.fullSizeContentView` and `toolbarStyle =
   .unified` with an empty `NSToolbar`, hosting `SettingsView` via `NSHostingController` (with
   minimum size declared on the SwiftUI root). `NavigationSplitView(columnVisibility:
@@ -261,6 +261,16 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   exact UTF-8 name equality (preserving case-sensitive APFS siblings), and fall back to subtree or
   full rescans on `MustScanSubDirs`, dropped/wrapped event flags, UUID rotation, or
   `Mount`/`Unmount` topology changes.
+- **Optional Full Disk Access**: Because macOS has no public preflight API for
+  `kTCCServiceSystemPolicyAllFiles`,
+  `ashley-platform::macos::permissions::is_full_disk_access_granted` probes FDA-only non-prompting
+  paths via `open(O_RDONLY)` (`~/Library/Application Support/com.apple.TCC/TCC.db` first, falling
+  back to `/Library/Preferences/com.apple.TimeMachine.plist` and Safari's `CloudTabs.db` /
+  `Bookmarks.plist` only when a prior candidate is missing or hits POSIX `EACCES`, short-circuiting
+  on TCC `EPERM`). In Settings under `General` -> `Permissions`, `Grant…` opens
+  `x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles`, and
+  `LauncherController.refreshPermissions()` triggers `session.refreshFileIndex()` whenever Full Disk
+  Access transitions from ungranted to granted so previously blocked directories are indexed.
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles
   (`allowsXAppleSystemPreferencesURLScheme`) under `/System/Library/ExtensionKit/Extensions` and
   `System Settings.app/Contents/PlugIns` (skipping internal `FollowUpSettingsExtension` and

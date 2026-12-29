@@ -673,6 +673,19 @@ pub fn platform_request_screen_recording_permission() -> bool {
 	}
 }
 
+/// Returns whether OS Full Disk Access permission is currently granted.
+#[uniffi::export]
+pub fn platform_is_full_disk_access_granted() -> bool {
+	#[cfg(target_os = "macos")]
+	{
+		ashley_platform::macos::permissions::is_full_disk_access_granted()
+	}
+	#[cfg(not(target_os = "macos"))]
+	{
+		true
+	}
+}
+
 /// Lists all currently enabled, selectable OS keyboard input sources (layouts and IMEs).
 ///
 /// Must be called on the main thread on macOS.

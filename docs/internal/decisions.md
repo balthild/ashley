@@ -137,9 +137,9 @@ and dropped for the stated reason.
 ### 100-year self-signed certificate + `sign-app.sh`
 
 - **Reason**: Provides a stable Designated Requirement (`identifier` + `certificate root`) so macOS
-  TCC grants (Accessibility, Screen Recording) survive both local rebuilds and CI DMG release
-  upgrades (`.github/workflows/release.yml` via `MACOS_SIGNING_SOURCE=env`) without a paid Apple
-  Developer account, while `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds.
+  TCC grants (Accessibility, Screen Recording, Full Disk Access) survive both local rebuilds and CI
+  DMG release upgrades (`.github/workflows/release.yml` via `MACOS_SIGNING_SOURCE=env`) without a
+  paid Apple Developer account, while `MACOS_SIGN_IDENTITY=-` stays default for zero-setup builds.
 - **Rejected**:
   - Ad-hoc-only signing: changing `cdhash` resets TCC grants on every rebuild.
   - Requiring a paid Developer ID for local development.

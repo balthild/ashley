@@ -96,6 +96,7 @@ macos-kill: ## Stop any running Ashley.app instance.
 macos-run: macos-sign macos-kill ## Build, sign, and launch Ashley.app via LaunchServices.
 	open -n "$(MACOS_BUNDLE)"
 
-macos-reset-permissions: ## Reset macOS Accessibility and Screen Recording permissions for Ashley.
+macos-reset-permissions: ## Reset macOS Accessibility, Screen Recording, and Full Disk Access permissions for Ashley.
 	tccutil reset Accessibility $(MACOS_BUNDLE_ID)
 	tccutil reset ScreenCapture $(MACOS_BUNDLE_ID)
+	tccutil reset SystemPolicyAllFiles $(MACOS_BUNDLE_ID)

@@ -109,7 +109,8 @@ Current files in `docs/internal/`:
   titles (`kCGWindowName`) optionally use Screen Recording permission. Ad-hoc signing changes the
   `cdhash` on every build and resets TCC grants. Run `apps/macos/Scripts/create-signing-cert.sh`
   once and sign with `MACOS_SIGN_IDENTITY=auto` for a stable Designated Requirement. Run `make
-  macos-reset-permissions` to clear Accessibility and Screen Recording grants deliberately.
+  macos-reset-permissions` to clear Accessibility, Screen Recording, and Full Disk Access grants
+  deliberately.
 - **Static library frameworks**: `ashley-ffi` is a `staticlib` and runs no linker. When
   `ashley-platform` calls Apple frameworks (`CoreServices`, `ApplicationServices`), ensure
   `Package.swift` links them if autolinking does not pick up `#[link]` attributes.
