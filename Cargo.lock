@@ -99,7 +99,7 @@ dependencies = [
 
 [[package]]
 name = "ashley"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "ashley-calc",
  "ashley-core",
@@ -117,14 +117,14 @@ dependencies = [
 
 [[package]]
 name = "ashley-calc"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ashley-core"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "ashley-calc",
  "ashley-dict",
@@ -134,14 +134,14 @@ dependencies = [
 
 [[package]]
 name = "ashley-dict"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "ashley-ffi"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "ashley-core",
  "ashley-platform",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "ashley-match"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "nucleo-matcher",
  "pinyin",
@@ -158,7 +158,7 @@ dependencies = [
 
 [[package]]
 name = "ashley-platform"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "ashley-core",
  "ashley-dict",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "ashley-store"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "serde",
  "serde_json",
