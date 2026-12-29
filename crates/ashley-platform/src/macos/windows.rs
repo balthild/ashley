@@ -2018,6 +2018,18 @@ pub(crate) fn invalidate_bundle_alias_cache(changed_paths: &[PathBuf], invalidat
 	}
 }
 
+fn collect_bundle_window_aliases(record: &IndexRecord) -> Vec<String> {
+	let mut out = Vec::with_capacity(record.aliases.len() + 2);
+	push_unique_alias(&mut out, &record.title, "");
+	if let Some(sub) = &record.subtitle {
+		push_unique_alias(&mut out, sub, "");
+	}
+	for alias in &record.aliases {
+		push_unique_alias(&mut out, alias, "");
+	}
+	out
+}
+
 fn bilingual_aliases_for_bundle(bundle_path: &Path) -> Vec<String> {
 	let cache = BUNDLE_ALIAS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
 
@@ -2028,17 +2040,7 @@ fn bilingual_aliases_for_bundle(bundle_path: &Path) -> Vec<String> {
 	}
 
 	let names = inspect_app_bundle(bundle_path)
-		.map(|record| {
-			let mut out = Vec::with_capacity(record.aliases.len() + 2);
-			push_unique_alias(&mut out, &record.title, "");
-			if let Some(sub) = &record.subtitle {
-				push_unique_alias(&mut out, sub, "");
-			}
-			for alias in &record.aliases {
-				push_unique_alias(&mut out, alias, "");
-			}
-			out
-		})
+		.map(|record| collect_bundle_window_aliases(&record))
 		.unwrap_or_default();
 
 	if let Ok(mut guard) = cache.lock() {
@@ -2435,9 +2437,27 @@ mod tests {
 
 		let finder = Path::new("/System/Library/CoreServices/Finder.app");
 		if finder.is_dir() {
-			let aliases = bilingual_aliases_for_bundle(finder);
-			assert!(aliases.iter().any(|a| a.eq_ignore_ascii_case("Finder")));
-			assert!(aliases.iter().any(|a| a == "访达"));
+			let host_aliases = bilingual_aliases_for_bundle(finder);
+			assert!(
+				host_aliases
+					.iter()
+					.any(|a| a.eq_ignore_ascii_case("Finder"))
+			);
+			assert!(host_aliases.iter().any(|a| a == "File Manager"));
+
+			let zh_hans = vec!["zh-Hans-US".to_owned(), "en-US".to_owned()];
+			let zh_record = crate::macos::apps::inspect_app_bundle_for_languages(finder, &zh_hans, false)
+				.expect("Finder.app should parse");
+			let zh_aliases = collect_bundle_window_aliases(&zh_record);
+			assert!(zh_aliases.iter().any(|a| a.eq_ignore_ascii_case("Finder")));
+			assert!(zh_aliases.iter().any(|a| a == "访达"));
+
+			let en_only = vec!["en-US".to_owned()];
+			let en_record = crate::macos::apps::inspect_app_bundle_for_languages(finder, &en_only, false)
+				.expect("Finder.app should parse");
+			let en_aliases = collect_bundle_window_aliases(&en_record);
+			assert!(en_aliases.iter().any(|a| a.eq_ignore_ascii_case("Finder")));
+			assert!(!en_aliases.iter().any(|a| a == "访达"));
 		}
 	}
 

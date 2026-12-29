@@ -675,7 +675,7 @@ fn resolve_bundle_layout(bundle_path: &Path) -> Option<(PathBuf, PathBuf)> {
 	None
 }
 
-fn inspect_app_bundle_for_languages(
+pub(crate) fn inspect_app_bundle_for_languages(
 	bundle_path: &Path,
 	preferred_languages: &[String],
 	skip_ui_element: bool,
