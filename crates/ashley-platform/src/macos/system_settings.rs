@@ -10,12 +10,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use ashley_core::{IndexRecord, ItemKind, ItemPayload, LocalizedAliases};
+use ashley_core::{IndexRecord, ItemKind, ItemPayload, LocalizedAliases, LocalizedTitle};
 use plist::Value;
 
 use crate::macos::apps::{
-	ENGLISH_LOCALES, LocaleQuery, decode_strings_bytes, is_truthy_plist_flag, normalize_locale_key,
-	parse_strings_text, plist_string, strip_lproj_suffix, system_preferred_languages,
+	ENGLISH_LOCALES, LocaleQuery, decode_strings_bytes, is_truthy_plist_flag,
+	language_matches_dev_region, normalize_dev_region, normalize_locale_key, parse_strings_text,
+	plist_string, strip_lproj_suffix, system_preferred_languages,
 };
 
 const SETTINGS_EXTENSION_POINT: &str = "com.apple.Settings.extension.ui";
@@ -215,7 +216,7 @@ fn curated_setting_aliases(bundle_id: &str) -> LocalizedAliases {
 struct DeepSettingAnchor {
 	parent_bundle_id: &'static str,
 	anchor: &'static str,
-	title: &'static str,
+	title: LocalizedTitle,
 	subtitle: &'static str,
 	aliases: LocalizedAliases,
 }
@@ -229,195 +230,267 @@ const CURATED_DEEP_ANCHORS: &[DeepSettingAnchor] = &[
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Accessibility",
-		title: "Accessibility Permissions",
+		title: LocalizedTitle {
+			en: "Accessibility Permissions",
+			zh_hans: "辅助功能权限",
+			zh_hant: "輔助使用權限",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["辅助功能权限", "隐私 辅助功能"],
-			zh_hant: &["輔助使用權限", "隱私權 輔助使用"],
+			zh_hans: &["隐私 辅助功能"],
+			zh_hant: &["隱私權 輔助使用"],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_AllFiles",
-		title: "Full Disk Access",
+		title: LocalizedTitle {
+			en: "Full Disk Access",
+			zh_hans: "完全磁盘访问权限",
+			zh_hant: "完全磁碟取用權",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["完全磁盘访问权限"],
-			zh_hant: &["完全磁碟取用權"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_ScreenCapture",
-		title: "Screen & System Audio Recording",
+		title: LocalizedTitle {
+			en: "Screen & System Audio Recording",
+			zh_hans: "录屏与系统录音",
+			zh_hant: "螢幕與系統音訊錄製",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["录屏与系统录音", "屏幕录制"],
-			zh_hant: &["螢幕與系統音訊錄製", "螢幕錄製"],
+			zh_hans: &["屏幕录制"],
+			zh_hant: &["螢幕錄製"],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_ListenEvent",
-		title: "Input Monitoring",
+		title: LocalizedTitle {
+			en: "Input Monitoring",
+			zh_hans: "输入监控",
+			zh_hant: "輸入監控",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["输入监控"],
-			zh_hant: &["輸入監控"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Automation",
-		title: "Automation",
+		title: LocalizedTitle {
+			en: "Automation",
+			zh_hans: "自动化",
+			zh_hant: "自動化",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["自动化"],
-			zh_hant: &["自動化"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Camera",
-		title: "Camera Privacy",
+		title: LocalizedTitle {
+			en: "Camera Privacy",
+			zh_hans: "相机权限",
+			zh_hant: "相機權限",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["摄像头权限", "相机权限"],
-			zh_hant: &["相機權限"],
+			zh_hans: &["摄像头权限"],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Microphone",
-		title: "Microphone Privacy",
+		title: LocalizedTitle {
+			en: "Microphone Privacy",
+			zh_hans: "麦克风权限",
+			zh_hant: "麥克風權限",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["麦克风权限"],
-			zh_hant: &["麥克風權限"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_LocationServices",
-		title: "Location Services",
+		title: LocalizedTitle {
+			en: "Location Services",
+			zh_hans: "定位服务",
+			zh_hant: "定位服務",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["定位服务"],
-			zh_hant: &["定位服務"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_FilesAndFolders",
-		title: "Files & Folders",
+		title: LocalizedTitle {
+			en: "Files & Folders",
+			zh_hans: "文件和文件夹",
+			zh_hant: "檔案和檔案夾",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["文件和文件夹"],
-			zh_hant: &["檔案和檔案夾"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Contacts",
-		title: "Contacts Privacy",
+		title: LocalizedTitle {
+			en: "Contacts Privacy",
+			zh_hans: "通讯录权限",
+			zh_hant: "聯絡人權限",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["通讯录权限"],
-			zh_hant: &["聯絡人權限"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Photos",
-		title: "Photos Privacy",
+		title: LocalizedTitle {
+			en: "Photos Privacy",
+			zh_hans: "照片权限",
+			zh_hant: "照片權限",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["照片权限"],
-			zh_hant: &["照片權限"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_Bluetooth",
-		title: "Bluetooth Privacy",
+		title: LocalizedTitle {
+			en: "Bluetooth Privacy",
+			zh_hans: "蓝牙权限",
+			zh_hant: "藍牙權限",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["蓝牙权限"],
-			zh_hant: &["藍牙權限"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "Privacy_DevTools",
-		title: "Developer Tools",
+		title: LocalizedTitle {
+			en: "Developer Tools",
+			zh_hans: "开发者工具",
+			zh_hant: "開發者工具",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["开发者工具"],
-			zh_hant: &["開發者工具"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "FileVault",
-		title: "FileVault",
+		title: LocalizedTitle {
+			en: "FileVault",
+			zh_hans: "文件保险箱",
+			zh_hant: "檔案保險箱",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["文件保险箱"],
-			zh_hant: &["檔案保險箱"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.settings.PrivacySecurity.extension",
 		anchor: "LockdownMode",
-		title: "Lockdown Mode",
+		title: LocalizedTitle {
+			en: "Lockdown Mode",
+			zh_hans: "锁定模式",
+			zh_hant: "鎖定模式",
+		},
 		subtitle: "System Settings › Privacy & Security",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["锁定模式"],
-			zh_hant: &["鎖定模式"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	// Network
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Network-Settings.extension",
 		anchor: "Firewall",
-		title: "Firewall",
+		title: LocalizedTitle {
+			en: "Firewall",
+			zh_hans: "防火墙",
+			zh_hant: "防火牆",
+		},
 		subtitle: "System Settings › Network",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["防火墙"],
-			zh_hant: &["防火牆"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Network-Settings.extension",
 		anchor: "Proxies",
-		title: "Proxies",
+		title: LocalizedTitle {
+			en: "Proxies",
+			zh_hans: "代理",
+			zh_hant: "代理伺服器",
+		},
 		subtitle: "System Settings › Network",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["代理", "网络代理"],
-			zh_hant: &["代理伺服器", "網路代理"],
+			zh_hans: &["网络代理"],
+			zh_hant: &["網路代理"],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Network-Settings.extension",
 		anchor: "DNS",
-		title: "DNS",
+		title: LocalizedTitle {
+			en: "DNS",
+			zh_hans: "DNS",
+			zh_hant: "DNS",
+		},
 		subtitle: "System Settings › Network",
 		aliases: LocalizedAliases {
 			en: &[],
@@ -429,124 +502,168 @@ const CURATED_DEEP_ANCHORS: &[DeepSettingAnchor] = &[
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Keyboard-Settings.extension",
 		anchor: "Shortcuts",
-		title: "Keyboard Shortcuts",
+		title: LocalizedTitle {
+			en: "Keyboard Shortcuts",
+			zh_hans: "键盘快捷键",
+			zh_hant: "鍵盤快速鍵",
+		},
 		subtitle: "System Settings › Keyboard",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["键盘快捷键"],
-			zh_hant: &["鍵盤快速鍵"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Keyboard-Settings.extension",
 		anchor: "InputSources",
-		title: "Input Sources",
+		title: LocalizedTitle {
+			en: "Input Sources",
+			zh_hans: "输入法",
+			zh_hant: "輸入方式",
+		},
 		subtitle: "System Settings › Keyboard",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["输入法", "输入源"],
-			zh_hant: &["輸入方式", "輸入法"],
+			zh_hans: &["输入源"],
+			zh_hant: &["輸入法"],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Keyboard-Settings.extension",
 		anchor: "TextReplacements",
-		title: "Text Replacements",
+		title: LocalizedTitle {
+			en: "Text Replacements",
+			zh_hans: "自定义短语",
+			zh_hant: "替代文字",
+		},
 		subtitle: "System Settings › Keyboard",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["自定义短语", "文本替换"],
-			zh_hant: &["替代文字"],
+			zh_hans: &["文本替换"],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Keyboard-Settings.extension",
 		anchor: "Dictation",
-		title: "Dictation",
+		title: LocalizedTitle {
+			en: "Dictation",
+			zh_hans: "听写",
+			zh_hant: "聽寫",
+		},
 		subtitle: "System Settings › Keyboard",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["听写"],
-			zh_hant: &["聽寫"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Keyboard-Settings.extension",
 		anchor: "ModifierKeys",
-		title: "Modifier Keys",
+		title: LocalizedTitle {
+			en: "Modifier Keys",
+			zh_hans: "修饰键",
+			zh_hant: "變更鍵",
+		},
 		subtitle: "System Settings › Keyboard",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["修饰键"],
-			zh_hant: &["變更鍵"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	// Desktop & Dock
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Desktop-Settings.extension",
 		anchor: "HotCorners",
-		title: "Hot Corners",
+		title: LocalizedTitle {
+			en: "Hot Corners",
+			zh_hans: "触发角",
+			zh_hant: "熱點",
+		},
 		subtitle: "System Settings › Desktop & Dock",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["触发角"],
-			zh_hant: &["熱點"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Desktop-Settings.extension",
 		anchor: "MissionControl",
-		title: "Mission Control",
+		title: LocalizedTitle {
+			en: "Mission Control",
+			zh_hans: "调度中心",
+			zh_hant: "指揮中心",
+		},
 		subtitle: "System Settings › Desktop & Dock",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["调度中心"],
-			zh_hant: &["指揮中心"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Desktop-Settings.extension",
 		anchor: "StageManager",
-		title: "Stage Manager",
+		title: LocalizedTitle {
+			en: "Stage Manager",
+			zh_hans: "台前调度",
+			zh_hant: "幕前調度",
+		},
 		subtitle: "System Settings › Desktop & Dock",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["台前调度"],
-			zh_hant: &["幕前調度"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	// Sharing
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Sharing-Settings.extension",
 		anchor: "Services_RemoteLogin",
-		title: "Remote Login",
+		title: LocalizedTitle {
+			en: "Remote Login",
+			zh_hans: "远程登录",
+			zh_hant: "遠端登入",
+		},
 		subtitle: "System Settings › General › Sharing",
 		aliases: LocalizedAliases {
 			en: &["SSH"],
-			zh_hans: &["远程登录"],
-			zh_hant: &["遠端登入"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Sharing-Settings.extension",
 		anchor: "Services_ScreenSharing",
-		title: "Screen Sharing",
+		title: LocalizedTitle {
+			en: "Screen Sharing",
+			zh_hans: "屏幕共享",
+			zh_hant: "螢幕共享",
+		},
 		subtitle: "System Settings › General › Sharing",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["屏幕共享"],
-			zh_hant: &["螢幕共享"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 	DeepSettingAnchor {
 		parent_bundle_id: "com.apple.Sharing-Settings.extension",
 		anchor: "Services_PersonalFileSharing",
-		title: "File Sharing",
+		title: LocalizedTitle {
+			en: "File Sharing",
+			zh_hans: "文件共享",
+			zh_hant: "檔案共享",
+		},
 		subtitle: "System Settings › General › Sharing",
 		aliases: LocalizedAliases {
 			en: &[],
-			zh_hans: &["文件共享"],
-			zh_hant: &["檔案共享"],
+			zh_hans: &[],
+			zh_hant: &[],
 		},
 	},
 ];
@@ -646,16 +763,30 @@ fn discover_system_settings_in_for_languages(
 		let Some(icon_key) = extension_icons.get(deep.parent_bundle_id) else {
 			continue;
 		};
+		let title = deep.title.resolve(preferred_languages).to_owned();
+		let mut aliases: Vec<String> = Vec::new();
+		let mut push_alias = |candidate: &str| {
+			let normalized = normalize_name(candidate);
+			if normalized.is_empty() || normalized.eq_ignore_ascii_case(&title) {
+				return;
+			}
+			if !aliases.iter().any(|a| a.eq_ignore_ascii_case(&normalized)) {
+				aliases.push(normalized);
+			}
+		};
+		for variant in deep.title.iter_for(locale_query.alias_languages) {
+			push_alias(variant);
+		}
+		for alias in deep.aliases.iter_for(locale_query.alias_languages) {
+			push_alias(alias);
+		}
+
 		records.push(IndexRecord {
 			id: format!("setting:{}?{}", deep.parent_bundle_id, deep.anchor),
 			kind: ItemKind::SystemSetting,
-			title: deep.title.into(),
+			title,
 			subtitle: Some(deep.subtitle.into()),
-			aliases: deep
-				.aliases
-				.iter_for(locale_query.alias_languages)
-				.map(str::to_owned)
-				.collect(),
+			aliases,
 			icon_key: icon_key.clone(),
 			payload: ItemPayload::SystemSetting {
 				url: Some(format!(
@@ -738,7 +869,6 @@ fn inspect_settings_extension(
 		.map(|alt_name| collect_localized_key_values(&localizable_table, &alt_name, locale_query));
 
 	let mut repr_localized: Vec<HashMap<String, String>> = Vec::new();
-	let mut battery_english: Option<String> = None;
 	if let Some(reprs) = settings_attrs
 		.get("representations")
 		.and_then(Value::as_array)
@@ -751,15 +881,17 @@ fn inspect_settings_extension(
 				continue;
 			};
 			let localized = collect_localized_key_values(&localizable_table, &sidebar_key, locale_query);
-			if sidebar_key == "BATTERY_PREF_TITLE"
-				&& let Some(en) = find_english_name(&localized)
-			{
-				battery_english = Some(en);
+			// Keep `BATTERY_PREF_TITLE` ahead of `ENERGY_SAVER_PREF_TITLE` so portable
+			// Macs surface "Battery" / "电池" / "電池" as the primary title.
+			if sidebar_key == "BATTERY_PREF_TITLE" {
+				repr_localized.insert(0, localized);
+			} else {
+				repr_localized.push(localized);
 			}
-			repr_localized.push(localized);
 		}
 	}
 
+	let dev_region = plist_string(dict, "CFBundleDevelopmentRegion");
 	let info_display_name = plist_string(dict, "CFBundleDisplayName").map(|s| normalize_name(&s));
 	let info_name = plist_string(dict, "CFBundleName").map(|s| normalize_name(&s));
 	let stem = bundle_path
@@ -770,17 +902,29 @@ fn inspect_settings_extension(
 
 	let alt_english = alt_localized.as_ref().and_then(find_english_name);
 	let info_english = find_english_name(&info_localized);
-	let repr_english = battery_english.or_else(|| repr_localized.iter().find_map(find_english_name));
+	let repr_english = repr_localized.iter().find_map(find_english_name);
 
 	// Prefer the sidebar `alt_name` (for example, `Login Items & Extensions`), then
-	// localized English `InfoPlist` display name, then polymorphic representation
-	// labels (`Battery`), falling back to raw `Info.plist` display name / stem.
-	let title = alt_english
+	// localized `InfoPlist` display name, then polymorphic representation labels
+	// (`Battery`), falling back to raw `Info.plist` display name / stem.
+	let english_title = alt_english
 		.or(info_english)
 		.or(repr_english)
 		.or_else(|| info_display_name.clone())
 		.or_else(|| info_name.clone())
 		.unwrap_or(stem);
+
+	let primary_map = alt_localized
+		.as_ref()
+		.filter(|map| !map.is_empty())
+		.or_else(|| (!info_localized.is_empty()).then_some(&info_localized))
+		.or_else(|| repr_localized.iter().find(|map| !map.is_empty()));
+
+	let title = primary_map
+		.and_then(|map| {
+			resolve_preferred_title_from_map(map, locale_query, dev_region.as_deref(), &english_title)
+		})
+		.unwrap_or_else(|| english_title.clone());
 
 	let mut aliases: Vec<String> = Vec::new();
 	let mut push_alias = |candidate: &str| {
@@ -793,6 +937,7 @@ fn inspect_settings_extension(
 		}
 	};
 
+	push_alias(&english_title);
 	if let Some(alt_map) = &alt_localized {
 		collect_aliases_for_locale_map(alt_map, locale_query, &mut push_alias);
 	}
@@ -849,6 +994,7 @@ fn inspect_pref_pane_with_locale_query(
 		.filter(|s| !s.is_empty())?;
 
 	let bundle_id = plist_string(dict, "CFBundleIdentifier");
+	let dev_region = plist_string(dict, "CFBundleDevelopmentRegion");
 	let pref_label = plist_string(dict, "NSPrefPaneIconLabel").map(|s| normalize_name(&s));
 	let info_display_name = plist_string(dict, "CFBundleDisplayName").map(|s| normalize_name(&s));
 	let info_name = plist_string(dict, "CFBundleName").map(|s| normalize_name(&s));
@@ -857,11 +1003,19 @@ fn inspect_pref_pane_with_locale_query(
 	let localized = collect_info_plist_localized_names(&resources_dir, locale_query);
 	let english_localized = find_english_name(&localized);
 
-	let title = english_localized
+	let english_title = english_localized
 		.or_else(|| pref_label.clone())
 		.or_else(|| info_display_name.clone())
 		.or_else(|| info_name.clone())
 		.unwrap_or_else(|| stem.clone());
+
+	let title = resolve_preferred_title_from_map(
+		&localized,
+		locale_query,
+		dev_region.as_deref(),
+		&english_title,
+	)
+	.unwrap_or_else(|| english_title.clone());
 
 	let mut aliases: Vec<String> = Vec::new();
 	let mut push_alias = |candidate: &str| {
@@ -874,6 +1028,7 @@ fn inspect_pref_pane_with_locale_query(
 		}
 	};
 
+	push_alias(&english_title);
 	if let Some(label) = &pref_label {
 		push_alias(label);
 	}
@@ -1053,6 +1208,29 @@ fn collect_localized_key_values(
 	out
 }
 
+/// Resolves a pane's primary display title according to `locale_query.language_chains`,
+/// honoring `CFBundleDevelopmentRegion` when a bundle omits its base language from
+/// `InfoPlist.loctable` / `.lproj`.
+fn resolve_preferred_title_from_map(
+	entries: &HashMap<String, String>,
+	locale_query: &LocaleQuery,
+	dev_region: Option<&str>,
+	base_name: &str,
+) -> Option<String> {
+	let dev_region_norm = normalize_dev_region(dev_region);
+	for (lang, chain) in &locale_query.language_chains {
+		for key in chain {
+			if let Some(name) = entries.get(key) {
+				return Some(name.clone());
+			}
+		}
+		if language_matches_dev_region(lang, &dev_region_norm) {
+			return Some(base_name.to_owned());
+		}
+	}
+	None
+}
+
 /// Pushes the English baseline name (when present) plus at most one best-matching
 /// localization per OS preferred language.
 fn collect_aliases_for_locale_map(
@@ -1063,7 +1241,7 @@ fn collect_aliases_for_locale_map(
 	if let Some(en) = find_english_name(entries) {
 		push_alias(&en);
 	}
-	for chain in &locale_query.language_chains {
+	for (_, chain) in &locale_query.language_chains {
 		for key in chain {
 			if let Some(name) = entries.get(key) {
 				push_alias(name);
@@ -1166,11 +1344,11 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Mouse-Settings.extension")
 			.expect("Mouse settings extension should be discovered");
-		assert_eq!(mouse.title, "Mouse");
+		assert_eq!(mouse.title, "鼠标");
 		assert_eq!(mouse.subtitle.as_deref(), Some("System Settings"));
 		assert!(
-			mouse.aliases.iter().any(|a| a == "鼠标"),
-			"expected 鼠标 in {:?}",
+			mouse.aliases.iter().any(|a| a == "Mouse"),
+			"expected Mouse in {:?}",
 			mouse.aliases
 		);
 		assert!(
@@ -1201,10 +1379,11 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.systempreferences.AppleIDSettings")
 			.expect("Apple Account extension should be discovered");
-		for expected in ["Apple ID", "iCloud"] {
+		assert_eq!(apple_account.title, "Apple账户");
+		for expected in ["Apple Account", "Apple ID", "iCloud"] {
 			assert!(
 				apple_account.aliases.iter().any(|a| a == expected),
-				"expected curated alias {expected:?} in {:?}",
+				"expected alias {expected:?} in {:?}",
 				apple_account.aliases
 			);
 		}
@@ -1213,10 +1392,11 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Appearance-Settings.extension")
 			.expect("Appearance extension should be discovered");
-		for expected in ["Dark Mode", "深色模式"] {
+		assert_eq!(appearance.title, "外观");
+		for expected in ["Appearance", "Dark Mode", "深色模式"] {
 			assert!(
 				appearance.aliases.iter().any(|a| a == expected),
-				"expected curated alias {expected:?} in {:?}",
+				"expected alias {expected:?} in {:?}",
 				appearance.aliases
 			);
 		}
@@ -1225,10 +1405,10 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Battery-Settings.extension")
 			.expect("Battery/Energy extension should be discovered");
-		assert_eq!(battery.title, "Battery");
+		assert_eq!(battery.title, "电池");
 		assert!(
-			battery.aliases.iter().any(|a| a == "电池"),
-			"expected 电池 in {:?}",
+			battery.aliases.iter().any(|a| a == "Battery"),
+			"expected Battery in {:?}",
 			battery.aliases
 		);
 		assert!(
@@ -1241,12 +1421,17 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Software-Update-Settings.extension")
 			.expect("Software Update should be discovered");
-		assert_eq!(software_update.title, "Software Update");
+		assert_eq!(software_update.title, "软件更新");
 		assert_eq!(
 			software_update.subtitle.as_deref(),
 			Some("System Settings › General")
 		);
-		assert!(software_update.aliases.iter().any(|a| a == "软件更新"));
+		assert!(
+			software_update
+				.aliases
+				.iter()
+				.any(|a| a == "Software Update")
+		);
 		assert!(!software_update.aliases.iter().any(|a| a == "軟體更新"));
 		assert!(!software_update.aliases.iter().any(|a| a == "軟件更新"));
 
@@ -1254,12 +1439,12 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
 			.expect("Full Disk Access deep anchor should be emitted");
-		assert_eq!(full_disk.title, "Full Disk Access");
+		assert_eq!(full_disk.title, "完全磁盘访问权限");
 		assert_eq!(
 			full_disk.subtitle.as_deref(),
 			Some("System Settings › Privacy & Security")
 		);
-		assert!(full_disk.aliases.iter().any(|a| a == "完全磁盘访问权限"));
+		assert!(full_disk.aliases.iter().any(|a| a == "Full Disk Access"));
 		assert!(!full_disk.aliases.iter().any(|a| a == "完全磁碟取用權"));
 
 		// Internal dynamic extensions must be excluded.
@@ -1273,10 +1458,13 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.LoginItems-Settings.extension")
 			.expect("Login Items extension should be discovered");
-		assert_eq!(login_items.title, "Login Items & Extensions");
+		assert_eq!(login_items.title, "登录项与扩展");
 		assert!(
-			login_items.aliases.iter().any(|a| a == "登录项与扩展"),
-			"expected 登录项与扩展 in {:?}",
+			login_items
+				.aliases
+				.iter()
+				.any(|a| a == "Login Items & Extensions"),
+			"expected Login Items & Extensions in {:?}",
 			login_items.aliases
 		);
 		assert!(
@@ -1309,21 +1497,23 @@ mod tests {
 			PathBuf::from(SYSTEM_SETTINGS_PLUGINS_DIR),
 		];
 
-		// Traditional Chinese (Taiwan) gets zh_TW terms and excludes zh_CN and zh_HK variants.
+		// Traditional Chinese (Taiwan) resolves zh_TW titles and excludes zh_CN / zh_HK variants.
 		let zh_tw = vec!["zh-Hant-TW".to_owned(), "en-US".to_owned()];
 		let tw_records = discover_system_settings_in_for_languages(&extension_roots, &[], &zh_tw);
 		let tw_mouse = tw_records
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Mouse-Settings.extension")
 			.expect("Mouse extension");
-		assert!(tw_mouse.aliases.iter().any(|a| a == "滑鼠"));
+		assert_eq!(tw_mouse.title, "滑鼠");
+		assert!(tw_mouse.aliases.iter().any(|a| a == "Mouse"));
 		assert!(!tw_mouse.aliases.iter().any(|a| a == "鼠标"));
 
 		let tw_update = tw_records
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Software-Update-Settings.extension")
 			.expect("Software Update extension");
-		assert!(tw_update.aliases.iter().any(|a| a == "軟體更新"));
+		assert_eq!(tw_update.title, "軟體更新");
+		assert!(tw_update.aliases.iter().any(|a| a == "Software Update"));
 		assert!(!tw_update.aliases.iter().any(|a| a == "軟件更新"));
 		assert!(!tw_update.aliases.iter().any(|a| a == "软件更新"));
 
@@ -1331,7 +1521,8 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
 			.expect("Full Disk Access anchor");
-		assert!(tw_full_disk.aliases.iter().any(|a| a == "完全磁碟取用權"));
+		assert_eq!(tw_full_disk.title, "完全磁碟取用權");
+		assert!(tw_full_disk.aliases.iter().any(|a| a == "Full Disk Access"));
 		assert!(!tw_full_disk.aliases.iter().any(|a| a == "完全磁盘访问权限"));
 
 		// Traditional Chinese (Hong Kong) prefers zh_HK over zh_TW.
@@ -1341,17 +1532,56 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Software-Update-Settings.extension")
 			.expect("Software Update extension");
-		assert!(hk_update.aliases.iter().any(|a| a == "軟件更新"));
+		assert_eq!(hk_update.title, "軟件更新");
 		assert!(!hk_update.aliases.iter().any(|a| a == "軟體更新"));
 		assert!(!hk_update.aliases.iter().any(|a| a == "软件更新"));
 
-		// Pure English omits all Chinese bundle and curated aliases.
+		// English-first bilingual users get English titles (including extensions that omit `en`
+		// from `InfoPlist.loctable`) with Simplified Chinese aliases.
+		let en_hans = vec!["en-US".to_owned(), "zh-Hans-US".to_owned()];
+		let en_hans_records =
+			discover_system_settings_in_for_languages(&extension_roots, &[], &en_hans);
+		let en_hans_mouse = en_hans_records
+			.iter()
+			.find(|r| r.id == "setting:com.apple.Mouse-Settings.extension")
+			.expect("Mouse extension");
+		assert_eq!(en_hans_mouse.title, "Mouse");
+		assert!(en_hans_mouse.aliases.iter().any(|a| a == "鼠标"));
+		assert!(!en_hans_mouse.aliases.iter().any(|a| a == "滑鼠"));
+
+		let en_hans_touch_id = en_hans_records
+			.iter()
+			.find(|r| r.id == "setting:com.apple.Touch-ID-Settings.extension")
+			.expect("Touch ID extension");
+		assert_eq!(en_hans_touch_id.title, "Touch ID & Password");
+		assert!(en_hans_touch_id.aliases.iter().any(|a| a == "触控ID与密码"));
+
+		let en_hans_full_disk = en_hans_records
+			.iter()
+			.find(|r| r.id == "setting:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
+			.expect("Full Disk Access anchor");
+		assert_eq!(en_hans_full_disk.title, "Full Disk Access");
+		assert!(
+			en_hans_full_disk
+				.aliases
+				.iter()
+				.any(|a| a == "完全磁盘访问权限")
+		);
+		assert!(
+			!en_hans_full_disk
+				.aliases
+				.iter()
+				.any(|a| a == "完全磁碟取用權")
+		);
+
+		// Pure English gets English titles and omits all Chinese bundle and curated aliases.
 		let en_only = vec!["en-US".to_owned()];
 		let en_records = discover_system_settings_in_for_languages(&extension_roots, &[], &en_only);
 		let en_mouse = en_records
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Mouse-Settings.extension")
 			.expect("Mouse extension");
+		assert_eq!(en_mouse.title, "Mouse");
 		assert!(!en_mouse.aliases.iter().any(|a| a == "鼠标"));
 		assert!(!en_mouse.aliases.iter().any(|a| a == "滑鼠"));
 
@@ -1359,9 +1589,10 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles")
 			.expect("Full Disk Access anchor");
+		assert_eq!(en_full_disk.title, "Full Disk Access");
 		assert!(en_full_disk.aliases.is_empty());
 
-		// Users who explicitly configure both scripts keep both aliases.
+		// Users who explicitly configure both scripts follow the first for title and keep the other as alias.
 		let both = vec![
 			"zh-Hans-CN".to_owned(),
 			"zh-Hant-TW".to_owned(),
@@ -1372,7 +1603,8 @@ mod tests {
 			.iter()
 			.find(|r| r.id == "setting:com.apple.Mouse-Settings.extension")
 			.expect("Mouse extension");
-		assert!(both_mouse.aliases.iter().any(|a| a == "鼠标"));
+		assert_eq!(both_mouse.title, "鼠标");
 		assert!(both_mouse.aliases.iter().any(|a| a == "滑鼠"));
+		assert!(both_mouse.aliases.iter().any(|a| a == "Mouse"));
 	}
 }

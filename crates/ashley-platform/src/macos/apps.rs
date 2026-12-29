@@ -376,8 +376,8 @@ struct ScanOptions {
 /// Precomputed locale candidate chains derived from OS preferred languages plus
 /// the English baseline, shared across `.app` and System Settings discovery.
 pub(crate) struct LocaleQuery {
-	/// Ordered normalized-key fallback chains, one per preferred language.
-	pub(crate) language_chains: Vec<Vec<String>>,
+	/// Ordered `(raw_language, normalized_candidate_keys)` fallback chains, one per preferred language.
+	pub(crate) language_chains: Vec<(String, Vec<String>)>,
 	/// `(locale, normalized_key)` pairs ordered by resolution priority.
 	pub(crate) locales: Vec<(String, String)>,
 	pub(crate) wanted_keys: HashSet<String>,
@@ -409,7 +409,7 @@ impl LocaleQuery {
 				push_locale(candidate);
 			}
 			if !chain.is_empty() {
-				language_chains.push(chain);
+				language_chains.push((lang.clone(), chain));
 			}
 		}
 
@@ -771,7 +771,7 @@ fn inspect_app_bundle_with_locale_query(
 	push_alias(&stem);
 	// Collect at most one best-matching localization per preferred language so
 	// fallback chains (such as `zh-Hant-TW` -> `zh-HK`) do not mix regional terms.
-	for chain in &locale_query.language_chains {
+	for (_, chain) in &locale_query.language_chains {
 		for key in chain {
 			if let Some(entry) = localized_entries.get(key)
 				&& (entry.display_name.is_some() || entry.bundle_name.is_some())
@@ -1007,7 +1007,7 @@ fn locale_candidates_for_language(lang: &str) -> Vec<String> {
 	out
 }
 
-fn normalize_dev_region(dev_region: Option<&str>) -> String {
+pub(crate) fn normalize_dev_region(dev_region: Option<&str>) -> String {
 	match dev_region.map(str::trim).filter(|s| !s.is_empty()) {
 		Some(region) => normalize_locale_key(region),
 		// macOS defaults omitted `CFBundleDevelopmentRegion` to English.
@@ -1015,7 +1015,7 @@ fn normalize_dev_region(dev_region: Option<&str>) -> String {
 	}
 }
 
-fn language_matches_dev_region(lang: &str, dev_region_norm: &str) -> bool {
+pub(crate) fn language_matches_dev_region(lang: &str, dev_region_norm: &str) -> bool {
 	if dev_region_norm == "english" {
 		return locale_candidates_for_language(lang)
 			.iter()

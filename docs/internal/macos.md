@@ -265,13 +265,15 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   (`allowsXAppleSystemPreferencesURLScheme`) under `/System/Library/ExtensionKit/Extensions` and
   `System Settings.app/Contents/PlugIns` (skipping internal `FollowUpSettingsExtension` and
   `HeadphoneSettings`), plus third-party `.prefPane` bundles in `/Library/PreferencePanes` and
-  `~/Library/PreferencePanes`. Extracts English titles and per-preferred-language aliases from
-  `InfoPlist.loctable`, `.lproj/InfoPlist.strings`, and `Localizable.loctable` (`alt_name`,
-  polymorphic `representations` sidebar keys, and `GeneralSettings.appex` `hosted_bundles`) via the
-  shared `LocaleQuery` with ASCII hyphen/whitespace normalization, augments them with
-  script-filtered curated aliases and deep anchors (Privacy & Security, Network, Keyboard, Desktop &
-  Dock, Sharing), and opens panes via `Effect::OpenUrl`
-  (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or `Effect::OpenFile`.
+  `~/Library/PreferencePanes`. Resolves primary `title` in `CFLocaleCopyPreferredLanguages` order
+  (honoring `CFBundleDevelopmentRegion` when base localizations are omitted) and extracts
+  English-baseline plus per-preferred-language aliases from `InfoPlist.loctable`,
+  `.lproj/InfoPlist.strings`, and `Localizable.loctable` (`alt_name`, polymorphic `representations`
+  sidebar keys, and `GeneralSettings.appex` `hosted_bundles`) via the shared `LocaleQuery` with
+  ASCII hyphen/whitespace normalization, augments them with script-filtered curated aliases and
+  localized deep anchors (Privacy & Security, Network, Keyboard, Desktop & Dock, Sharing), and opens
+  panes via `Effect::OpenUrl` (`x-apple.systempreferences:<bundle_id>[?<anchor>]`) or
+  `Effect::OpenFile`.
 
 ### Window Enumeration, Focus MRU, and Activation
 

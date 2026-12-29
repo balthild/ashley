@@ -28,55 +28,104 @@ impl AliasLanguages {
 	}
 
 	fn record_language(&mut self, raw: &str) {
-		let trimmed = strip_posix_locale_modifiers(raw.trim());
-		if trimmed.is_empty() {
-			return;
+		match classify_language_tag(raw) {
+			Some(LanguageBucket::ZhHans) => self.zh_hans = true,
+			Some(LanguageBucket::ZhHant) => self.zh_hant = true,
+			Some(LanguageBucket::En) | None => {}
 		}
+	}
+}
 
-		let parts: Vec<&str> = trimmed
-			.split(['-', '_'])
-			.filter(|part| !part.is_empty())
-			.collect();
-		let Some(&primary) = parts.first() else {
-			return;
-		};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LanguageBucket {
+	En,
+	ZhHans,
+	ZhHant,
+}
 
-		if !primary.eq_ignore_ascii_case("zh") && !primary.eq_ignore_ascii_case("chinese") {
-			return;
+fn classify_language_tag(raw: &str) -> Option<LanguageBucket> {
+	let trimmed = strip_posix_locale_modifiers(raw.trim());
+	if trimmed.is_empty() {
+		return None;
+	}
+
+	let parts: Vec<&str> = trimmed
+		.split(['-', '_'])
+		.filter(|part| !part.is_empty())
+		.collect();
+	let &primary = parts.first()?;
+
+	if primary.eq_ignore_ascii_case("en") || primary.eq_ignore_ascii_case("english") {
+		return Some(LanguageBucket::En);
+	}
+	if !primary.eq_ignore_ascii_case("zh") && !primary.eq_ignore_ascii_case("chinese") {
+		return None;
+	}
+
+	let mut script: Option<&str> = None;
+	let mut region: Option<&str> = None;
+	for &part in parts.iter().skip(1) {
+		if script.is_none() && part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
+			script = Some(part);
+		} else if region.is_none()
+			&& ((part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()))
+				|| (part.len() == 3 && part.chars().all(|c| c.is_ascii_digit())))
+		{
+			region = Some(part);
 		}
+	}
 
-		let mut script: Option<&str> = None;
-		let mut region: Option<&str> = None;
-		for &part in parts.iter().skip(1) {
-			if script.is_none() && part.len() == 4 && part.chars().all(|c| c.is_ascii_alphabetic()) {
-				script = Some(part);
-			} else if region.is_none()
-				&& ((part.len() == 2 && part.chars().all(|c| c.is_ascii_alphabetic()))
-					|| (part.len() == 3 && part.chars().all(|c| c.is_ascii_digit())))
-			{
-				region = Some(part);
+	let is_hant = script.is_some_and(|s| s.eq_ignore_ascii_case("hant"))
+		|| (script.is_none()
+			&& region.is_some_and(|r| {
+				r.eq_ignore_ascii_case("tw") || r.eq_ignore_ascii_case("hk") || r.eq_ignore_ascii_case("mo")
+			}));
+	let is_hans = script.is_some_and(|s| s.eq_ignore_ascii_case("hans"))
+		|| (script.is_none()
+			&& region.is_some_and(|r| r.eq_ignore_ascii_case("cn") || r.eq_ignore_ascii_case("sg")));
+
+	if is_hant {
+		Some(LanguageBucket::ZhHant)
+	} else if is_hans {
+		Some(LanguageBucket::ZhHans)
+	} else {
+		// Bare `zh` / `Chinese` without script or region defaults to Simplified Chinese.
+		Some(LanguageBucket::ZhHans)
+	}
+}
+
+/// Static curated display title partitioned by script/language bucket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalizedTitle {
+	/// English display title (also used as the fallback).
+	pub en: &'static str,
+	/// Simplified Chinese (`zh-Hans`) display title.
+	pub zh_hans: &'static str,
+	/// Traditional Chinese (`zh-Hant`) display title.
+	pub zh_hant: &'static str,
+}
+
+impl LocalizedTitle {
+	/// Picks the first matching title according to the ordered OS preferred languages,
+	/// falling back to English when no listed language matches.
+	pub fn resolve<S: AsRef<str>>(self, preferred_languages: &[S]) -> &'static str {
+		for lang in preferred_languages {
+			match classify_language_tag(lang.as_ref()) {
+				Some(LanguageBucket::En) => return self.en,
+				Some(LanguageBucket::ZhHans) => return self.zh_hans,
+				Some(LanguageBucket::ZhHant) => return self.zh_hant,
+				None => {}
 			}
 		}
+		self.en
+	}
 
-		let is_hant = script.is_some_and(|s| s.eq_ignore_ascii_case("hant"))
-			|| (script.is_none()
-				&& region.is_some_and(|r| {
-					r.eq_ignore_ascii_case("tw")
-						|| r.eq_ignore_ascii_case("hk")
-						|| r.eq_ignore_ascii_case("mo")
-				}));
-		let is_hans = script.is_some_and(|s| s.eq_ignore_ascii_case("hans"))
-			|| (script.is_none()
-				&& region.is_some_and(|r| r.eq_ignore_ascii_case("cn") || r.eq_ignore_ascii_case("sg")));
-
-		if is_hant {
-			self.zh_hant = true;
-		} else if is_hans {
-			self.zh_hans = true;
-		} else {
-			// Bare `zh` / `Chinese` without script or region defaults to Simplified Chinese.
-			self.zh_hans = true;
-		}
+	/// Iterates over all title variants active for `langs` (`en` baseline plus enabled
+	/// Chinese scripts) so non-primary variants remain searchable as aliases.
+	pub fn iter_for(self, langs: AliasLanguages) -> impl Iterator<Item = &'static str> {
+		let hans = langs.zh_hans.then_some(self.zh_hans);
+		let hant = langs.zh_hant.then_some(self.zh_hant);
+		std::iter::once(self.en).chain(hans).chain(hant)
 	}
 }
 
@@ -200,5 +249,23 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(both, vec!["Preferences", "偏好设置", "偏好設定"]);
+	}
+
+	#[test]
+	fn resolves_localized_title_by_preferred_language_order() {
+		const TITLE: LocalizedTitle = LocalizedTitle {
+			en: "Full Disk Access",
+			zh_hans: "完全磁盘访问权限",
+			zh_hant: "完全磁碟取用權",
+		};
+
+		assert_eq!(TITLE.resolve(&["zh-Hans-US", "en-US"]), "完全磁盘访问权限");
+		assert_eq!(TITLE.resolve(&["zh-Hant-TW", "en-US"]), "完全磁碟取用權");
+		assert_eq!(TITLE.resolve(&["en-US", "zh-Hans-US"]), "Full Disk Access");
+		assert_eq!(
+			TITLE.resolve(&["ja-JP", "zh-Hans-CN", "en-US"]),
+			"完全磁盘访问权限"
+		);
+		assert_eq!(TITLE.resolve(&["ja-JP", "fr-FR"]), "Full Disk Access");
 	}
 }
