@@ -821,7 +821,7 @@ fn is_lproj_dir(name: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
 	use std::sync::mpsc;
-	use std::time::{SystemTime, UNIX_EPOCH};
+	use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 	use objc2_core_services::{
 		kFSEventStreamEventFlagItemInodeMetaMod, kFSEventStreamEventFlagItemIsDir,
@@ -1012,15 +1012,39 @@ mod tests {
 		)
 		.expect("start FSEvents watcher");
 
-		// Wait briefly for FSEvents stream registration to settle.
+		// Wait briefly for FSEvents stream registration, then create a sentinel
+		// `.app` bundle and wait for its notification before testing noise
+		// suppression. Because `fseventsd` consumes kernel events asynchronously,
+		// `create_dir_all(&sandbox)` can arrive as a delayed root `ItemCreated`
+		// (`FullRescan`) after `FSEventStreamStart`; waiting for the sentinel
+		// drains any such startup event and proves the stream is live.
 		std::thread::sleep(Duration::from_millis(120));
+		let warmup_app = sandbox.join("Warmup.app");
+		fs::create_dir(&warmup_app).expect("create Warmup.app");
+		let warmup_deadline = Instant::now() + Duration::from_secs(3);
+		loop {
+			let remaining = warmup_deadline.saturating_duration_since(Instant::now());
+			assert!(
+				!remaining.is_zero(),
+				"timed out waiting for FSEvents warmup sentinel"
+			);
+			let event = rx
+				.recv_timeout(remaining)
+				.expect("expected FSEvents notification for Warmup.app");
+			if event
+				.changed_app_paths
+				.iter()
+				.any(|p| p.ends_with("Warmup.app"))
+			{
+				break;
+			}
+		}
 
 		// Writing `.DS_Store` must not trigger a refresh callback.
 		fs::write(sandbox.join(".DS_Store"), b"noise").expect("write .DS_Store");
-		assert!(
-			rx.recv_timeout(Duration::from_millis(450)).is_err(),
-			".DS_Store write should be ignored"
-		);
+		if let Ok(unexpected) = rx.recv_timeout(Duration::from_millis(450)) {
+			panic!(".DS_Store write should be ignored, got {unexpected:?}");
+		}
 
 		// Creating a new `.app` bundle + `Info.plist` should coalesce into a notification.
 		let app_dir = sandbox.join("Sample.app");
@@ -1063,10 +1087,9 @@ mod tests {
 		let macos_dir = renamed_dir.join("Contents/MacOS");
 		fs::create_dir_all(&macos_dir).expect("create Contents/MacOS");
 		fs::write(macos_dir.join("Sample"), b"binary").expect("write binary");
-		assert!(
-			rx.recv_timeout(Duration::from_millis(450)).is_err(),
-			"internal Contents/MacOS writes should be ignored"
-		);
+		if let Ok(unexpected) = rx.recv_timeout(Duration::from_millis(450)) {
+			panic!("internal Contents/MacOS writes should be ignored, got {unexpected:?}");
+		}
 
 		// Rapid burst of multiple `.app` additions should coalesce into one debounced event.
 		let burst_a = sandbox.join("BurstA.app");
