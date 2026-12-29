@@ -64,10 +64,10 @@ Current files in `docs/internal/`:
 | `apps/macos` | SwiftPM executable package bundled into `Ashley.app` via `Scripts/bundle.sh`. |
 
 - **One-way dependencies**: `calc`, `match`, `store`, and `dict` are leaves, `core` depends on
-  `calc`, `match`, and `dict`, `platform` depends on `core`, `dict`, and `store`, `ashley` depends
-  on `calc`, `match`, `store`, `dict`, `core`, and `platform`, and `ffi` depends on `core` and
-  `platform`. Workspace `unused_dependencies` is allowed because layering edges are declared ahead
-  of code. Do not remove them.
+  `calc`, `match`, and `dict`, `platform` depends on `core`, `dict`, `match`, and `store`, `ashley`
+  depends on `calc`, `match`, `store`, `dict`, `core`, and `platform`, and `ffi` depends on `core`
+  and `platform`. Workspace `unused_dependencies` is allowed because layering edges are declared
+  ahead of code. Do not remove them.
 - **Nightly Rust**: Selected by `rust-toolchain.toml`. Enable unstable features per crate with
   `#![feature(..)]` where genuinely helpful. Do not add `.cargo/config.toml` for this.
 - **Dev environment**: `flake.nix` (loaded by `direnv`) provides `dprint`, `rustup`, `cargo-deny`,

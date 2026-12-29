@@ -273,6 +273,7 @@ final class LauncherController {
 		installVolumeObservers()
 		startAppDirectoryWatching()
 		startWindowFocusTracking()
+		session.startFileIndex()
 		refreshInputSources()
 		refreshApps()
 		refreshSystemSettings()
@@ -289,6 +290,7 @@ final class LauncherController {
 		workspaceVolumeObservers.removeAll()
 		appDirectoryWatcher?.stop()
 		appDirectoryWatcher = nil
+		session.stopFileIndex()
 		windowFocusTracker?.stop()
 		windowFocusTracker = nil
 		stopInputSourceMonitoring()
@@ -744,6 +746,7 @@ final class LauncherController {
 
 		case .refreshIndex:
 			IconCache.shared.invalidateAllApps()
+			session.refreshFileIndex()
 			refreshApps()
 			refreshSystemSettings()
 			refreshWindows()
@@ -773,8 +776,10 @@ final class LauncherController {
 			fetchExchangeRates()
 
 		case .persistConfig(let updated):
+			let session = self.session
 			Task.detached(priority: .utility) {
 				try? platformSaveConfig(config: updated)
+				session.reconfigureFileIndex()
 			}
 
 		case .persistFrecency:
@@ -791,11 +796,12 @@ final class LauncherController {
 
 		case .searchFiles(let requestId, let query, let paths, let excludedPaths, let limit):
 			fileSearchTask?.cancel()
+			let session = self.session
 			fileSearchTask = Task { @MainActor [weak self] in
-				try? await Task.sleep(for: .milliseconds(70))
+				try? await Task.sleep(for: .milliseconds(15))
 				guard !Task.isCancelled else { return }
 				let items = await Task.detached(priority: .userInitiated) {
-					platformSearchFiles(
+					session.searchFiles(
 						query: query,
 						paths: paths,
 						excludedPaths: excludedPaths,

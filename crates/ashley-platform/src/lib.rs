@@ -5,6 +5,7 @@
 //! `ashley-core` stays pure and cross-platform.
 
 pub mod exchange_rates;
+pub mod file_index;
 pub mod files;
 pub mod storage;
 

@@ -76,6 +76,36 @@ and dropped for the stated reason.
   - Turso Rust rewrite (`turso` / Limbo): multi-process WAL coordination is still experimental and
     pulls a full async SQL engine for a tiny state store.
 
+### Persistent flat parent-pointer file index + peer-writable snapshots (`ashley-platform::file_index`)
+
+- **Reason**: Storing filenames in a contiguous UTF-8 pool with 16-byte parent-pointer `FlatNode`
+  records (including a 32-bit ASCII/pinyin `char_mask` and permanent `parent < child` topological
+  order) keeps ~900k indexed entries under ~30 MiB RAM and avoids upfront `stat()` calls until Top-N
+  candidates materialize. A compact binary snapshot (`file_index.bin` with a `serde_json` metadata
+  header, 64-bit checksum, and sequential node/name streams) loads lock-free via `fs::read` in tens
+  of milliseconds, while `file_index.maint.lock` + short `file_index.write.lock` atomic swaps make
+  desktop and CLI/TUI sessions peer-writable with zero extra dependencies. Initial scans use
+  `ignore::WalkParallel` without `.gitignore` parsing (excluding hidden entries, `excluded_paths`,
+  and opaque macOS bundles), and macOS tracks per-volume `(mount_point, volume_uuid, last_event_id)`
+  via `FSEventStreamCreateRelativeToDevice` for offline `sinceWhen` catch-up across nested mounts.
+- **Rejected**:
+  - macOS `getattrlistbulk(2)` for name-only scanning: benchmarked ~3x slower than
+    `ignore::WalkParallel` (`readdir`/`getdirentries64`) on APFS when `size`/`mtime` are not read
+    during indexing, while adding `unsafe` macOS-only syscall bindings.
+  - `rkyv` + `mmap` zero-copy querying: peer-writable desktop and CLI sessions both mutate in-memory
+    `FileIndex` state, eliminating the read-only CLI split while avoiding `T`/`ArchivedT` dual-type
+    friction and cross-process `mmap` `SIGBUS` hazards.
+  - `notify` crate on macOS: does not expose `FSEvents` `sinceWhen` historical replay, per-device
+    UUIDs, or `HistoryDone` / `EventIdsWrapped` flags already handled directly via
+    `objc2-core-services`.
+  - Parsing `.gitignore` inside the persistent index or indexing dotfiles by default: incremental
+    `.gitignore` invalidation across nested subtrees is complex, and indexing dot-prefixed toolchain
+    caches (`.rustup`, `.cache`, `.cargo`, `.bun`) inflated a real home corpus from ~900k (~30 MiB)
+    to ~2.37M (~96 MiB) with heavy search noise. Path navigation (`~/`, `/`, `/.`) still browses
+    hidden files directly on disk.
+  - Heavy external search engines (`tantivy`, `fst`, SQLite/LMDB): incompatible with Ashley's
+    polyphone pinyin DP ranking or unnecessary C/compaction overhead for in-memory filename arenas.
+
 ### Lockstep crates.io publishing and split licensing (`MPL-2.0` / `GPL-3.0-or-later`)
 
 - **Reason**: `ashley` (CLI/TUI binary) and the crates it depends on (`ashley-calc`, `ashley-match`,

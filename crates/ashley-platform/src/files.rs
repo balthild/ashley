@@ -1,8 +1,9 @@
-//! Cross-platform scoped file search backend for `f ` mode.
+//! Cross-platform scoped file search backend and direct path navigation for `f ` mode.
 //!
-//! Uses `ignore::WalkBuilder` so `.gitignore` rules and user-configured
-//! exclusion patterns are respected out of the box, with a bounded visit
-//! budget to keep interactive keystrokes responsive even when searching `~`.
+//! Normal queries are served by the persistent in-memory [`crate::file_index::FileIndexService`],
+//! with [`search_files_walk`] retained as a bounded live-walk fallback before the initial
+//! snapshot finishes building. Neither path parses `.gitignore`; both follow `search_paths`,
+//! `excluded_paths`, hidden-entry filtering, and opaque macOS bundle boundaries.
 
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -384,7 +385,7 @@ fn split_parent_and_prefix(resolved: &str, windows: bool) -> Option<(&str, &str)
 	Some((parent_str, prefix))
 }
 
-fn current_home_dir() -> Option<PathBuf> {
+pub(crate) fn current_home_dir() -> Option<PathBuf> {
 	std::env::var("HOME")
 		.or_else(|_| std::env::var("USERPROFILE"))
 		.ok()
@@ -415,6 +416,12 @@ pub struct FileSearchRequest {
 /// filename matches. Non-ASCII names and directories are retained for ASCII
 /// queries so `ashley-core` can apply full pinyin matching.
 pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
+	search_files_walk(request)
+}
+
+/// Bounded live-walk fallback used while the persistent file index is building
+/// or when callers invoke stateless file search without a running index service.
+pub(crate) fn search_files_walk(request: &FileSearchRequest) -> Vec<IndexRecord> {
 	let trimmed = request.query.trim();
 	if trimmed.is_empty() || request.limit == 0 {
 		return Vec::new();
@@ -455,9 +462,11 @@ pub fn search_files(request: &FileSearchRequest) -> Vec<IndexRecord> {
 		builder
 			.max_depth(Some(MAX_WALK_DEPTH))
 			.hidden(!include_hidden)
-			.git_ignore(true)
-			.git_global(true)
-			.git_exclude(true)
+			.git_ignore(false)
+			.git_global(false)
+			.git_exclude(false)
+			.ignore(false)
+			.parents(false)
 			.follow_links(false)
 			.filter_entry(move |entry| {
 				if entry.depth() == 0 {
@@ -562,7 +571,7 @@ fn searchable_parent_dir(path: &Path, root: &Path, home: Option<&Path>) -> Optio
 	(!text.is_empty()).then(|| text.into_owned())
 }
 
-fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
+pub(crate) fn expand_tilde_with(raw: &str, home: Option<&Path>) -> PathBuf {
 	let windows = cfg!(windows);
 	if raw == "~"
 		&& let Some(home) = home
@@ -672,9 +681,41 @@ fn walk_entry_metadata(entry: &ignore::DirEntry, path: &Path) -> Option<std::fs:
 		.or_else(|| std::fs::metadata(path).ok())
 }
 
-fn path_to_record_with_home(path: &Path, file_name: &str, home_dir: Option<&Path>) -> IndexRecord {
+pub(crate) fn path_to_record_with_home(
+	path: &Path,
+	file_name: &str,
+	home_dir: Option<&Path>,
+) -> IndexRecord {
 	let metadata = std::fs::metadata(path).ok();
 	path_to_record_with_metadata(path, file_name, home_dir, metadata)
+}
+
+pub(crate) fn path_to_record_without_stat(
+	path: &Path,
+	file_name: &str,
+	home_dir: Option<&Path>,
+	is_dir: bool,
+) -> IndexRecord {
+	let full_path = path.to_string_lossy().into_owned();
+	let parent_display = path
+		.parent()
+		.map(|p| shorten_home_with(&p.to_string_lossy(), home_dir))
+		.filter(|s| !s.is_empty());
+
+	IndexRecord {
+		id: format!("file:{full_path}"),
+		kind: ItemKind::File,
+		title: file_name.to_owned(),
+		subtitle: parent_display,
+		aliases: Vec::new(),
+		icon_key: format!("file:{full_path}"),
+		payload: ItemPayload::File {
+			path: full_path,
+			is_dir,
+			size_bytes: None,
+			modified_unix_secs: None,
+		},
+	}
 }
 
 fn path_to_record_with_metadata(

@@ -14,6 +14,7 @@ use ashley_core::{
 use ashley_dict::DictEntry;
 #[cfg(target_os = "macos")]
 use ashley_dict::{DictionaryProvider, LookupRequest};
+use ashley_platform::file_index::{FileIndexConfig, FileIndexService};
 use ashley_platform::files::{FileSearchRequest, match_file_path, search_files};
 use ashley_platform::storage::{self, FrecencyJournal, HistoryJournal};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -174,6 +175,7 @@ struct TuiLauncher {
 	state: LauncherState,
 	view: ViewState,
 	stores: PersistedStores,
+	file_index: Option<Arc<FileIndexService>>,
 	query_input: TextInput,
 	action_menu_input: TextInput,
 	scroll: usize,
@@ -190,6 +192,10 @@ struct TuiLauncher {
 impl TuiLauncher {
 	fn open(data_dir: Option<&Path>, tx: mpsc::Sender<LauncherMsg>, now_secs: u64) -> Self {
 		let (cfg, frecency, history, rates, stores) = PersistedStores::open(data_dir);
+		let file_index = data_dir.map(|dir| {
+			let idx_cfg = FileIndexConfig::from_raw(&cfg.search_paths, &cfg.excluded_paths);
+			Arc::new(FileIndexService::new(dir.to_path_buf(), idx_cfg))
+		});
 		let mut state = LauncherState::with_persisted(cfg, frecency, history);
 		if let Some(rates) = rates {
 			state.set_exchange_rates(rates);
@@ -202,6 +208,7 @@ impl TuiLauncher {
 			state,
 			view,
 			stores,
+			file_index,
 			query_input: TextInput::default(),
 			action_menu_input: TextInput::default(),
 			scroll: 0,
@@ -220,6 +227,10 @@ impl TuiLauncher {
 	}
 
 	fn spawn_platform_discovery(&mut self) {
+		if let Some(svc) = self.file_index.as_ref() {
+			svc.start();
+		}
+
 		#[cfg(target_os = "macos")]
 		{
 			self.spawn_apps_refresh();
@@ -272,6 +283,9 @@ impl TuiLauncher {
 	fn reload_config_from_disk(&mut self, path: &Path) {
 		match storage::load_config_from(path) {
 			Ok(cfg) => {
+				if let Some(svc) = self.file_index.as_ref() {
+					svc.reconfigure(&cfg.search_paths, &cfg.excluded_paths);
+				}
 				self.state.replace_config(cfg);
 				self.view = self.state.view_state();
 				self.sync_inputs_from_view();
@@ -518,13 +532,19 @@ impl TuiLauncher {
 					limit,
 				} => {
 					let tx = self.tx.clone();
+					let file_index = self.file_index.clone();
+					let fuzzy = self.state.config().fuzzy_pinyin.into();
 					thread::spawn(move || {
-						let items = search_files(&FileSearchRequest {
+						let req = FileSearchRequest {
 							query,
 							paths,
 							excluded_paths,
 							limit: limit as usize,
-						});
+						};
+						let items = match file_index {
+							Some(svc) => svc.search(&req, fuzzy),
+							None => search_files(&req),
+						};
 						let _ = tx.send(LauncherMsg::FileSearchResults { request_id, items });
 					});
 				}
@@ -618,6 +638,9 @@ impl TuiLauncher {
 					);
 				}
 				Effect::RefreshIndex => {
+					if let Some(svc) = self.file_index.as_ref() {
+						svc.refresh();
+					}
 					self.spawn_platform_discovery();
 					self.toast_message = Some("Refreshing index…".to_owned());
 				}
@@ -1458,6 +1481,9 @@ pub(crate) fn run() -> Result<ExitCode, String> {
 		Ok(())
 	})();
 
+	if let Some(svc) = launcher.file_index.as_ref() {
+		svc.stop();
+	}
 	input_gate.stop();
 	let _ = reader_handle.join();
 	terminal.restore();

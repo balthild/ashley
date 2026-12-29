@@ -135,10 +135,10 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 - **Non-blocking effect split**: Confirmation side effects avoid blocking `@MainActor` ahead of
   `Effect::HidePanel`: `LauncherController` runs `CopyText` (`NSPasteboard.general`) and
   app/file/URL/reveal actions (`NSWorkspace.shared`) directly in Swift, performs
-  `FetchExchangeRates` via `URLSession`, debounces recursive `SearchFiles` by 70ms while running
-  `MatchFilePath` (`~` or `/`) immediately, and dispatches `FocusWindow` (on `WindowFocusExecutor`,
-  falling back to `NSRunningApplication.activate()` on error) and `EjectDisk` / `EjectAllDisks` off
-  `@MainActor` via `platformExecuteEffect`.
+  `FetchExchangeRates` via `URLSession`, debounces in-memory `SearchFiles` (`session.searchFiles`)
+  by 15ms while running `MatchFilePath` (`~` or `/`) immediately, and dispatches `FocusWindow` (on
+  `WindowFocusExecutor`, falling back to `NSRunningApplication.activate()` on error) and `EjectDisk`
+  / `EjectAllDisks` off `@MainActor` via `platformExecuteEffect`.
 - **`IconCache`**: Resolves `NSCache` memory hits, `symbol:`, and `pid:` keys synchronously on
   `@MainActor`, while moving filesystem `stat`, disk PNG cache I/O, 128 px CoreGraphics thumbnail
   rendering, and ImageIO PNG encoding off `@MainActor`. Volume icons (`volume:`) stay memory-only
@@ -239,6 +239,26 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   `BUNDLE_ALIAS_CACHE` in `windows.rs`, and notify both `apps/macos` (via UniFFI
   `AppDirectoryWatcher` / `AppChangeObserver`, invalidating affected `IconCache` entries and
   triggering `refreshApps()`) and the `ashley` TUI.
+- **Persistent multi-volume file-index watching**:
+  `ashley-platform::file_index::watcher_macos::MacFileIndexWatcher` uses per-device
+  `FSEventStreamCreateRelativeToDevice` scheduled on a serial `QOS_CLASS_UTILITY` GCD queue (never
+  `open()` + `DispatchSource`, which hangs on File Provider directories such as iCloud Drive and
+  `~/Library/CloudStorage`). Because user roots can span nested mount points (for example a
+  dedicated case-sensitive APFS volume mounted under a case-insensitive home volume), target
+  discovery enumerates `getfsstat` local mounts under `search_paths`, attaches one device-relative
+  stream per `(dev_t, relative_path)` (Apple's `FSEventStreamCreateRelativeToDevice` accepts a
+  single path per stream), and captures conservative pre-scan cursors via
+  `FSEventsGetLastEventIdForDeviceBeforeTime` + `FSEventsCopyUUIDForDevice`. On restart, persisted
+  `(mount_point, volume_uuid, last_event_id)` cursors pass directly into `sinceWhen` to replay
+  offline changes up to `kFSEventStreamEventFlagHistoryDone` for both the desktop app and
+  short-lived CLI/TUI sessions (peer readers also run an in-memory-only `FSEvents` watcher so they
+  stay real-time without rewriting `file_index.bin` or re-reading snapshots, and cursor-only
+  `last_event_id` advances without tree or volume-topology changes skip redundant disk rewrites).
+  Canonical device-relative callback paths remap back to configured indexed roots (handling `/var`
+  -> `/private/var` symlinks and `/System/Volumes/Data` prefixes), reconcile affected directories by
+  exact UTF-8 name equality (preserving case-sensitive APFS siblings), and fall back to subtree or
+  full rescans on `MustScanSubDirs`, dropped/wrapped event flags, UUID rotation, or
+  `Mount`/`Unmount` topology changes.
 - **System Settings discovery**: Scans `com.apple.Settings.extension.ui` `.appex` bundles
   (`allowsXAppleSystemPreferencesURLScheme`) under `/System/Library/ExtensionKit/Extensions` and
   `System Settings.app/Contents/PlugIns` (skipping internal `FollowUpSettingsExtension` and
@@ -423,17 +443,6 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   restored. Routine verification therefore runs `make macos-build` instead of `make macos-app`.
 
 ## Deferred macOS Designs
-
-### Deferred: Persistent File-Index Watching
-
-Live application-directory watching is implemented via `FSEvents` (see
-[Application and System Settings Discovery](#application-and-system-settings-discovery)). Any future
-persistent file-index watcher covering user folders must likewise use `FSEvents` rather than
-`open()` + `DispatchSource`, because `open()` + `DispatchSource` hangs on File Provider directories
-(`iCloud Drive` and `~/Library/CloudStorage`). Watchers must also account for `FSEvents` semantics:
-`rename(2)` emits `Renamed` on both old and new paths, moves to Trash emit a single `Renamed` whose
-target no longer exists on disk (batched for multi-file drags), and callbacks arrive after
-`rename(2)` has completed on disk.
 
 ### Deferred: Keychain Helper
 

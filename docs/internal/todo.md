@@ -50,11 +50,14 @@ Staged roadmap targeting an interactive terminal shell while starting with compo
 - **Dedicated calculator card UI**: Default mode currently renders inline `RowKind::Calculator`
   results using standard `ResultRow` cells. A dedicated Raycast-style split expression/result card
   can be layered on later without changing `ashley-calc`.
-- **Persistent file-index watching**: Live macOS application-directory watching is implemented via
-  `FSEvents` ([macos.md](macos.md#application-and-system-settings-discovery)); live watching for a
-  persistent file index (and Windows `ReadDirectoryChangesW` app-directory parity) remains deferred.
-  On macOS, any future file-index watcher must likewise use `FSEvents` rather than `open()` +
-  `DispatchSource` ([macos.md](macos.md#deferred-persistent-file-index-watching)).
+- **Non-macOS live file-index watching**: Persistent file indexing (`file_index.bin`, peer-writable
+  desktop/CLI lease coordination, and `ignore::WalkParallel` scans) is implemented cross-platform
+  with live multi-volume `FSEvents` + `sinceWhen` catch-up on macOS
+  ([macos.md](macos.md#application-and-system-settings-discovery)). Non-macOS platforms currently
+  refresh stale snapshots on a background TTL; native Windows `ReadDirectoryChangesW` (plus optional
+  elevated NTFS MFT / USN Journal via `usn-journal-rs` / `ntfs-reader`) and Linux `inotify` live
+  watchers (alongside Windows `ReadDirectoryChangesW` app-directory parity) remain future platform
+  adapters.
 - **macOS Keychain secret storage**: Deferred until Ashley stores secrets. Follow the standalone C
   helper design in [macos.md](macos.md#deferred-keychain-helper).
 - **Third-party transparent overlays vs. IME outside-click guard**:

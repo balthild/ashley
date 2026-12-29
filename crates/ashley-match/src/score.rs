@@ -159,6 +159,38 @@ impl Matcher {
 		self.match_compiled(query, candidate, &graph)
 	}
 
+	/// Scores `query` against a single candidate string without allocating
+	/// highlight spans on the single-term ASCII fast path.
+	///
+	/// Produces the exact same `Some(score)` / `None` result as
+	/// [`Self::match_text`] and is designed for high-volume pre-ranking over
+	/// persistent file indexes before final highlight computation.
+	pub fn score_text(&mut self, query: &str, candidate: &str) -> Option<u32> {
+		let trimmed = query.trim();
+		if trimmed.is_empty() {
+			return Some(0);
+		}
+
+		self.ensure_query_cached(trimmed);
+		let cached = self
+			.cached_query
+			.as_ref()
+			.expect("cached query initialized by ensure_query_cached");
+		if cached.terms.len() == 1 && candidate.is_ascii() {
+			let term = &cached.terms[0];
+			let raw_score = term
+				.atom
+				.score(Utf32Str::Ascii(candidate.as_bytes()), &mut self.nucleo)?;
+			let mut total_score = i32::from(raw_score);
+			if eq_ignore_ascii_case_collapsed(candidate, cached.trimmed.as_str()) {
+				total_score = total_score.saturating_add(BONUS_EXACT_MATCH as i32);
+			}
+			return (total_score > 0).then_some(total_score as u32);
+		}
+
+		self.match_text(query, candidate).map(|m| m.score)
+	}
+
 	/// Matches `query` against a candidate paired with its precompiled [`TextGraph`].
 	///
 	/// Whitespace-separated terms are evaluated with AND semantics in any order.
@@ -1433,5 +1465,34 @@ mod tests {
 
 		assert!(filename_both.score > filename_plus_dir.score);
 		assert!(dir_entry_itself.score > dir_only.score);
+	}
+
+	#[test]
+	fn score_text_matches_match_text_identically() {
+		for profile in [MatchProfile::Default, MatchProfile::Path] {
+			let mut matcher = Matcher::new(MatchConfig {
+				profile,
+				..Default::default()
+			});
+			let queries = ["", "rs", "Cargo.toml", "ashley core", "wenjian", "xyz"];
+			let candidates = [
+				"main.rs",
+				"rs",
+				"Cargo.toml",
+				"ashley-core",
+				"本地文件.txt",
+				"README.md",
+			];
+			for query in queries {
+				for candidate in candidates {
+					let fast = matcher.score_text(query, candidate);
+					let full = matcher.match_text(query, candidate).map(|m| m.score);
+					assert_eq!(
+						fast, full,
+						"mismatch for profile={profile:?} query={query:?} candidate={candidate:?}"
+					);
+				}
+			}
+		}
 	}
 }

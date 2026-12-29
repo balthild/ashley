@@ -162,6 +162,7 @@ version = "0.4.1"
 dependencies = [
  "ashley-core",
  "ashley-dict",
+ "ashley-match",
  "ashley-store",
  "ignore",
  "libc",

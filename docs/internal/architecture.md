@@ -42,8 +42,8 @@ dependencies are strictly one-way (`calc`, `match`, `store`, and `dict` are leav
 ```text
 ashley-calc  ──┐
 ashley-match ──┼─> ashley-core ────────────────┐
-ashley-dict  ──┘        │                      ├─> ashley-ffi
-     └──────────────────┼──> ashley-platform ──┼─> ashley (CLI/TUI)
+ashley-dict  ──┘   │    │                      ├─> ashley-ffi
+     └─────────────┴────┼──> ashley-platform ──┼─> ashley (CLI/TUI)
 ashley-store ───────────┘
 ```
 
@@ -87,20 +87,30 @@ ashley-store ───────────┘
   windows (or `0` when only one window exists or no standard window holds focus), initial backward
   activation highlights the last window, and confirmation optimistically advances focus MRU for
   rapid blind switching.
-- **File search and path navigation**: In `ModeId::FileSearch`, normal queries dispatch scoped
-  recursive search (`Effect::SearchFiles`). Single-term queries pre-filter and rank against entry
-  names only so matching a directory name does not flood results with descendant files, whereas
-  multi-term queries also match against each entry's shortened relative parent directory in a
-  separate secondary pre-filter bucket (so directory hits cannot starve filename hits) and rank
-  parent-directory matches at a lower field weight than filename matches. Queries starting with `/`,
-  `~` (`~`, `~/...`, and `~\...` expanded against the home directory), or a Windows root (`C:\`,
-  `C:/`, `\\...`) switch to direct filesystem path matching (`Effect::MatchFilePath` /
-  `InputEvent::FilePathResults`). Existing directories (and symlinks to directories) list their
-  contents (`Directory`), existing files and non-directory symlinks return that entry (`File`), and
-  nonexistent paths prefix-match entries in their parent directory (`Prefix`, including trailing
-  `/.` or `\.` for dotfiles). Pressing `Tab` (`InputEvent::CompleteSelection`) fills the selected
-  entry's path for `Directory` and `Prefix` results, preserving `~` prefix and separator formatting
-  and appending the matching directory separator.
+- **File search and path navigation**: In `ModeId::FileSearch`, normal queries dispatch
+  `Effect::SearchFiles` against `ashley-platform::file_index::FileIndexService` (a peer-writable
+  persistent flat parent-pointer arena stored in `file_index.bin`, built via `ignore::WalkParallel`
+  without `.gitignore` parsing and filtering hidden entries, `excluded_paths`, and opaque macOS
+  bundles, with bounded live walk as a cold-start fallback until the initial scan completes).
+  Desktop and CLI/TUI processes coordinate via a non-blocking `file_index.maint.lock` lease and
+  short `file_index.write.lock` monotonic atomic swaps so either side can build, catch up, watch,
+  and persist the index without clobbering concurrent work (on macOS, peer readers also attach an
+  in-memory-only `FSEvents` watcher so search stays real-time even if the lease holder has not
+  flushed yet or is suspended, while only the lease holder writes `file_index.bin`). Single-term
+  queries pre-filter via a 32-bit ASCII/pinyin `char_mask` and tier ASCII hits before `ashley-match`
+  pre-ranking so matching a directory name does not flood results with descendant files, whereas
+  multi-term queries exploit the arena's permanent `parent < child` invariant to propagate per-term
+  directory hit masks in a single forward pass and rank parent-directory matches at a lower field
+  weight than filename matches (only materializing full paths and `stat` metadata for the winning
+  candidate pool). Queries starting with `/`, `~` (`~`, `~/...`, and `~\...` expanded against the
+  home directory), or a Windows root (`C:\`, `C:/`, `\\...`) switch to direct filesystem path
+  matching (`Effect::MatchFilePath` / `InputEvent::FilePathResults`). Existing directories (and
+  symlinks to directories) list their contents (`Directory`), existing files and non-directory
+  symlinks return that entry (`File`), and nonexistent paths prefix-match entries in their parent
+  directory (`Prefix`, including trailing `/.` or `\.` for dotfiles). Pressing `Tab`
+  (`InputEvent::CompleteSelection`) fills the selected entry's path for `Directory` and `Prefix`
+  results, preserving `~` prefix and separator formatting and appending the matching directory
+  separator.
 - **Disk ejection**: Entering `ModeId::Eject` emits `Effect::RefreshDisks` and lists or searches
   mounted removable drives, external disks, and virtual disk images without a split detail pane.
   When no ejectable volumes are mounted, `ViewState` stays in `WindowTier::Compact` and overrides
@@ -169,7 +179,10 @@ and they feed flattened pinyin strings into generic fuzzy matchers.
   independent literal fuzzy terms evaluated with unordered AND semantics. Each term takes its best
   score across `nucleo-matcher` (using literal `AtomKind::Fuzzy` atoms rather than fzf operator
   syntax) and the pinyin DP scorer on a calibrated scale; within a field, term scores sum with an
-  in-order bonus, an overlap penalty, and a single merged coverage adjustment.
+  in-order bonus, an overlap penalty, and a single merged coverage adjustment. `ashley-match` also
+  exposes a zero-span single-term ASCII scoring path (`Matcher::score_text`) and a fuzzy-pinyin-safe
+  32-bit character-presence mask (`char_mask_for_text` / `QueryMask`) used by `file_index` to
+  pre-filter large filename arenas without dropping valid Han or diacritic-folded matches.
   `Matcher::match_fields` evaluates weighted fields with cross-field AND (so queries like `"zed
   ashley"` can match a window's app alias and title together) while granting a single-field cohesion
   bonus to full-weight fields. When a single secondary alias wins, `ashley-core` prefers

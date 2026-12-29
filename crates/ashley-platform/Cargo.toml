@@ -10,6 +10,7 @@ description = "OS-specific discovery, window switching, dictionary, and effect a
 [dependencies]
 ashley-core = { workspace = true }
 ashley-dict = { workspace = true }
+ashley-match = { workspace = true }
 ashley-store = { workspace = true }
 ignore = { workspace = true }
 serde = { workspace = true }

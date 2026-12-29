@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use ashley_core::LauncherState;
 use ashley_core::dict::{DictionaryProvider, LookupRequest};
 use ashley_platform::exchange_rates::{FRANKFURTER_V2_RATES_URL, parse_frankfurter_v2_rates};
+use ashley_platform::file_index::{FileIndexConfig, FileIndexService};
 use ashley_platform::files::{FileSearchRequest, match_file_path, search_files};
 use ashley_platform::storage::{self, FrecencyJournal, HistoryJournal};
 
@@ -35,6 +36,7 @@ pub struct LauncherSession {
 	state: Mutex<LauncherState>,
 	frecency_journal: Mutex<Option<FrecencyJournal>>,
 	history_journal: Mutex<Option<HistoryJournal>>,
+	file_index: Option<Arc<FileIndexService>>,
 }
 
 #[uniffi::export]
@@ -46,6 +48,7 @@ impl LauncherSession {
 			state: Mutex::new(LauncherState::default()),
 			frecency_journal: Mutex::new(None),
 			history_journal: Mutex::new(None),
+			file_index: None,
 		})
 	}
 
@@ -56,6 +59,7 @@ impl LauncherSession {
 			state: Mutex::new(LauncherState::new(config.into())),
 			frecency_journal: Mutex::new(None),
 			history_journal: Mutex::new(None),
+			file_index: None,
 		})
 	}
 
@@ -79,6 +83,11 @@ impl LauncherSession {
 			.unwrap_or_default();
 		storage::prune_missing_files(&mut history);
 
+		let file_index = storage::default_data_dir().ok().map(|dir| {
+			let idx_cfg = FileIndexConfig::from_raw(&config.search_paths, &config.excluded_paths);
+			Arc::new(FileIndexService::new(dir, idx_cfg))
+		});
+
 		let mut state = LauncherState::with_persisted(config, frecency, history);
 		if let Ok(Some(rates)) = storage::load_exchange_rates() {
 			state.set_exchange_rates(rates);
@@ -87,7 +96,68 @@ impl LauncherSession {
 			state: Mutex::new(state),
 			frecency_journal: Mutex::new(frecency_journal),
 			history_journal: Mutex::new(history_journal),
+			file_index,
 		})
+	}
+
+	/// Starts background persistent file indexing, snapshot loading, and live watching.
+	pub fn start_file_index(&self) {
+		if let Some(svc) = self.file_index.as_ref() {
+			svc.start();
+		}
+	}
+
+	/// Reconfigures the persistent file index if `search_paths` or `excluded_paths` changed.
+	pub fn reconfigure_file_index(&self) {
+		let Some(svc) = self.file_index.as_ref() else {
+			return;
+		};
+		let (paths, excluded) = {
+			let state = self.state.lock().expect("launcher state mutex poisoned");
+			let cfg = state.config();
+			(cfg.search_paths.clone(), cfg.excluded_paths.clone())
+		};
+		svc.reconfigure(&paths, &excluded);
+	}
+
+	/// Triggers a background rescan/refresh of the persistent file index.
+	pub fn refresh_file_index(&self) {
+		if let Some(svc) = self.file_index.as_ref() {
+			svc.refresh();
+		}
+	}
+
+	/// Stops live file-index watching and flushes any dirty snapshot changes to disk.
+	pub fn stop_file_index(&self) {
+		if let Some(svc) = self.file_index.as_ref() {
+			svc.stop();
+		}
+	}
+
+	/// Searches the persistent in-memory file index (falling back to a bounded live walk
+	/// while the initial cold scan is still running).
+	pub fn search_files(
+		&self,
+		query: String,
+		paths: Vec<String>,
+		excluded_paths: Vec<String>,
+		limit: u32,
+	) -> Vec<IndexRecord> {
+		let request = FileSearchRequest {
+			query,
+			paths,
+			excluded_paths,
+			limit: limit as usize,
+		};
+		let fuzzy = {
+			let state = self.state.lock().expect("launcher state mutex poisoned");
+			state.config().fuzzy_pinyin.into()
+		};
+		let records = match self.file_index.as_ref() {
+			Some(svc) => svc.search(&request, fuzzy),
+			None => search_files(&request),
+		};
+		records.into_iter().map(Into::into).collect()
 	}
 
 	/// Appends pending frecency events to the multi-process journal and merges any
