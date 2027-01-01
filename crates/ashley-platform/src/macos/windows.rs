@@ -16,14 +16,15 @@ use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use ashley_core::{IndexRecord, ItemKind, ItemPayload, WindowFocusUpdate};
+use ashley_core::{IndexRecord, ItemKind, ItemPayload, WindowFocusUpdate, WindowSpace};
 use objc2_application_services::{
 	AXCopyMultipleAttributeOptions, AXError, AXIsProcessTrusted, AXIsProcessTrustedWithOptions,
 	AXUIElement, kAXTrustedCheckOptionPrompt,
 };
 use objc2_core_foundation::{
-	CFArray, CFBoolean, CFDictionary, CFIndex, CFNumber, CFRange, CFRetained, CFString,
+	CFArray, CFBoolean, CFData, CFDictionary, CFIndex, CFNumber, CFRange, CFRetained, CFString,
 	CFStringBuiltInEncodings, CFType,
 };
 use objc2_core_graphics::{
@@ -105,14 +106,71 @@ struct ProcessInfoRec {
 	process_app_ref: *mut c_void,
 }
 
+/// SkyLight `SLSCopyWindowsWithOptionsAndTags` option selecting active
+/// (non-minimized, non-hidden) windows on the queried Spaces.
+const SLS_SPACE_WINDOWS_ACTIVE: u32 = 0x2;
+/// SkyLight `SLSCopyWindowsWithOptionsAndTags` option selecting all windows
+/// (including minimized and hidden-app windows) associated with the queried Spaces.
+const SLS_SPACE_WINDOWS_ALL: u32 = 0x7;
+/// SkyLight window tag bit identifying a standard document/user window.
+const SLS_WINDOW_TAG_DOCUMENT: i64 = 0x1;
+/// SkyLight window attribute bit identifying a window ordered in on its Space.
+const SLS_WINDOW_ATTR_ORDERED_IN: i64 = 0x2;
+/// SkyLight `SLSCopyManagedDisplaySpaces` type value for a regular Desktop Space.
+const SLS_SPACE_TYPE_DESKTOP: i64 = 0;
+/// SkyLight `SLSCopyManagedDisplaySpaces` type value for a Fullscreen Space.
+const SLS_SPACE_TYPE_FULLSCREEN: i64 = 4;
+
+/// FourCharCode `'coco'` embedded in AppKit's 20-byte AX remote token.
+const AX_REMOTE_TOKEN_MAGIC: u32 = u32::from_be_bytes(*b"coco");
+/// Upper bound on element IDs scanned per process when resolving an off-Space
+/// `AXUIElement` via `_AXUIElementCreateWithRemoteToken`.
+const MAX_AX_REMOTE_TOKEN_SCAN: u64 = 1000;
+/// Per-process time budget when probing off-Space titles via remote tokens during enumeration.
+const AX_REMOTE_TOKEN_ENUM_BUDGET: Duration = Duration::from_millis(50);
+/// Per-element IPC timeout during off-Space remote-token title discovery.
+const AX_REMOTE_TOKEN_ENUM_TIMEOUT_SECS: f32 = 0.05;
+/// Time budget when locating an off-Space window via remote tokens during `focus_window`.
+const AX_REMOTE_TOKEN_FOCUS_BUDGET: Duration = Duration::from_millis(150);
+
 type SlpsSetFrontProcessWithOptionsFn =
 	unsafe extern "C" fn(*mut ProcessSerialNumber, CGWindowID, u32) -> i32;
 type SlpsPostEventRecordToFn = unsafe extern "C" fn(*mut ProcessSerialNumber, *mut u8) -> i32;
+
+type SlsMainConnectionIdFn = unsafe extern "C" fn() -> c_int;
+type SlsCopyManagedDisplaySpacesFn = unsafe extern "C" fn(c_int) -> *const CFArray;
+type SlsCopyWindowsWithOptionsAndTagsFn =
+	unsafe extern "C" fn(c_int, u32, *const CFArray, u32, *mut i64, *mut i64) -> *const CFArray;
+type SlsWindowQueryWindowsFn = unsafe extern "C" fn(c_int, *const CFArray, c_int) -> *const CFType;
+type SlsWindowQueryResultCopyWindowsFn = unsafe extern "C" fn(*const CFType) -> *const CFType;
+type SlsWindowIteratorAdvanceFn = unsafe extern "C" fn(*const CFType) -> bool;
+type SlsWindowIteratorGetWindowIdFn = unsafe extern "C" fn(*const CFType) -> CGWindowID;
+type SlsWindowIteratorGetPidFn = unsafe extern "C" fn(*const CFType) -> c_int;
+type SlsWindowIteratorGetLevelFn = unsafe extern "C" fn(*const CFType) -> c_int;
+type SlsWindowIteratorGetAttributesFn = unsafe extern "C" fn(*const CFType) -> i64;
+type SlsWindowIteratorGetTagsFn = unsafe extern "C" fn(*const CFType) -> i64;
+type SlsWindowIteratorGetParentIdFn = unsafe extern "C" fn(*const CFType) -> CGWindowID;
 
 #[derive(Clone, Copy)]
 struct SkyLightFrontingApi {
 	set_front_process_with_options: SlpsSetFrontProcessWithOptionsFn,
 	post_event_record_to: SlpsPostEventRecordToFn,
+}
+
+#[derive(Clone, Copy)]
+struct SkyLightSpaceApi {
+	main_connection_id: SlsMainConnectionIdFn,
+	copy_managed_display_spaces: SlsCopyManagedDisplaySpacesFn,
+	copy_windows_with_options_and_tags: SlsCopyWindowsWithOptionsAndTagsFn,
+	window_query_windows: SlsWindowQueryWindowsFn,
+	window_query_result_copy_windows: SlsWindowQueryResultCopyWindowsFn,
+	window_iterator_advance: SlsWindowIteratorAdvanceFn,
+	window_iterator_get_window_id: SlsWindowIteratorGetWindowIdFn,
+	window_iterator_get_pid: SlsWindowIteratorGetPidFn,
+	window_iterator_get_level: SlsWindowIteratorGetLevelFn,
+	window_iterator_get_attributes: SlsWindowIteratorGetAttributesFn,
+	window_iterator_get_tags: SlsWindowIteratorGetTagsFn,
+	window_iterator_get_parent_id: SlsWindowIteratorGetParentIdFn,
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -121,6 +179,9 @@ unsafe extern "C" {
 	// `AXUIElement` window back to its `CGWindowID`. Not exposed in Apple's
 	// public headers, so `objc2-application-services` does not generate it.
 	fn _AXUIElementGetWindow(element: &AXUIElement, window_id: *mut CGWindowID) -> AXError;
+	// Accessibility SPI used to reconstruct an `AXUIElement` for an off-Space
+	// Cocoa window from its 20-byte `(pid, 0, 'coco', element_id)` remote token.
+	fn _AXUIElementCreateWithRemoteToken(data: &CFData) -> *const AXUIElement;
 	fn GetProcessForPID(pid: c_int, psn: *mut ProcessSerialNumber) -> i32;
 	fn GetProcessInformation(psn: *const ProcessSerialNumber, info: *mut ProcessInfoRec) -> i32;
 }
@@ -483,6 +544,7 @@ pub fn quick_window_snapshot(
 				window_id: wid,
 				app_name: owner_name.clone(),
 				pid: *pid,
+				space: None,
 			},
 		});
 	}
@@ -508,6 +570,7 @@ pub fn quick_window_snapshot(
 					window_id: win.window_id,
 					app_name: owner_for_self.clone(),
 					pid: current_pid,
+					space: None,
 				},
 			});
 		}
@@ -517,6 +580,7 @@ pub fn quick_window_snapshot(
 		live_window_ids,
 		candidate_windows,
 		focus_update,
+		active_space_ids: collect_active_space_ids(),
 	})
 }
 
@@ -774,16 +838,721 @@ fn front_single_window(pid: u32, window_id: u64) -> bool {
 	down_err == 0 && up_err == 0
 }
 
-/// Enumerates open user windows on the current Space (plus minimized and
-/// hidden-app windows) as [`IndexRecord`] items in WindowServer front-to-back
+fn skylight_space_api() -> Option<SkyLightSpaceApi> {
+	static API: OnceLock<Option<SkyLightSpaceApi>> = OnceLock::new();
+	*API.get_or_init(|| unsafe {
+		let handle = libc::dlopen(
+			c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight".as_ptr(),
+			libc::RTLD_LAZY,
+		);
+		if handle.is_null() {
+			return None;
+		}
+		macro_rules! load_sym {
+			($name:literal, $ty:ty) => {{
+				let sym = libc::dlsym(handle, $name.as_ptr());
+				if sym.is_null() {
+					return None;
+				}
+				std::mem::transmute::<*mut c_void, $ty>(sym)
+			}};
+		}
+		Some(SkyLightSpaceApi {
+			main_connection_id: load_sym!(c"SLSMainConnectionID", SlsMainConnectionIdFn),
+			copy_managed_display_spaces: load_sym!(
+				c"SLSCopyManagedDisplaySpaces",
+				SlsCopyManagedDisplaySpacesFn
+			),
+			copy_windows_with_options_and_tags: load_sym!(
+				c"SLSCopyWindowsWithOptionsAndTags",
+				SlsCopyWindowsWithOptionsAndTagsFn
+			),
+			window_query_windows: load_sym!(c"SLSWindowQueryWindows", SlsWindowQueryWindowsFn),
+			window_query_result_copy_windows: load_sym!(
+				c"SLSWindowQueryResultCopyWindows",
+				SlsWindowQueryResultCopyWindowsFn
+			),
+			window_iterator_advance: load_sym!(c"SLSWindowIteratorAdvance", SlsWindowIteratorAdvanceFn),
+			window_iterator_get_window_id: load_sym!(
+				c"SLSWindowIteratorGetWindowID",
+				SlsWindowIteratorGetWindowIdFn
+			),
+			window_iterator_get_pid: load_sym!(c"SLSWindowIteratorGetPID", SlsWindowIteratorGetPidFn),
+			window_iterator_get_level: load_sym!(
+				c"SLSWindowIteratorGetLevel",
+				SlsWindowIteratorGetLevelFn
+			),
+			window_iterator_get_attributes: load_sym!(
+				c"SLSWindowIteratorGetAttributes",
+				SlsWindowIteratorGetAttributesFn
+			),
+			window_iterator_get_tags: load_sym!(c"SLSWindowIteratorGetTags", SlsWindowIteratorGetTagsFn),
+			window_iterator_get_parent_id: load_sym!(
+				c"SLSWindowIteratorGetParentID",
+				SlsWindowIteratorGetParentIdFn
+			),
+		})
+	})
+}
+
+#[derive(Debug, Clone)]
+struct SpaceDescriptor {
+	id: u64,
+	order: u32,
+	is_current: bool,
+	is_fullscreen: bool,
+	label: String,
+}
+
+#[derive(Debug, Clone)]
+struct SpaceTopology {
+	spaces: Vec<SpaceDescriptor>,
+	by_id: HashMap<u64, usize>,
+	/// Maps each `CGWindowID` to all managed Space IDs containing it in Mission Control order.
+	window_spaces: HashMap<u64, Vec<u64>>,
+}
+
+impl SpaceTopology {
+	fn space_for_window(&self, window_id: u64) -> Option<WindowSpace> {
+		let space_ids = self.window_spaces.get(&window_id)?;
+		if space_ids.is_empty() {
+			return None;
+		}
+		// Sticky ("All Desktops") windows reside on multiple Spaces including an
+		// active Space; leave `space: None` so they stay pinned to the current
+		// desktop even across immediate fast-snapshot Space transitions.
+		let active_space = space_ids.iter().find_map(|id| {
+			self
+				.by_id
+				.get(id)
+				.map(|&idx| &self.spaces[idx])
+				.filter(|desc| desc.is_current)
+		});
+		if let Some(active) = active_space {
+			if space_ids.len() > 1 {
+				return None;
+			}
+			return Some(WindowSpace {
+				id: active.id,
+				label: active.label.clone(),
+				order: active.order,
+				is_current: true,
+			});
+		}
+
+		let first = space_ids
+			.iter()
+			.find_map(|id| self.by_id.get(id).map(|&idx| &self.spaces[idx]))?;
+		Some(WindowSpace {
+			id: first.id,
+			label: first.label.clone(),
+			order: first.order,
+			is_current: false,
+		})
+	}
+
+	fn other_space_ids(&self) -> Vec<u64> {
+		self
+			.spaces
+			.iter()
+			.filter(|desc| !desc.is_current)
+			.map(|desc| desc.id)
+			.collect()
+	}
+
+	fn is_fullscreen_space(&self, space_id: u64) -> bool {
+		self
+			.by_id
+			.get(&space_id)
+			.is_some_and(|&idx| self.spaces[idx].is_fullscreen)
+	}
+}
+
+fn cf_number_u64_array(values: &[u64]) -> CFRetained<CFArray<CFNumber>> {
+	let nums: Vec<CFRetained<CFNumber>> = values
+		.iter()
+		.map(|&v| CFNumber::new_i64(v as i64))
+		.collect();
+	let refs: Vec<&CFNumber> = nums.iter().map(|n| &**n).collect();
+	CFArray::from_objects(&refs)
+}
+
+fn extract_space_id(
+	dict: &CFDictionary,
+	key_id64: &CFString,
+	key_managed_id: &CFString,
+) -> Option<u64> {
+	cf_dict_i64(dict, key_id64)
+		.or_else(|| cf_dict_i64(dict, key_managed_id))
+		.and_then(|v| u64::try_from(v).ok())
+		.filter(|&id| id != 0)
+}
+
+fn collect_active_space_ids() -> Vec<u64> {
+	let Some(api) = skylight_space_api() else {
+		return Vec::new();
+	};
+	let cid = unsafe { (api.main_connection_id)() };
+	let raw = unsafe { (api.copy_managed_display_spaces)(cid) };
+	let Some(non_null) = NonNull::new(raw.cast_mut()) else {
+		return Vec::new();
+	};
+	let displays = unsafe { CFRetained::from_raw(non_null) };
+
+	let key_current = CFString::from_str("Current Space");
+	let key_id64 = CFString::from_str("id64");
+	let key_managed_id = CFString::from_str("ManagedSpaceID");
+	let mut active_ids = Vec::new();
+
+	for idx in 0..displays.count() {
+		let Some(display_dict) = cf_array_element::<CFDictionary>(&displays, idx) else {
+			continue;
+		};
+		let Some(current_val) = cf_dict_get_cf_type(&display_dict, &key_current) else {
+			continue;
+		};
+		let Ok(current_dict) = current_val.downcast::<CFDictionary>() else {
+			continue;
+		};
+		if let Some(id) = extract_space_id(&current_dict, &key_id64, &key_managed_id)
+			&& !active_ids.contains(&id)
+		{
+			active_ids.push(id);
+		}
+	}
+	active_ids
+}
+
+fn collect_space_topology() -> Option<SpaceTopology> {
+	let api = skylight_space_api()?;
+	let cid = unsafe { (api.main_connection_id)() };
+	let raw = unsafe { (api.copy_managed_display_spaces)(cid) };
+	let non_null = NonNull::new(raw.cast_mut())?;
+	let displays = unsafe { CFRetained::from_raw(non_null) };
+
+	let key_current = CFString::from_str("Current Space");
+	let key_spaces = CFString::from_str("Spaces");
+	let key_id64 = CFString::from_str("id64");
+	let key_managed_id = CFString::from_str("ManagedSpaceID");
+	let key_type = CFString::from_str("type");
+
+	let mut active_space_ids: HashSet<u64> = HashSet::new();
+	let mut spaces: Vec<SpaceDescriptor> = Vec::new();
+	let mut by_id: HashMap<u64, usize> = HashMap::new();
+	let mut desktop_number: u32 = 0;
+
+	for d_idx in 0..displays.count() {
+		let Some(display_dict) = cf_array_element::<CFDictionary>(&displays, d_idx) else {
+			continue;
+		};
+		if let Some(current_val) = cf_dict_get_cf_type(&display_dict, &key_current)
+			&& let Ok(current_dict) = current_val.downcast::<CFDictionary>()
+			&& let Some(active_id) = extract_space_id(&current_dict, &key_id64, &key_managed_id)
+		{
+			active_space_ids.insert(active_id);
+		}
+		let Some(spaces_val) = cf_dict_get_cf_type(&display_dict, &key_spaces) else {
+			continue;
+		};
+		let Ok(spaces_array) = spaces_val.downcast::<CFArray>() else {
+			continue;
+		};
+		for s_idx in 0..spaces_array.count() {
+			let Some(space_dict) = cf_array_element::<CFDictionary>(&spaces_array, s_idx) else {
+				continue;
+			};
+			let Some(id) = extract_space_id(&space_dict, &key_id64, &key_managed_id) else {
+				continue;
+			};
+			if by_id.contains_key(&id) {
+				continue;
+			}
+			let space_type = cf_dict_i64(&space_dict, &key_type).unwrap_or(SLS_SPACE_TYPE_DESKTOP);
+			let (is_fullscreen, label) = match space_type {
+				SLS_SPACE_TYPE_DESKTOP => {
+					desktop_number += 1;
+					(false, format!("Desktop {desktop_number}"))
+				}
+				SLS_SPACE_TYPE_FULLSCREEN => (true, "Fullscreen".to_owned()),
+				_ => continue,
+			};
+			let order = spaces.len() as u32;
+			by_id.insert(id, spaces.len());
+			spaces.push(SpaceDescriptor {
+				id,
+				order,
+				is_current: false,
+				is_fullscreen,
+				label,
+			});
+		}
+	}
+
+	if spaces.is_empty() {
+		return None;
+	}
+
+	for desc in &mut spaces {
+		desc.is_current = active_space_ids.contains(&desc.id);
+	}
+
+	let mut window_spaces: HashMap<u64, Vec<u64>> = HashMap::new();
+	for desc in &spaces {
+		let space_arr = cf_number_u64_array(&[desc.id]);
+		let mut set_tags: i64 = 0;
+		let mut clear_tags: i64 = 0;
+		let raw_wids = unsafe {
+			(api.copy_windows_with_options_and_tags)(
+				cid,
+				0,
+				space_arr.as_opaque(),
+				SLS_SPACE_WINDOWS_ALL,
+				&mut set_tags,
+				&mut clear_tags,
+			)
+		};
+		let Some(wids_ptr) = NonNull::new(raw_wids.cast_mut()) else {
+			continue;
+		};
+		let wids = unsafe { CFRetained::from_raw(wids_ptr) };
+		for idx in 0..wids.count() {
+			let Some(num) = cf_array_element::<CFNumber>(&wids, idx) else {
+				continue;
+			};
+			if let Some(wid) = num
+				.as_i64()
+				.and_then(|v| u32::try_from(v).ok())
+				.map(u64::from)
+				&& wid != 0
+			{
+				let list = window_spaces.entry(wid).or_default();
+				if !list.contains(&desc.id) {
+					list.push(desc.id);
+				}
+			}
+		}
+	}
+
+	Some(SpaceTopology {
+		spaces,
+		by_id,
+		window_spaces,
+	})
+}
+
+/// Applies Space placement metadata to enumerated window records and refines
+/// Fullscreen Space labels from their owning application names (matching macOS
+/// Mission Control, including `"App A & App B"` for Split View).
+fn apply_space_metadata(records: &mut [IndexRecord], topology: Option<&SpaceTopology>) {
+	let Some(topology) = topology else {
+		return;
+	};
+
+	let mut fullscreen_apps: HashMap<u64, Vec<String>> = HashMap::new();
+	for record in records.iter_mut() {
+		let ItemPayload::Window {
+			window_id,
+			app_name,
+			space,
+			..
+		} = &mut record.payload
+		else {
+			continue;
+		};
+		let resolved = topology.space_for_window(*window_id);
+		if let Some(ws) = &resolved
+			&& topology.is_fullscreen_space(ws.id)
+		{
+			let apps = fullscreen_apps.entry(ws.id).or_default();
+			if !app_name.is_empty()
+				&& !apps
+					.iter()
+					.any(|existing| existing.eq_ignore_ascii_case(app_name))
+			{
+				apps.push(app_name.clone());
+			}
+		}
+		*space = resolved;
+	}
+
+	if fullscreen_apps.is_empty() {
+		return;
+	}
+
+	for record in records.iter_mut() {
+		let ItemPayload::Window {
+			space: Some(ws), ..
+		} = &mut record.payload
+		else {
+			continue;
+		};
+		if let Some(apps) = fullscreen_apps.get(&ws.id)
+			&& !apps.is_empty()
+		{
+			ws.label = apps.join(" & ");
+		}
+	}
+}
+
+/// Builds the 20-byte AppKit Accessibility remote token `(pid, 0, 'coco', element_id)`.
+fn build_ax_remote_token(pid: u32, element_id: u64) -> [u8; 20] {
+	let mut buf = [0u8; 20];
+	buf[0..4].copy_from_slice(&(pid as i32).to_ne_bytes());
+	buf[4..8].copy_from_slice(&0i32.to_ne_bytes());
+	buf[8..12].copy_from_slice(&AX_REMOTE_TOKEN_MAGIC.to_ne_bytes());
+	buf[12..20].copy_from_slice(&element_id.to_ne_bytes());
+	buf
+}
+
+fn ax_element_from_remote_token(pid: u32, element_id: u64) -> Option<CFRetained<AXUIElement>> {
+	let bytes = build_ax_remote_token(pid, element_id);
+	let data = CFData::from_bytes(&bytes);
+	let raw = unsafe { _AXUIElementCreateWithRemoteToken(&data) };
+	let non_null = NonNull::new(raw.cast_mut())?;
+	Some(unsafe { CFRetained::from_raw(non_null) })
+}
+
+/// Cached `(pid, window_id) -> remote element_id` entries so repeated lookups
+/// and `focus_window` calls for off-Space windows skip linear remote-token scans.
+static AX_REMOTE_ELEMENT_CACHE: OnceLock<Mutex<HashMap<(u32, u64), u64>>> = OnceLock::new();
+
+fn cached_remote_element_id(pid: u32, window_id: u64) -> Option<u64> {
+	AX_REMOTE_ELEMENT_CACHE
+		.get()?
+		.lock()
+		.ok()?
+		.get(&(pid, window_id))
+		.copied()
+}
+
+fn cache_remote_element_id(pid: u32, window_id: u64, element_id: u64) {
+	let cache = AX_REMOTE_ELEMENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+	if let Ok(mut guard) = cache.lock() {
+		if guard.len() >= 1024 {
+			guard.clear();
+		}
+		guard.insert((pid, window_id), element_id);
+	}
+}
+
+fn verify_remote_ax_window(
+	pid: u32,
+	element_id: u64,
+	timeout_secs: f32,
+) -> Option<(CFRetained<AXUIElement>, u64, Option<String>)> {
+	let el = ax_element_from_remote_token(pid, element_id)?;
+	let _ = unsafe { el.set_messaging_timeout(timeout_secs) };
+	let mut cg_id: CGWindowID = 0;
+	if unsafe { _AXUIElementGetWindow(&el, &mut cg_id) } != AXError::Success || cg_id == 0 {
+		return None;
+	}
+	let (role, subrole, ax_title) = read_ax_focus_window_meta(&el);
+	// Gate on `AXRole == "AXWindow"` so child controls sharing the same `CGWindowID` are skipped.
+	if role.as_deref() != Some("AXWindow") {
+		return None;
+	}
+	if let Some(subrole) = subrole.as_deref()
+		&& !matches!(subrole, "AXStandardWindow" | "AXDialog" | "")
+	{
+		return None;
+	}
+	Some((el, u64::from(cg_id), ax_title))
+}
+
+/// Resolves AX titles for off-Space windows belonging to `pid` when native
+/// `kCGWindowName` titles are unavailable (for example, when Screen Recording
+/// permission has not been granted).
+fn resolve_off_space_ax_titles_for_pid(
+	pid: u32,
+	target_ids: &HashSet<u64>,
+	out_titles: &mut HashMap<u64, String>,
+) {
+	if target_ids.is_empty() {
+		return;
+	}
+	let mut remaining: HashSet<u64> = target_ids.clone();
+
+	// Fast path 1: `AXFocusedWindow` / `AXMainWindow` recover one off-Space
+	// window per process without scanning remote tokens.
+	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
+	let _ = unsafe { app_ax.set_messaging_timeout(AX_REMOTE_TOKEN_ENUM_TIMEOUT_SECS) };
+	for attr_name in ["AXFocusedWindow", "AXMainWindow"] {
+		if remaining.is_empty() {
+			return;
+		}
+		let key = CFString::from_str(attr_name);
+		let Ok(val) = ax_copy_attribute(&app_ax, &key) else {
+			continue;
+		};
+		let Ok(win_el) = val.downcast::<AXUIElement>() else {
+			continue;
+		};
+		let _ = unsafe { win_el.set_messaging_timeout(AX_REMOTE_TOKEN_ENUM_TIMEOUT_SECS) };
+		let mut cg_id: CGWindowID = 0;
+		if unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } == AXError::Success && cg_id != 0 {
+			let wid = u64::from(cg_id);
+			if remaining.remove(&wid) {
+				let (_, _, title) = read_ax_focus_window_meta(&win_el);
+				if let Some(title) = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+					out_titles.insert(wid, title);
+				}
+			}
+		}
+	}
+
+	// Fast path 2: check previously cached remote element IDs.
+	let cached_checks: Vec<(u64, u64)> = remaining
+		.iter()
+		.filter_map(|&wid| cached_remote_element_id(pid, wid).map(|eid| (wid, eid)))
+		.collect();
+	for (wid, elem_id) in cached_checks {
+		if let Some((_, found_wid, title)) =
+			verify_remote_ax_window(pid, elem_id, AX_REMOTE_TOKEN_ENUM_TIMEOUT_SECS)
+			&& found_wid == wid
+		{
+			remaining.remove(&wid);
+			if let Some(title) = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+				out_titles.insert(wid, title);
+			}
+		}
+	}
+
+	if remaining.is_empty() {
+		return;
+	}
+
+	// Fallback: bounded scan of Cocoa remote element tokens.
+	let deadline = Instant::now() + AX_REMOTE_TOKEN_ENUM_BUDGET;
+	for elem_id in 0..MAX_AX_REMOTE_TOKEN_SCAN {
+		if remaining.is_empty() || Instant::now() >= deadline {
+			break;
+		}
+		if let Some((_, wid, title)) =
+			verify_remote_ax_window(pid, elem_id, AX_REMOTE_TOKEN_ENUM_TIMEOUT_SECS)
+		{
+			cache_remote_element_id(pid, wid, elem_id);
+			if remaining.remove(&wid)
+				&& let Some(title) = title.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+			{
+				out_titles.insert(wid, title);
+			}
+		}
+	}
+}
+
+/// Discovers active standard windows living on non-active Spaces that AppKit's
+/// current-Space-filtered `AXWindows` omits.
+fn collect_off_space_windows(
+	topology: &SpaceTopology,
+	existing_ids: &HashSet<u64>,
+	current_pid: u32,
+	cg_snapshot: &CgWindowSnapshot,
+) -> Vec<IndexRecord> {
+	let other_space_ids = topology.other_space_ids();
+	if other_space_ids.is_empty() {
+		return Vec::new();
+	}
+	let Some(api) = skylight_space_api() else {
+		return Vec::new();
+	};
+
+	let cid = unsafe { (api.main_connection_id)() };
+	let spaces_arr = cf_number_u64_array(&other_space_ids);
+	let mut set_tags: i64 = 0;
+	let mut clear_tags: i64 = 0;
+	let raw_wids = unsafe {
+		(api.copy_windows_with_options_and_tags)(
+			cid,
+			0,
+			spaces_arr.as_opaque(),
+			SLS_SPACE_WINDOWS_ACTIVE,
+			&mut set_tags,
+			&mut clear_tags,
+		)
+	};
+	let Some(wids_ptr) = NonNull::new(raw_wids.cast_mut()) else {
+		return Vec::new();
+	};
+	let wids = unsafe { CFRetained::from_raw(wids_ptr) };
+	if wids.count() <= 0 {
+		return Vec::new();
+	}
+
+	let raw_query = unsafe { (api.window_query_windows)(cid, wids.as_opaque(), 0) };
+	let Some(query_ptr) = NonNull::new(raw_query.cast_mut()) else {
+		return Vec::new();
+	};
+	let query = unsafe { CFRetained::from_raw(query_ptr) };
+	let raw_iter = unsafe { (api.window_query_result_copy_windows)(query.as_ref()) };
+	let Some(iter_ptr) = NonNull::new(raw_iter.cast_mut()) else {
+		return Vec::new();
+	};
+	let iter = unsafe { CFRetained::from_raw(iter_ptr) };
+
+	let mut candidates: Vec<(CGWindowID, u32)> = Vec::new();
+	let mut seen: HashSet<u64> = HashSet::new();
+	while unsafe { (api.window_iterator_advance)(iter.as_ref()) } {
+		let wid = unsafe { (api.window_iterator_get_window_id)(iter.as_ref()) };
+		if wid == 0 {
+			continue;
+		}
+		let wid_u64 = u64::from(wid);
+		if existing_ids.contains(&wid_u64) || !seen.insert(wid_u64) {
+			continue;
+		}
+		let level = unsafe { (api.window_iterator_get_level)(iter.as_ref()) };
+		if level != 0 {
+			continue;
+		}
+		let parent = unsafe { (api.window_iterator_get_parent_id)(iter.as_ref()) };
+		if parent != 0 {
+			continue;
+		}
+		let tags = unsafe { (api.window_iterator_get_tags)(iter.as_ref()) };
+		let attrs = unsafe { (api.window_iterator_get_attributes)(iter.as_ref()) };
+		if (tags & SLS_WINDOW_TAG_DOCUMENT) == 0 || (attrs & SLS_WINDOW_ATTR_ORDERED_IN) == 0 {
+			continue;
+		}
+		let Ok(pid) = u32::try_from(unsafe { (api.window_iterator_get_pid)(iter.as_ref()) }) else {
+			continue;
+		};
+		if pid == 0 || pid == current_pid {
+			continue;
+		}
+		// Only include windows that strictly live on non-active Spaces.
+		if topology
+			.space_for_window(wid_u64)
+			.is_none_or(|space| space.is_current)
+		{
+			continue;
+		}
+		candidates.push((wid, pid));
+	}
+
+	if candidates.is_empty() {
+		return Vec::new();
+	}
+
+	// Batch-verify alpha, layer, owner name, bounds, and native `kCGWindowName`
+	// for the candidate off-Space windows.
+	let cg_ids: Vec<CGWindowID> = candidates.iter().map(|&(wid, _)| wid).collect();
+	let mut meta_by_wid: HashMap<u64, (u32, String, Option<String>)> = HashMap::new();
+	if let Some(desc_list) = cg_window_descriptions_for_ids(&cg_ids) {
+		let key_number: &CFString = unsafe { kCGWindowNumber };
+		let key_pid: &CFString = unsafe { kCGWindowOwnerPID };
+		let key_layer: &CFString = unsafe { kCGWindowLayer };
+		let key_alpha: &CFString = unsafe { kCGWindowAlpha };
+		let key_owner: &CFString = unsafe { kCGWindowOwnerName };
+		let key_name: &CFString = unsafe { kCGWindowName };
+		let key_bounds: &CFString = unsafe { kCGWindowBounds };
+
+		for idx in 0..desc_list.count() {
+			let Some(dict) = cf_array_element::<CFDictionary>(&desc_list, idx) else {
+				continue;
+			};
+			let Some(wid) = cf_dict_i64(&dict, key_number)
+				.and_then(|v| u32::try_from(v).ok())
+				.map(u64::from)
+			else {
+				continue;
+			};
+			let props = CgWindowProps {
+				layer: cf_dict_i64(&dict, key_layer),
+				alpha: cf_dict_f64(&dict, key_alpha),
+			};
+			if is_phantom_or_floating_cg_window(Some(props)) {
+				continue;
+			}
+			if cf_dict_bounds_size(&dict, key_bounds)
+				.is_some_and(|(w, h)| w < MIN_QUICK_WINDOW_EXTENT || h < MIN_QUICK_WINDOW_EXTENT)
+			{
+				continue;
+			}
+			let Some(pid) = cf_dict_i64(&dict, key_pid).and_then(|v| u32::try_from(v).ok()) else {
+				continue;
+			};
+			if pid == current_pid {
+				continue;
+			}
+			let Some(owner_name) = cf_dict_string(&dict, key_owner)
+				.map(|s| s.trim().to_owned())
+				.filter(|s| !s.is_empty())
+			else {
+				continue;
+			};
+			if is_excluded_helper_process(pid, &owner_name) {
+				continue;
+			}
+			let cg_name = cg_snapshot.titles.get(&wid).cloned().or_else(|| {
+				cf_dict_string(&dict, key_name)
+					.map(|s| s.trim().to_owned())
+					.filter(|s| !s.is_empty())
+			});
+			meta_by_wid.insert(wid, (pid, owner_name, cg_name));
+		}
+	}
+
+	// Resolve AX titles for off-Space windows lacking `kCGWindowName` (for example,
+	// when Screen Recording permission is not granted).
+	let mut ax_titles: HashMap<u64, String> = HashMap::new();
+	if is_accessibility_trusted() {
+		let mut missing_by_pid: HashMap<u32, HashSet<u64>> = HashMap::new();
+		for (&wid, (pid, _, cg_name)) in &meta_by_wid {
+			if cg_name.is_none() {
+				missing_by_pid.entry(*pid).or_default().insert(wid);
+			}
+		}
+		for (pid, missing_wids) in missing_by_pid {
+			resolve_off_space_ax_titles_for_pid(pid, &missing_wids, &mut ax_titles);
+		}
+	}
+
+	let mut pid_aliases: HashMap<u32, Vec<String>> = HashMap::new();
+	let mut out = Vec::with_capacity(candidates.len());
+	for (cg_wid, _) in candidates {
+		let wid = u64::from(cg_wid);
+		let Some((pid, owner_name, cg_name)) = meta_by_wid.remove(&wid) else {
+			continue;
+		};
+		let ax_title = ax_titles.remove(&wid);
+		let title =
+			resolve_window_title(cg_name.as_deref(), ax_title).unwrap_or_else(|| owner_name.clone());
+		let extra_aliases = pid_aliases
+			.entry(pid)
+			.or_insert_with(|| bilingual_aliases_for_pid(pid));
+		let aliases = build_window_aliases(&title, &owner_name, extra_aliases);
+		out.push(IndexRecord {
+			id: format!("win:{wid}"),
+			kind: ItemKind::Window,
+			title,
+			subtitle: Some(owner_name.clone()),
+			aliases,
+			icon_key: format!("pid:{pid}"),
+			payload: ItemPayload::Window {
+				window_id: wid,
+				app_name: owner_name,
+				pid,
+				space: None,
+			},
+		});
+	}
+	out
+}
+
+/// Enumerates open user windows across all Spaces (current Space, minimized and
+/// hidden-app windows, and other desktop/fullscreen Spaces) as [`IndexRecord`]
+/// items carrying [`WindowSpace`] placement metadata in WindowServer front-to-back
 /// z-order.
 ///
 /// Uses Accessibility (`AXWindows`) queried concurrently per process when
-/// trusted so minimised and off-Space windows are visible and helper windows
-/// are filtered by `AXSubrole`. Prefers WindowServer's native `kCGWindowName`
+/// trusted for current-Space, minimized, and hidden-app windows, supplemented by
+/// SkyLight Space queries for active off-Space windows filtered by document tags
+/// and opaque layer-0 metadata. Prefers WindowServer's native `kCGWindowName`
 /// (available when Screen Recording permission is granted, matching Mission
-/// Control without Chromium accessibility suffixes) and falls back to `AXTitle`,
-/// degrading to `CGWindowListCopyWindowInfo` alone when Accessibility is untrusted.
+/// Control without Chromium accessibility suffixes) and falls back to `AXTitle`
+/// (via `AXFocusedWindow`/`AXMainWindow` and `_AXUIElementCreateWithRemoteToken`
+/// for off-Space windows), degrading to `CGWindowListCopyWindowInfo` alone when
+/// Accessibility is untrusted.
 ///
 /// Ashley's own process is never queried via self-AX IPC (avoiding deadlocks and
 /// internal helper windows). Any standard self-owned windows explicitly listed in
@@ -797,6 +1566,7 @@ pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 		.filter(|&id| id != 0)
 		.collect();
 	let cg_snapshot = collect_cg_windows(current_pid, &included_self_ids);
+	let space_topology = collect_space_topology();
 
 	if is_accessibility_trusted() {
 		let (mut out, any_ax_ok) =
@@ -807,6 +1577,22 @@ pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 				self_windows,
 				&cg_snapshot,
 			));
+			if let Some(topology) = &space_topology {
+				let existing_ids: HashSet<u64> = out
+					.iter()
+					.filter_map(|rec| match &rec.payload {
+						ItemPayload::Window { window_id, .. } => Some(*window_id),
+						_ => None,
+					})
+					.collect();
+				out.extend(collect_off_space_windows(
+					topology,
+					&existing_ids,
+					current_pid,
+					&cg_snapshot,
+				));
+			}
+			apply_space_metadata(&mut out, space_topology.as_ref());
 			sort_windows_by_cg_z_order(&mut out, &cg_snapshot.z_order);
 			return out;
 		}
@@ -847,6 +1633,7 @@ pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 				window_id: u64::from(entry.window_id),
 				app_name: owner_name.clone(),
 				pid: entry.pid,
+				space: None,
 			},
 		});
 	}
@@ -855,6 +1642,7 @@ pub fn enumerate_windows(self_windows: &[SelfWindow]) -> Vec<IndexRecord> {
 		self_windows,
 		&cg_snapshot,
 	));
+	apply_space_metadata(&mut out, space_topology.as_ref());
 	sort_windows_by_cg_z_order(&mut out, &cg_snapshot.z_order);
 	out
 }
@@ -898,6 +1686,7 @@ fn build_self_window_records(
 				window_id: win.window_id,
 				app_name: owner_name.clone(),
 				pid: current_pid,
+				space: None,
 			},
 		});
 	}
@@ -1318,7 +2107,82 @@ fn sort_windows_by_cg_z_order(records: &mut [IndexRecord], z_order: &HashMap<u64
 	});
 }
 
-/// Raises, unminimises, and focuses a specific window owned by `pid`.
+/// Locates the `AXUIElement` for `window_id` on `app_ax`, checking `AXWindows`
+/// first (current Space, minimized, and hidden windows), then `AXFocusedWindow`
+/// / `AXMainWindow`, and finally `_AXUIElementCreateWithRemoteToken` for
+/// non-focused off-Space windows.
+fn find_ax_window_element(
+	app_ax: &AXUIElement,
+	pid: u32,
+	window_id: u64,
+) -> Option<CFRetained<AXUIElement>> {
+	let windows_attr = CFString::from_str("AXWindows");
+	if let Ok(windows_val) = ax_copy_attribute(app_ax, &windows_attr)
+		&& let Ok(windows_array) = windows_val.downcast::<CFArray>()
+	{
+		for idx in 0..windows_array.count() {
+			let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
+				continue;
+			};
+			let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+			if ax_window_id(&win_el, pid, idx as u32) == window_id {
+				return Some(win_el);
+			}
+		}
+	}
+
+	// Off-Space windows are excluded from `AXWindows`; only real CGWindowIDs can
+	// match `AXFocusedWindow`, `AXMainWindow`, or remote element tokens.
+	if CGWindowID::try_from(window_id).is_err() {
+		return None;
+	}
+
+	for attr_name in ["AXFocusedWindow", "AXMainWindow"] {
+		let key = CFString::from_str(attr_name);
+		let Ok(val) = ax_copy_attribute(app_ax, &key) else {
+			continue;
+		};
+		let Ok(win_el) = val.downcast::<AXUIElement>() else {
+			continue;
+		};
+		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+		let mut cg_id: CGWindowID = 0;
+		if unsafe { _AXUIElementGetWindow(&win_el, &mut cg_id) } == AXError::Success
+			&& u64::from(cg_id) == window_id
+		{
+			return Some(win_el);
+		}
+	}
+
+	if let Some(elem_id) = cached_remote_element_id(pid, window_id)
+		&& let Some((el, found_wid, _)) =
+			verify_remote_ax_window(pid, elem_id, AX_MESSAGING_TIMEOUT_SECS)
+		&& found_wid == window_id
+	{
+		return Some(el);
+	}
+
+	let deadline = Instant::now() + AX_REMOTE_TOKEN_FOCUS_BUDGET;
+	for elem_id in 0..MAX_AX_REMOTE_TOKEN_SCAN {
+		if Instant::now() >= deadline {
+			break;
+		}
+		if let Some((el, found_wid, _)) =
+			verify_remote_ax_window(pid, elem_id, AX_REMOTE_TOKEN_ENUM_TIMEOUT_SECS)
+		{
+			cache_remote_element_id(pid, found_wid, elem_id);
+			if found_wid == window_id {
+				let _ = unsafe { el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
+				return Some(el);
+			}
+		}
+	}
+
+	None
+}
+
+/// Raises, unminimises, and focuses a specific window owned by `pid` (including
+/// windows living on another Space).
 pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 	if !is_accessibility_trusted() {
 		return Err(WindowSwitchError::AccessibilityNotGranted);
@@ -1326,26 +2190,16 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 
 	let app_ax = unsafe { AXUIElement::new_application(pid as i32) };
 	let _ = unsafe { app_ax.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
-	let windows_attr = CFString::from_str("AXWindows");
-	let windows_val = ax_copy_attribute(&app_ax, &windows_attr)
-		.map_err(|err| WindowSwitchError::AccessibilityError(err.0))?;
-	let windows_array = windows_val
-		.downcast::<CFArray>()
-		.map_err(|_| WindowSwitchError::WindowNotFound { window_id, pid })?;
 
-	let mut target_win: Option<CFRetained<AXUIElement>> = None;
-	for idx in 0..windows_array.count() {
-		let Some(win_el) = cf_array_element::<AXUIElement>(&windows_array, idx) else {
-			continue;
-		};
-		let _ = unsafe { win_el.set_messaging_timeout(AX_MESSAGING_TIMEOUT_SECS) };
-		if ax_window_id(&win_el, pid, idx as u32) == window_id {
-			target_win = Some(win_el);
-			break;
+	let Some(win_el) = find_ax_window_element(&app_ax, pid, window_id) else {
+		// If an off-Space window cannot be resolved via AX (for example, a
+		// non-Cocoa app without remote tokens), SkyLight single-window fronting
+		// can still switch to its Space and focus it directly by CGWindowID.
+		if front_single_window(pid, window_id) {
+			return Ok(());
 		}
-	}
-
-	let win_el = target_win.ok_or(WindowSwitchError::WindowNotFound { window_id, pid })?;
+		return Err(WindowSwitchError::WindowNotFound { window_id, pid });
+	};
 
 	// Unminimise if currently in the Dock.
 	let min_attr = CFString::from_str("AXMinimized");
@@ -1366,7 +2220,7 @@ pub fn focus_window(window_id: u64, pid: u32) -> Result<(), WindowSwitchError> {
 
 	let raise_action = CFString::from_str("AXRaise");
 	let err = unsafe { win_el.perform_action(&raise_action) };
-	if err != AXError::Success {
+	if err != AXError::Success && !fronted_single {
 		return Err(WindowSwitchError::AccessibilityError(err.0));
 	}
 
@@ -1841,6 +2695,7 @@ fn finalize_ax_candidates(candidates: Vec<AxWindowCandidate>) -> Vec<IndexRecord
 						window_id: pending.window_id,
 						app_name: pending.owner_name,
 						pid: pending.pid,
+						space: None,
 					},
 				});
 			}
@@ -1949,6 +2804,7 @@ fn collect_ax_windows_for_pid(
 				window_id,
 				app_name: owner_name.to_owned(),
 				pid,
+				space: None,
 			},
 		}));
 	}
@@ -2339,6 +3195,7 @@ mod tests {
 				window_id: 200,
 				app_name: "Ashley".to_owned(),
 				pid: 42,
+				space: None,
 			}
 		);
 
@@ -2474,6 +3331,7 @@ mod tests {
 				window_id,
 				app_name: "App".to_owned(),
 				pid: 1,
+				space: None,
 			},
 		};
 
@@ -2927,6 +3785,133 @@ mod tests {
 				assert!(snap.pid_to_owner.contains_key(&entry.pid));
 				assert!(snap.z_order.contains_key(&u64::from(entry.window_id)));
 			}
+		}
+	}
+
+	#[test]
+	fn builds_appkit_20_byte_ax_remote_token() {
+		let token = build_ax_remote_token(46318, 42);
+		assert_eq!(token.len(), 20);
+		assert_eq!(i32::from_ne_bytes(token[0..4].try_into().unwrap()), 46318);
+		assert_eq!(i32::from_ne_bytes(token[4..8].try_into().unwrap()), 0);
+		assert_eq!(
+			u32::from_ne_bytes(token[8..12].try_into().unwrap()),
+			0x636f_636f
+		);
+		assert_eq!(u64::from_ne_bytes(token[12..20].try_into().unwrap()), 42);
+	}
+
+	#[test]
+	fn maps_window_spaces_deduplicates_sticky_windows_and_names_fullscreen_spaces() {
+		let topology = SpaceTopology {
+			spaces: vec![
+				SpaceDescriptor {
+					id: 1,
+					order: 0,
+					is_current: true,
+					is_fullscreen: false,
+					label: "Desktop 1".into(),
+				},
+				SpaceDescriptor {
+					id: 3,
+					order: 1,
+					is_current: false,
+					is_fullscreen: false,
+					label: "Desktop 2".into(),
+				},
+				SpaceDescriptor {
+					id: 4,
+					order: 2,
+					is_current: false,
+					is_fullscreen: true,
+					label: "Fullscreen".into(),
+				},
+			],
+			by_id: HashMap::from([(1, 0), (3, 1), (4, 2)]),
+			window_spaces: HashMap::from([
+				(10, vec![1]),
+				(11, vec![1, 3, 4]),
+				(20, vec![3]),
+				(30, vec![4]),
+				(31, vec![4]),
+			]),
+		};
+
+		let make = |wid: u64, app: &str| IndexRecord {
+			id: format!("win:{wid}"),
+			kind: ItemKind::Window,
+			title: app.into(),
+			subtitle: Some(app.into()),
+			aliases: Vec::new(),
+			icon_key: format!("pid:{wid}"),
+			payload: ItemPayload::Window {
+				window_id: wid,
+				app_name: app.into(),
+				pid: wid as u32,
+				space: None,
+			},
+		};
+
+		let mut records = vec![
+			make(10, "Zed"),
+			make(11, "Telegram"),
+			make(20, "Brave"),
+			make(30, "Safari"),
+			make(31, "Notes"),
+		];
+		apply_space_metadata(&mut records, Some(&topology));
+
+		let spaces: Vec<Option<WindowSpace>> = records
+			.into_iter()
+			.map(|rec| match rec.payload {
+				ItemPayload::Window { space, .. } => space,
+				_ => None,
+			})
+			.collect();
+
+		// Current-space window keeps its Space descriptor so fast-sync can flip it on Space change.
+		assert_eq!(
+			spaces[0],
+			Some(WindowSpace {
+				id: 1,
+				label: "Desktop 1".into(),
+				order: 0,
+				is_current: true,
+			})
+		);
+		// Sticky ("All Desktops") window stays `None` so it never jumps into an off-Space group.
+		assert_eq!(spaces[1], None);
+		assert_eq!(
+			spaces[2],
+			Some(WindowSpace {
+				id: 3,
+				label: "Desktop 2".into(),
+				order: 1,
+				is_current: false,
+			})
+		);
+		// Split-View fullscreen space combines owning app names.
+		assert_eq!(
+			spaces[3],
+			Some(WindowSpace {
+				id: 4,
+				label: "Safari & Notes".into(),
+				order: 2,
+				is_current: false,
+			})
+		);
+		assert_eq!(spaces[4], spaces[3]);
+	}
+
+	#[test]
+	fn skylight_space_topology_loads_on_macos() {
+		assert!(skylight_space_api().is_some());
+		let active = collect_active_space_ids();
+		let topology = collect_space_topology();
+		if let Some(topo) = topology {
+			assert!(!topo.spaces.is_empty());
+			assert!(!active.is_empty());
+			assert!(topo.spaces.iter().any(|s| s.is_current));
 		}
 	}
 }

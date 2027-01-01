@@ -1140,6 +1140,7 @@ final class LauncherController {
 					liveWindowIds: snapshot.liveWindowIds,
 					candidateWindows: snapshot.candidateWindows,
 					focusUpdate: focusUpdate,
+					activeSpaceIds: snapshot.activeSpaceIds,
 					nowSecs: now
 				)
 			)

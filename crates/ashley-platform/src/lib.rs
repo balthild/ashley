@@ -85,4 +85,6 @@ pub struct QuickWindowSnapshot {
 	pub candidate_windows: Vec<ashley_core::IndexRecord>,
 	/// Calibrated focus update resolved by the fast snapshot.
 	pub focus_update: ashley_core::WindowFocusUpdate,
+	/// Currently active OS space/desktop identifiers across displays.
+	pub active_space_ids: Vec<u64>,
 }

@@ -32,6 +32,19 @@ pub enum ItemKind {
 	Disk,
 }
 
+/// Desktop / virtual workspace placement metadata for an open window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowSpace {
+	/// Stable OS space/desktop identifier.
+	pub id: u64,
+	/// Display label for this space (for example, `"Desktop 2"` or `"Safari"`).
+	pub label: String,
+	/// Zero-based Mission Control display order.
+	pub order: u32,
+	/// Whether this space is currently active on any display.
+	pub is_current: bool,
+}
+
 /// Kind-specific metadata carried by an [`IndexRecord`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemPayload {
@@ -50,6 +63,10 @@ pub enum ItemPayload {
 		app_name: String,
 		/// Owning process identifier.
 		pid: u32,
+		/// Optional desktop/Space placement metadata (`None` treats the window as
+		/// always belonging to the current desktop, such as sticky "All Desktops"
+		/// windows or platforms without virtual desktop grouping).
+		space: Option<WindowSpace>,
 	},
 	/// Filesystem entry metadata.
 	File {
@@ -746,16 +763,34 @@ impl SearchIndex {
 
 	/// Reconciles cached open windows against a fast WindowServer snapshot.
 	///
-	/// Prunes closed windows absent from `live_window_ids`, preserves already-cached
-	/// records (retaining their AX titles and bilingual aliases), inserts newly opened
-	/// windows from `candidate_windows` that are not yet cached, and applies `focus_update`.
+	/// Prunes closed windows absent from `live_window_ids`, refreshes cached
+	/// `WindowSpace::is_current` flags against `active_space_ids`, preserves
+	/// already-cached records (retaining their AX titles and bilingual aliases),
+	/// inserts newly opened windows from `candidate_windows` that are not yet
+	/// cached, and applies `focus_update`.
 	pub fn sync_windows_fast(
 		&mut self,
 		live_window_ids: &mut [u64],
 		candidate_windows: Vec<IndexRecord>,
 		focus_update: WindowFocusUpdate,
+		active_space_ids: &[u64],
 	) -> bool {
 		let mut changed = self.prune_windows(live_window_ids);
+
+		if !active_space_ids.is_empty() {
+			for entry in &mut self.windows {
+				if let ItemPayload::Window {
+					space: Some(space), ..
+				} = &mut entry.record.payload
+				{
+					let now_current = active_space_ids.contains(&space.id);
+					if space.is_current != now_current {
+						space.is_current = now_current;
+						changed = true;
+					}
+				}
+			}
+		}
 
 		if !candidate_windows.is_empty() {
 			let mut newly_added = Vec::new();
@@ -858,10 +893,13 @@ impl SearchIndex {
 			.collect()
 	}
 
-	/// Searches open windows for `query`, ranked by match score and frecency.
+	/// Searches open windows for `query`, grouped by desktop (current desktop
+	/// first, followed by other desktops in Mission Control order).
 	///
-	/// When `query` is empty, returns all open windows in pure observed focus MRU
-	/// order (with platform-supplied z-order as fallback for unobserved windows).
+	/// When `query` is empty, orders each group by observed focus MRU (with
+	/// platform-supplied z-order as fallback for unobserved windows). When
+	/// `query` is non-empty, ranks hits within each group by match score plus
+	/// query-aware frecency and hides groups with zero matches.
 	pub fn search_windows(
 		&self,
 		query: &str,
@@ -873,17 +911,41 @@ impl SearchIndex {
 		if limit == 0 {
 			return Vec::new();
 		}
-		if query.trim().is_empty() {
+		let trimmed = query.trim();
+		if trimmed.is_empty() {
 			return self.ordered_windows_for_empty_query(limit);
 		}
-		search_compiled_slice(
-			&self.windows,
-			query,
-			match_config,
-			frecency,
-			now_secs,
-			limit,
-		)
+		let mut matcher = Matcher::new(match_config);
+		let normalized_query = normalize_frecency_query(trimmed);
+		let normalized_query_chars = normalized_query.chars().count();
+		let mut candidates = Vec::new();
+
+		for entry in &self.windows {
+			if let Some(candidate) = score_compiled_record(
+				&mut matcher,
+				trimmed,
+				&normalized_query,
+				normalized_query_chars,
+				entry,
+				frecency,
+				now_secs,
+			) {
+				candidates.push(candidate);
+			}
+		}
+
+		candidates.sort_by(|a, b| {
+			window_space_sort_key(&a.record.payload)
+				.cmp(&window_space_sort_key(&b.record.payload))
+				.then_with(|| b.score.cmp(&a.score))
+				.then_with(|| a.record.title.cmp(&b.record.title))
+				.then_with(|| a.record.id.cmp(&b.record.id))
+		});
+		candidates.truncate(limit);
+		candidates
+			.into_iter()
+			.map(ScoredCandidate::into_hit)
+			.collect()
 	}
 
 	/// Searches mounted removable disks for `query`, ranked by match score and frecency.
@@ -982,8 +1044,9 @@ impl SearchIndex {
 			})
 			.collect();
 
-		ordered.sort_by_key(|(mru_rank, platform_idx, _)| {
+		ordered.sort_by_key(|(mru_rank, platform_idx, entry)| {
 			(
+				window_space_sort_key(&entry.record.payload),
 				mru_rank.is_none(),
 				mru_rank.unwrap_or(usize::MAX),
 				*platform_idx,
@@ -1079,6 +1142,15 @@ fn record_window_id(entry: &CompiledRecord) -> Option<u64> {
 	match &entry.record.payload {
 		ItemPayload::Window { window_id, .. } => Some(*window_id),
 		_ => None,
+	}
+}
+
+fn window_space_sort_key(payload: &ItemPayload) -> (u8, u32, u64) {
+	match payload {
+		ItemPayload::Window {
+			space: Some(space), ..
+		} if !space.is_current => (1, space.order, space.id),
+		_ => (0, 0, 0),
 	}
 }
 
@@ -1596,6 +1668,7 @@ mod tests {
 				window_id: 1,
 				app_name: "Safari".into(),
 				pid: 100,
+				space: None,
 			},
 		}]);
 
@@ -1885,6 +1958,7 @@ mod tests {
 				window_id,
 				app_name: app_name.to_owned(),
 				pid: window_id as u32,
+				space: None,
 			},
 		}
 	}

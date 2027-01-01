@@ -158,6 +158,9 @@ pub enum InputEvent {
 		candidate_windows: Vec<IndexRecord>,
 		/// Calibrated focus state resolved by the fast snapshot.
 		focus_update: WindowFocusUpdate,
+		/// Currently active OS space/desktop identifiers (used to refresh cached
+		/// window `is_current` flags immediately across Space transitions).
+		active_space_ids: Vec<u64>,
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},

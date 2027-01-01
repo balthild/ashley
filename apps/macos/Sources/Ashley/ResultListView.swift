@@ -8,17 +8,20 @@ import SwiftUI
 struct ListLayoutKey: Equatable, Sendable {
 	struct RowSignature: Equatable, Sendable {
 		let id: String
+		let hasSectionHeader: Bool
 		let hasSubtitle: Bool
 		let hasIcon: Bool
 
 		init(row: ResultRow) {
 			self.id = row.id
+			self.hasSectionHeader = row.sectionHeader.map { !$0.isEmpty } ?? false
 			self.hasSubtitle = row.subtitle.map { !$0.isEmpty } ?? false
 			self.hasIcon = row.iconKey.map { !$0.isEmpty } ?? false
 		}
 
 		func matches(_ row: ResultRow) -> Bool {
 			id == row.id
+				&& hasSectionHeader == (row.sectionHeader.map { !$0.isEmpty } ?? false)
 				&& hasSubtitle == (row.subtitle.map { !$0.isEmpty } ?? false)
 				&& hasIcon == (row.iconKey.map { !$0.isEmpty } ?? false)
 		}
@@ -58,12 +61,25 @@ struct ListLayoutKey: Equatable, Sendable {
 enum ResultListMetrics {
 	static let rowSpacing: CGFloat = 2
 	static let listVerticalPadding: CGFloat = 6
+	static let sectionHeaderFontSize: CGFloat = 11
+	static let sectionHeaderBottomPadding: CGFloat = 3
 	/// Maximum row count laid out eagerly in a `VStack` so content-adaptive panels
 	/// measure exact height in a single pass without `LazyVStack` estimate jitter.
 	/// Covers every list short enough to fit below `LauncherPanel`'s height ceiling.
 	static let eagerLayoutRowLimit = 16
 	private static let referenceFontSize: CGFloat = 14
 	private static var lineHeightCache: [CGFloat: CGFloat] = [:]
+	private static var semiboldLineHeightCache: [CGFloat: CGFloat] = [:]
+
+	static func sectionHeaderTopPadding(isFirstRow: Bool) -> CGFloat {
+		isFirstRow ? 2 : 8
+	}
+
+	static func sectionHeaderHeight(isFirstRow: Bool) -> CGFloat {
+		semiboldLineHeight(forSize: sectionHeaderFontSize)
+			+ sectionHeaderTopPadding(isFirstRow: isFirstRow)
+			+ sectionHeaderBottomPadding
+	}
 
 	static func verticalPadding(for config: Config) -> CGFloat {
 		let base = CGFloat(config.rowPadding)
@@ -111,6 +127,9 @@ enum ResultListMetrics {
 
 		var total = listVerticalPadding * 2
 		for (index, row) in rows.enumerated() {
+			if row.sectionHeader.map({ !$0.isEmpty }) ?? false {
+				total += sectionHeaderHeight(isFirstRow: index == 0)
+			}
 			total += estimatedRowHeight(for: row, metrics: metrics)
 			if index > 0 {
 				total += rowSpacing
@@ -121,6 +140,9 @@ enum ResultListMetrics {
 
 	/// Estimates the vertical range of the row at `targetIndex` inside the scroll
 	/// content coordinate space (`y = 0` at the top of `listVerticalPadding`).
+	///
+	/// Includes the row's section header in `minY` so scrolling upward onto the
+	/// first item of a desktop group also reveals its group heading.
 	static func estimatedRowRange(
 		at targetIndex: Int,
 		in rows: [ResultRow],
@@ -131,11 +153,15 @@ enum ResultListMetrics {
 
 		var y = listVerticalPadding
 		for index in 0...targetIndex {
+			let headerHeight: CGFloat =
+				(rows[index].sectionHeader.map { !$0.isEmpty } ?? false)
+				? sectionHeaderHeight(isFirstRow: index == 0)
+				: 0
 			let rowHeight = estimatedRowHeight(for: rows[index], metrics: metrics)
 			if index == targetIndex {
-				return (minY: y, maxY: y + rowHeight)
+				return (minY: y, maxY: y + headerHeight + rowHeight)
 			}
-			y += rowHeight + rowSpacing
+			y += headerHeight + rowHeight + rowSpacing
 		}
 		return nil
 	}
@@ -194,6 +220,27 @@ enum ResultListMetrics {
 			height = ceil(font.ascender - font.descender + font.leading)
 		}
 		lineHeightCache[size] = height
+		return height
+	}
+
+	private static func semiboldLineHeight(forSize size: CGFloat) -> CGFloat {
+		if let cached = semiboldLineHeightCache[size] {
+			return cached
+		}
+		let probe = NSHostingView(
+			rootView: Text("Ag")
+				.font(.system(size: size, weight: .semibold))
+				.lineLimit(1)
+		)
+		let measured = ceil(probe.fittingSize.height)
+		let height: CGFloat
+		if measured > 0 {
+			height = measured
+		} else {
+			let font = NSFont.systemFont(ofSize: size, weight: .semibold)
+			height = ceil(font.ascender - font.descender + font.leading)
+		}
+		semiboldLineHeightCache[size] = height
 		return height
 	}
 }
@@ -299,31 +346,36 @@ struct ResultListView: View {
 
 	@ViewBuilder
 	private func rowItems(selectedRowID: String?) -> some View {
-		ForEach(rows, id: \.id) { row in
+		ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
 			let rowID = row.id
 			let isSelected = rowID == selectedRowID
-			ResultRowCell(
-				row: row,
-				isSelected: isSelected,
-				isHovered: hoveredRowID == rowID,
-				fontSize: baseFontSize,
-				verticalPadding: verticalPadding,
-				iconVerticalPadding: iconVerticalPadding,
-				iconSize: iconSize
-			)
-			.contentShape(Rectangle())
-			.onHover { hovering in
-				if hovering {
-					hoveredRowID = rowID
-				} else if hoveredRowID == rowID {
-					hoveredRowID = nil
+			VStack(alignment: .leading, spacing: 0) {
+				if let header = row.sectionHeader, !header.isEmpty {
+					ResultSectionHeaderView(title: header, isFirstRow: index == 0)
 				}
-			}
-			.onTapGesture {
-				// Handle double-click inside a single tap gesture instead of pairing
-				// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
-				// selection by the system double-click interval.
-				handleRowClick(rowID: rowID, wasSelected: isSelected)
+				ResultRowCell(
+					row: row,
+					isSelected: isSelected,
+					isHovered: hoveredRowID == rowID,
+					fontSize: baseFontSize,
+					verticalPadding: verticalPadding,
+					iconVerticalPadding: iconVerticalPadding,
+					iconSize: iconSize
+				)
+				.contentShape(Rectangle())
+				.onHover { hovering in
+					if hovering {
+						hoveredRowID = rowID
+					} else if hoveredRowID == rowID {
+						hoveredRowID = nil
+					}
+				}
+				.onTapGesture {
+					// Handle double-click inside a single tap gesture instead of pairing
+					// `.onTapGesture(count: 2)` with `count: 1`, which delays single-click
+					// selection by the system double-click interval.
+					handleRowClick(rowID: rowID, wasSelected: isSelected)
+				}
 			}
 		}
 	}
@@ -390,6 +442,27 @@ struct ResultListView: View {
 			return
 		}
 		scrollPosition.scrollTo(y: targetOffsetY)
+	}
+}
+
+/// Non-selectable inline group heading rendered above the first row of a titled
+/// result section (such as another macOS Space or the Default mode Recent group).
+private struct ResultSectionHeaderView: View, Equatable {
+	let title: String
+	let isFirstRow: Bool
+
+	var body: some View {
+		Text(title)
+			.font(.system(size: ResultListMetrics.sectionHeaderFontSize, weight: .semibold))
+			.foregroundStyle(PanelPalette.secondaryText)
+			.lineLimit(1)
+			.truncationMode(.tail)
+			.frame(maxWidth: .infinity, alignment: .leading)
+			.padding(.leading, 10)
+			.padding(.trailing, 10)
+			.padding(.top, ResultListMetrics.sectionHeaderTopPadding(isFirstRow: isFirstRow))
+			.padding(.bottom, ResultListMetrics.sectionHeaderBottomPadding)
+			.allowsHitTesting(false)
 	}
 }
 

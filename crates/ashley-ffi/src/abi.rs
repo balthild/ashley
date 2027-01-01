@@ -640,6 +640,41 @@ impl From<core::ItemKind> for ItemKind {
 	}
 }
 
+/// Desktop / virtual workspace placement metadata for an open window.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct WindowSpace {
+	/// Stable OS space/desktop identifier.
+	pub id: u64,
+	/// Display label for this space (for example, `"Desktop 2"` or `"Safari"`).
+	pub label: String,
+	/// Zero-based Mission Control display order.
+	pub order: u32,
+	/// Whether this space is currently active on any display.
+	pub is_current: bool,
+}
+
+impl From<WindowSpace> for core::WindowSpace {
+	fn from(value: WindowSpace) -> Self {
+		Self {
+			id: value.id,
+			label: value.label,
+			order: value.order,
+			is_current: value.is_current,
+		}
+	}
+}
+
+impl From<core::WindowSpace> for WindowSpace {
+	fn from(value: core::WindowSpace) -> Self {
+		Self {
+			id: value.id,
+			label: value.label,
+			order: value.order,
+			is_current: value.is_current,
+		}
+	}
+}
+
 /// Kind-specific metadata carried by an [`IndexRecord`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum ItemPayload {
@@ -658,6 +693,9 @@ pub enum ItemPayload {
 		app_name: String,
 		/// Owning process identifier.
 		pid: u32,
+		/// Optional desktop/Space placement metadata (`None` treats the window as
+		/// always belonging to the current desktop).
+		space: Option<WindowSpace>,
 	},
 	/// Filesystem entry metadata.
 	File {
@@ -705,10 +743,12 @@ impl From<ItemPayload> for core::ItemPayload {
 				window_id,
 				app_name,
 				pid,
+				space,
 			} => Self::Window {
 				window_id,
 				app_name,
 				pid,
+				space: space.map(Into::into),
 			},
 			ItemPayload::File {
 				path,
@@ -748,10 +788,12 @@ impl From<core::ItemPayload> for ItemPayload {
 				window_id,
 				app_name,
 				pid,
+				space,
 			} => Self::Window {
 				window_id,
 				app_name,
 				pid,
+				space: space.map(Into::into),
 			},
 			core::ItemPayload::File {
 				path,
@@ -874,6 +916,8 @@ pub struct QuickWindowSnapshot {
 	pub candidate_windows: Vec<IndexRecord>,
 	/// Calibrated focus update resolved by the fast snapshot.
 	pub focus_update: WindowFocusUpdate,
+	/// Currently active OS space/desktop identifiers across displays.
+	pub active_space_ids: Vec<u64>,
 }
 
 impl From<ashley_platform::QuickWindowSnapshot> for QuickWindowSnapshot {
@@ -886,6 +930,7 @@ impl From<ashley_platform::QuickWindowSnapshot> for QuickWindowSnapshot {
 				.map(Into::into)
 				.collect(),
 			focus_update: value.focus_update.into(),
+			active_space_ids: value.active_space_ids,
 		}
 	}
 }
@@ -1110,6 +1155,8 @@ pub enum InputEvent {
 		candidate_windows: Vec<IndexRecord>,
 		/// Calibrated focus state resolved by the fast snapshot.
 		focus_update: WindowFocusUpdate,
+		/// Currently active OS space/desktop identifiers across displays.
+		active_space_ids: Vec<u64>,
 		/// Current Unix timestamp in seconds.
 		now_secs: u64,
 	},
@@ -1245,11 +1292,13 @@ impl From<InputEvent> for core::InputEvent {
 				live_window_ids,
 				candidate_windows,
 				focus_update,
+				active_space_ids,
 				now_secs,
 			} => Self::WindowsSynced {
 				live_window_ids,
 				candidate_windows: candidate_windows.into_iter().map(Into::into).collect(),
 				focus_update: focus_update.into(),
+				active_space_ids,
 				now_secs,
 			},
 			InputEvent::WindowFocusChanged { window_id } => Self::WindowFocusChanged { window_id },
@@ -1646,6 +1695,8 @@ pub struct ResultRow {
 	pub id: String,
 	/// Visual category.
 	pub kind: RowKind,
+	/// Optional non-selectable group header rendered immediately above this row.
+	pub section_header: Option<String>,
 	/// Primary display text.
 	pub title: String,
 	/// Optional secondary metadata line.
@@ -1667,6 +1718,7 @@ impl From<core::ResultRow> for ResultRow {
 		Self {
 			id: value.id,
 			kind: value.kind.into(),
+			section_header: value.section_header,
 			title: value.title,
 			subtitle: value.subtitle,
 			badge: value.badge,

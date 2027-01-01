@@ -33,7 +33,7 @@ pub use history::{
 };
 pub use index::{
 	EmptyQueryOptions, FrecencyEntry, FrecencyEvent, FrecencyStore, IndexRecord, ItemKind,
-	ItemPayload, SearchHit, SearchIndex,
+	ItemPayload, SearchHit, SearchIndex, WindowSpace,
 };
 pub use locale::{AliasLanguages, LocalizedAliases, LocalizedTitle};
 pub use mode::{ModeId, ModeSpec};

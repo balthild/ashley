@@ -330,10 +330,32 @@ impl LauncherState {
 	/// Produces the current [`ViewState`] snapshot without mutating state.
 	pub fn view_state(&self) -> ViewState {
 		let spec = self.mode.spec();
+		let show_sections = self.mode == ModeId::Windows
+			|| (self.mode == ModeId::Default && self.query.trim().is_empty());
+		let mut prev_section: Option<RowSectionGroup> = None;
 		let results: Vec<ResultRow> = self
 			.entries
 			.iter()
-			.map(|entry| entry_to_row(entry, spec.show_row_badges, spec.show_row_icons))
+			.enumerate()
+			.map(|(idx, entry)| {
+				let section_header = if show_sections {
+					let (group, label) = entry_section_group(entry, idx > 0);
+					if prev_section != Some(group) {
+						prev_section = Some(group);
+						label
+					} else {
+						None
+					}
+				} else {
+					None
+				};
+				entry_to_row(
+					entry,
+					spec.show_row_badges,
+					spec.show_row_icons,
+					section_header,
+				)
+			})
 			.collect();
 		let selected_index = self.selected_index.map(|idx| idx as u32);
 		let detail_pane = self.build_detail_pane();
@@ -562,13 +584,16 @@ impl LauncherState {
 				mut live_window_ids,
 				candidate_windows,
 				focus_update,
+				active_space_ids,
 				now_secs,
 			} => {
 				self.last_now_secs = now_secs;
-				if self
-					.index
-					.sync_windows_fast(&mut live_window_ids, candidate_windows, focus_update)
-					&& self.visible
+				if self.index.sync_windows_fast(
+					&mut live_window_ids,
+					candidate_windows,
+					focus_update,
+					&active_space_ids,
+				) && self.visible
 					&& matches!(self.mode, ModeId::Default | ModeId::Windows)
 				{
 					self.recompute_entries(now_secs);
@@ -735,6 +760,11 @@ impl LauncherState {
 				self.selected_index = Some(0);
 				self.selection_pinned_by_user = true;
 			} else {
+				let current_space_count = self
+					.entries
+					.iter()
+					.take_while(|entry| entry_is_current_space_window(entry))
+					.count();
 				let current_is_first = self.index.focused_window_id().is_some_and(|focused_id| {
 					matches!(
 						self.entries.first(),
@@ -745,9 +775,13 @@ impl LauncherState {
 							)
 					)
 				});
+				// Blind forward Cmd+Tab stays within the current desktop: when the
+				// current desktop has only one window, keep index 0 selected rather
+				// than jumping into another desktop's group. Subsequent Tab steps can
+				// still cycle across all desktop groups.
 				let initial = if delta < 0 {
 					self.entries.len() - 1
-				} else if current_is_first {
+				} else if current_space_count >= 2 && current_is_first {
 					1
 				} else {
 					0
@@ -1872,7 +1906,51 @@ fn entry_id(entry: &ActiveEntry) -> &str {
 	}
 }
 
-fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> ResultRow {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowSectionGroup {
+	CurrentDesktop,
+	OtherSpace(u64),
+	Recent,
+}
+
+fn entry_is_current_space_window(entry: &ActiveEntry) -> bool {
+	matches!(
+		entry,
+		ActiveEntry::Indexed(hit)
+			if matches!(
+				&hit.record.payload,
+				ItemPayload::Window { space, .. } if space.as_ref().is_none_or(|s| s.is_current)
+			)
+	)
+}
+
+fn entry_section_group(
+	entry: &ActiveEntry,
+	has_preceding_rows: bool,
+) -> (RowSectionGroup, Option<String>) {
+	if let ActiveEntry::Indexed(hit) = entry
+		&& let ItemPayload::Window { space, .. } = &hit.record.payload
+	{
+		return match space {
+			Some(space) if !space.is_current => (
+				RowSectionGroup::OtherSpace(space.id),
+				Some(space.label.clone()),
+			),
+			_ => (RowSectionGroup::CurrentDesktop, None),
+		};
+	}
+	(
+		RowSectionGroup::Recent,
+		has_preceding_rows.then(|| "Recent".into()),
+	)
+}
+
+fn entry_to_row(
+	entry: &ActiveEntry,
+	show_badge: bool,
+	show_icon: bool,
+	section_header: Option<String>,
+) -> ResultRow {
 	match entry {
 		ActiveEntry::Indexed(hit) => {
 			let (kind, badge) = match hit.record.kind {
@@ -1909,6 +1987,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> Resul
 			ResultRow {
 				id: hit.record.id.clone(),
 				kind,
+				section_header,
 				title: hit.record.title.clone(),
 				subtitle: hit.record.subtitle.clone(),
 				badge: show_badge.then(|| badge.into()),
@@ -1928,6 +2007,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> Resul
 		ActiveEntry::Dictionary(dict) => ResultRow {
 			id: format!("dict:{}", dict.headword),
 			kind: RowKind::DictionaryEntry,
+			section_header,
 			title: dict.headword.clone(),
 			subtitle: dict.summary().map(str::to_owned),
 			badge: show_badge.then(|| dict.source.clone().unwrap_or_else(|| "Dict".into())),
@@ -1939,6 +2019,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> Resul
 		ActiveEntry::Calculator(calc) => ResultRow {
 			id: CALC_ROW_ID.into(),
 			kind: RowKind::Calculator,
+			section_header,
 			title: calc.formatted.clone(),
 			subtitle: Some(calc.expression.clone()),
 			badge: show_badge.then(|| calc.category.into()),
@@ -1951,6 +2032,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> Resul
 			CalcStatusEntry::LoadingExchangeRates { expression } => ResultRow {
 				id: CALC_ROW_ID.into(),
 				kind: RowKind::Calculator,
+				section_header,
 				title: "Loading exchange rates…".into(),
 				subtitle: Some(expression.clone()),
 				badge: show_badge.then(|| "Currency".into()),
@@ -1962,6 +2044,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> Resul
 			CalcStatusEntry::ExchangeRatesUnavailable { expression, error } => ResultRow {
 				id: CALC_ROW_ID.into(),
 				kind: RowKind::Calculator,
+				section_header,
 				title: "Exchange rates unavailable".into(),
 				subtitle: error.clone().or_else(|| Some(expression.clone())),
 				badge: show_badge.then(|| "Currency".into()),
@@ -1973,6 +2056,7 @@ fn entry_to_row(entry: &ActiveEntry, show_badge: bool, show_icon: bool) -> Resul
 			CalcStatusEntry::IncompatibleUnits { expression } => ResultRow {
 				id: CALC_ROW_ID.into(),
 				kind: RowKind::Calculator,
+				section_header,
 				title: "Error: incompatible units".into(),
 				subtitle: Some(expression.clone()),
 				badge: show_badge.then(|| "Calculator".into()),
@@ -2173,6 +2257,7 @@ mod tests {
 				window_id,
 				app_name: "Safari".into(),
 				pid,
+				space: None,
 			},
 		}
 	}
@@ -3390,6 +3475,7 @@ mod tests {
 				window_id: 101,
 				app_name: "Ghostty".into(),
 				pid: 10,
+				space: None,
 			},
 		};
 		let win_b = IndexRecord {
@@ -3403,6 +3489,7 @@ mod tests {
 				window_id: 202,
 				app_name: "Notes".into(),
 				pid: 20,
+				space: None,
 			},
 		};
 
@@ -5065,6 +5152,7 @@ mod tests {
 				window_record("win:2", "Stale CG Title", 2, 101),
 			],
 			focus_update: crate::WindowFocusUpdate::Window(3),
+			active_space_ids: Vec::new(),
 			now_secs: 101,
 		});
 
@@ -5667,5 +5755,236 @@ mod tests {
 		assert!(after_second.results.is_empty());
 		assert_eq!(after_second.selected_index, None);
 		assert_eq!(after_second.window_tier, WindowTier::Compact);
+	}
+
+	fn spaced_window_record(
+		window_id: u64,
+		title: &str,
+		app_name: &str,
+		pid: u32,
+		space: Option<crate::WindowSpace>,
+	) -> IndexRecord {
+		IndexRecord {
+			id: format!("win:{window_id}"),
+			kind: ItemKind::Window,
+			title: title.into(),
+			subtitle: Some(app_name.into()),
+			aliases: vec![app_name.into()],
+			icon_key: format!("pid:{pid}"),
+			payload: ItemPayload::Window {
+				window_id,
+				app_name: app_name.into(),
+				pid,
+				space,
+			},
+		}
+	}
+
+	#[test]
+	fn windows_group_by_space_with_section_headers_for_empty_typed_and_default_queries() {
+		let mut state = LauncherState::default();
+		let space1 = crate::WindowSpace {
+			id: 1,
+			label: "Desktop 1".into(),
+			order: 0,
+			is_current: true,
+		};
+		let space2 = crate::WindowSpace {
+			id: 3,
+			label: "Desktop 2".into(),
+			order: 1,
+			is_current: false,
+		};
+		let space3 = crate::WindowSpace {
+			id: 4,
+			label: "Safari".into(),
+			order: 2,
+			is_current: false,
+		};
+
+		let _ = state.step(InputEvent::AppsUpdated {
+			items: vec![app_record("app:notes", "Notes", &[])],
+			now_secs: 100,
+		});
+		// Seed one recent app for Default empty query.
+		let _ = state.step(InputEvent::PanelShown {
+			now_secs: 100,
+			current_input_source: None,
+		});
+		let _ = state.step(InputEvent::QueryChanged {
+			text: "Notes".into(),
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::Confirm { now_secs: 101 });
+
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				spaced_window_record(10, "Zed", "Zed", 10, Some(space1.clone())),
+				spaced_window_record(11, "Telegram", "Telegram", 11, None),
+				spaced_window_record(20, "Brave Docs", "Brave", 20, Some(space2.clone())),
+				spaced_window_record(21, "Brave Mail", "Brave", 20, Some(space2.clone())),
+				spaced_window_record(30, "Safari Fullscreen", "Safari", 30, Some(space3.clone())),
+			],
+			now_secs: 102,
+		});
+		// Focus order: 21 (Desktop 2) -> 11 (sticky/current) -> 10 (Desktop 1).
+		let _ = state.step(InputEvent::WindowFocusChanged {
+			window_id: Some(21),
+		});
+		let _ = state.step(InputEvent::WindowFocusChanged {
+			window_id: Some(11),
+		});
+		let _ = state.step(InputEvent::WindowFocusChanged {
+			window_id: Some(10),
+		});
+
+		// Default mode empty query: current desktop (no header) -> Desktop 2 -> Safari -> Recent.
+		let (default_view, _) = state.step(InputEvent::PanelShown {
+			now_secs: 103,
+			current_input_source: None,
+		});
+		assert_eq!(
+			default_view
+				.results
+				.iter()
+				.map(|r| (r.id.as_str(), r.section_header.as_deref()))
+				.collect::<Vec<_>>(),
+			vec![
+				("win:10", None),
+				("win:11", None),
+				("win:21", Some("Desktop 2")),
+				("win:20", None),
+				("win:30", Some("Safari")),
+				("app:notes", Some("Recent")),
+			]
+		);
+
+		// Windows mode empty query omits Recent and keeps space headers.
+		let (win_view, _) = state.step(InputEvent::QueryChanged {
+			text: "w ".into(),
+			now_secs: 104,
+		});
+		assert_eq!(
+			win_view
+				.results
+				.iter()
+				.map(|r| (r.id.as_str(), r.section_header.as_deref()))
+				.collect::<Vec<_>>(),
+			vec![
+				("win:10", None),
+				("win:11", None),
+				("win:21", Some("Desktop 2")),
+				("win:20", None),
+				("win:30", Some("Safari")),
+			]
+		);
+
+		// Typed query in Windows mode stays grouped and hides groups with no matches.
+		let (typed_view, _) = state.step(InputEvent::QueryChanged {
+			text: "brave".into(),
+			now_secs: 105,
+		});
+		assert_eq!(
+			typed_view
+				.results
+				.iter()
+				.map(|r| (r.id.as_str(), r.section_header.as_deref()))
+				.collect::<Vec<_>>(),
+			vec![("win:20", Some("Desktop 2")), ("win:21", None)]
+		);
+	}
+
+	#[test]
+	fn quick_window_switcher_blind_step_stays_in_current_desktop_when_only_one_window() {
+		let mut state = LauncherState::default();
+		let space1 = crate::WindowSpace {
+			id: 1,
+			label: "Desktop 1".into(),
+			order: 0,
+			is_current: true,
+		};
+		let space2 = crate::WindowSpace {
+			id: 3,
+			label: "Desktop 2".into(),
+			order: 1,
+			is_current: false,
+		};
+
+		let _ = state.step(InputEvent::WindowsUpdated {
+			items: vec![
+				spaced_window_record(10, "Zed", "Zed", 10, Some(space1)),
+				spaced_window_record(20, "Brave", "Brave", 20, Some(space2.clone())),
+				spaced_window_record(21, "Terminal", "Ghostty", 21, Some(space2)),
+			],
+			now_secs: 100,
+		});
+		let _ = state.step(InputEvent::WindowFocusChanged {
+			window_id: Some(10),
+		});
+
+		// Current desktop has only 1 window (win:10): blind Cmd+Tab selects back to index 0.
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| (r.id.as_str(), r.section_header.as_deref()))
+				.collect::<Vec<_>>(),
+			vec![
+				("win:10", None),
+				("win:20", Some("Desktop 2")),
+				("win:21", None),
+			]
+		);
+		assert_eq!(view.selected_index, Some(0));
+
+		// Subsequent Tab steps while holding Cmd cycle across all desktop groups.
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(view.selected_index, Some(1));
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(view.selected_index, Some(2));
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 101,
+		});
+		assert_eq!(view.selected_index, Some(0));
+		let _ = state.step(InputEvent::Cancel);
+
+		// Fast sync across a Space transition flips Desktop 2 to current (no header)
+		// and Desktop 1 to an off-Space group ("Desktop 1") immediately.
+		let _ = state.step(InputEvent::WindowsSynced {
+			live_window_ids: vec![10, 20, 21],
+			candidate_windows: Vec::new(),
+			focus_update: crate::WindowFocusUpdate::Window(20),
+			active_space_ids: vec![3],
+			now_secs: 102,
+		});
+		let (view, _) = state.step(InputEvent::WindowSwitcherStep {
+			delta: 1,
+			now_secs: 102,
+		});
+		assert_eq!(
+			view
+				.results
+				.iter()
+				.map(|r| (r.id.as_str(), r.section_header.as_deref()))
+				.collect::<Vec<_>>(),
+			vec![
+				("win:20", None),
+				("win:21", None),
+				("win:10", Some("Desktop 1")),
+			]
+		);
+		// Desktop 2 has 2 windows, so blind Cmd+Tab selects index 1 (win:21) on Desktop 2.
+		assert_eq!(view.selected_index, Some(1));
 	}
 }

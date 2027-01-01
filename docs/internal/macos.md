@@ -186,17 +186,18 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   delays showing `LauncherPanel` by 100ms on the initial press (revealing immediately if a second
   step arrives) so single blind switches complete via a synchronous WindowServer snapshot
   (`platform_quick_window_snapshot` / `WindowsSynced`, which uses `CGWindowListCreate` for all-layer
-  pruning without plist serialization, `OptionOnScreenOnly` for topmost layer-0 checks and on-screen
-  backfill of uncached MRU windows newly focused since the last full `WindowsUpdated` refresh so
-  ordered-out background windows and off-Space windows never flash into the list, on-demand
-  `CGWindowListCreateDescriptionFromArray` only when a freshly probed focused window is absent from
-  the on-screen list filtered to opaque `layer == 0` surfaces, a 15 ms-capped `AXFocusedWindow`
-  probe only on a frontmost mismatch, and strictly verified focused/MRU plus allowlisted self
-  windows so unverified layer-0 XPC/view-service helpers never flash into the list) and
-  `WindowFocusExecutor` without flashing UI, while keeping the background full AX refresh running
-  after confirmation so authoritative titles and bilingual aliases settle silently. Under macOS
-  Secure Event Input, the OS bypasses third-party event taps and falls back to the native App
-  Switcher.
+  pruning without plist serialization, `SLSCopyManagedDisplaySpaces` for live `active_space_ids` so
+  cached windows flip `WindowSpace.is_current` immediately across Space transitions,
+  `OptionOnScreenOnly` for topmost layer-0 checks and on-screen backfill of uncached MRU windows
+  newly focused since the last full `WindowsUpdated` refresh so ordered-out background windows and
+  off-Space windows never flash into the list, on-demand `CGWindowListCreateDescriptionFromArray`
+  only when a freshly probed focused window is absent from the on-screen list filtered to opaque
+  `layer == 0` surfaces, a 15 ms-capped `AXFocusedWindow` probe only on a frontmost mismatch, and
+  strictly verified focused/MRU plus allowlisted self windows so unverified layer-0 XPC/view-service
+  helpers never flash into the list) and `WindowFocusExecutor` without flashing UI, while keeping
+  the background full AX refresh running after confirmation so authoritative titles and bilingual
+  aliases settle silently. Under macOS Secure Event Input, the OS bypasses third-party event taps
+  and falls back to the native App Switcher.
 
 ### Application and System Settings Discovery
 
@@ -287,7 +288,7 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
 
 ### Window Enumeration, Focus MRU, and Activation
 
-- **Hybrid CG + AX enumeration (current-Space scope)**: Combines `CGWindowListCopyWindowInfo` (cold
+- **Hybrid CG + AX + SkyLight cross-Space enumeration**: Combines `CGWindowListCopyWindowInfo` (cold
   start) and `CGWindowListCreate` + `CGWindowListCreateDescriptionFromArray` (warm snapshots that
   cache confirmed excluded-helper `CGWindowID`s, pruned against live IDs on every call, so thousands
   of leaked `0x0` `CursorUIViewService` windows are skipped before plist serialization while
@@ -306,17 +307,22 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   replacements) CG entries that still carry `AXStandardWindow` / `AXDialog` subroles. Because
   `kCGWindowOwnerName` follows the active display locale, `windows.rs` resolves each PID's enclosing
   `.app` bundle via `proc_pidpath` and caches bilingual names from `apps::inspect_app_bundle`.
-- **Current-Space scope and off-Space AppKit behavior (future reference)**: Ashley intentionally
-  switches within the current Space (plus minimized and `Cmd+H` hidden-app windows). Note for any
-  future cross-Space feature that AppKit's `-[NSApplication accessibilityWindowsAttribute]`
-  (`AXWindows`) filters non-minimized, non-hidden windows to the current managed Spaces plus
-  unmanaged Spaces, so `AXWindows` does **not** return active windows living on other desktop or
-  fullscreen Spaces. If cross-Space discovery is ever added, reading `[AXWindows, AXFocusedWindow,
-  AXMainWindow]` in one batched AX call recovers one off-Space key/main window per app for free
-  (AppKit reads `_keyWindow` / `_mainWindow` without a Space filter), while additional non-focused
-  off-Space windows require scanning `_AXUIElementCreateWithRemoteToken` (20-byte token `pid + 0 +
-  "coco" + elementId`) and gating on `AXRole == "AXWindow"` so child controls sharing the same
-  `CGWindowID` are skipped.
+- **Cross-Space topology, naming, and off-Space AX resolution**: Because AppKit's `AXWindows`
+  filters non-minimized, non-hidden windows to active managed Spaces, `enumerate_windows` queries
+  SkyLight `SLSCopyManagedDisplaySpaces`, `SLSCopyWindowsWithOptionsAndTags`, and
+  `SLSWindowQueryWindows` / `SLSWindowIterator*` to build the Mission Control Space topology and
+  discover active off-Space windows (`level == 0`, `parent == 0`, document tag `0x1`, ordered-in
+  attribute `0x2`, opaque, `>= 50x50`, non-excluded PID). Regular desktops (`type == 0`) receive
+  Mission Control's 1-based English names (`Desktop 1`, `Desktop 2`, ...) and Fullscreen Spaces
+  (`type == 4`) are named from their owning app(s) (joining Split View pairs with `" & "`, fallback
+  `"Fullscreen"`). Windows assigned to multiple Spaces including an active Space ("All Desktops"
+  sticky windows) keep `space: None` so they stay pinned to the current desktop group even across
+  immediate fast-snapshot Space transitions, whereas single-Space active windows retain their
+  `WindowSpace` so `WindowsSynced` (`active_space_ids`) flips `is_current` immediately on Space
+  changes. When an off-Space window lacks `kCGWindowName` (Screen Recording ungranted), `windows.rs`
+  resolves its `AXTitle` via `AXFocusedWindow`/`AXMainWindow` and a time-bounded cached
+  `_AXUIElementCreateWithRemoteToken` scan (20-byte `(pid, 0, 'coco', element_id)` token gated on
+  `AXRole == "AXWindow"`), falling back to the app owner name.
 - **Screen Recording window titles**: When optional Screen Recording permission
   (`CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess` in Settings under `General` ->
   `Permissions`) is granted, native `kCGWindowName` titles override `AXTitle` so Chromium browsers
@@ -350,26 +356,29 @@ OS mechanisms, AppKit/SwiftUI quirks, and packaging/signing constraints for `app
   one runloop turn via `WindowFocusExecutor` so `Effect::HidePanel` orders `LauncherPanel` out first
   and shares the generation counter with external AX switches).
 - **Window activation (`FocusWindow`)**: For external PIDs,
-  `ashley-platform::macos::windows::focus_window` locates the target `AXUIElement` via
-  `_AXUIElementGetWindow` (with synthetic ID fallback), applies the 200ms messaging timeout, clears
-  `AXMinimized`, fronts the single target window via dynamically loaded SkyLight
-  `_SLPSSetFrontProcessWithOptions` (`mode = 0x200`, `userGenerated`) paired with
-  `SLPSPostEventRecordTo` (`makeKeyWindow`), then sets `AXMain` and performs `AXRaise`. Sending the
-  paired `SLPSPostEventRecordTo` synthetic mouse-down (`0x01`) and mouse-up (`0x02`) records is
-  mandatory alongside `mode = 0x200`: without it, WindowServer makes the process frontmost (menu bar
-  and keyboard routing switch) while leaving the AppKit `NSWindow` out of `keyWindow` state (gray
-  traffic lights, unfocused terminal cursors, and key-window shortcuts such as Zed's `Cmd+N` falling
-  back to opening a new window instead of a new tab). The 256-byte (`0xf8` declared length, 8 zero
-  padding bytes) packet keeps both global (`0x10`) and window-relative (`0x20`) coordinates at a
-  finite off-content point (avoiding `(0, 0)` screen-origin clicks, `NaN` sanitization into window
-  content, and resize borders), preserves the live left mouse button state from
-  `CGEventSourceButtonState` in CGEvent field 108 (`0xc4`) so mid-drag switches do not cancel file
-  drags, and always emits the matching up event after down so SDL clients never get stuck in a
-  pending focus-click state. If either SkyLight symbol is unavailable or returns an error,
-  `focus_window` falls back to setting `AXFrontmost` on the owning application `AXUIElement`.
-  `LauncherController` then records the focused window ID in MRU state. See
-  [decisions.md](decisions.md) for the rationale behind this choice and the clean-room research
-  rules for `alt-tab-macos` and `DockDoor`.
+  `ashley-platform::macos::windows::focus_window` locates the target `AXUIElement` via `AXWindows`
+  and `_AXUIElementGetWindow` (with synthetic ID fallback), falling back to
+  `AXFocusedWindow`/`AXMainWindow` and cached/scanned `_AXUIElementCreateWithRemoteToken` for
+  off-Space windows, applies the 200ms messaging timeout, clears `AXMinimized`, fronts the single
+  target window via dynamically loaded SkyLight `_SLPSSetFrontProcessWithOptions` (`mode = 0x200`,
+  `userGenerated`) paired with `SLPSPostEventRecordTo` (`makeKeyWindow`), then sets `AXMain` and
+  performs `AXRaise`. If an off-Space window cannot be resolved via AX (such as a non-Cocoa app
+  without remote tokens), `focus_window` still attempts SkyLight single-window fronting directly by
+  `CGWindowID` before returning `WindowNotFound`. Sending the paired `SLPSPostEventRecordTo`
+  synthetic mouse-down (`0x01`) and mouse-up (`0x02`) records is mandatory alongside `mode = 0x200`:
+  without it, WindowServer makes the process frontmost (menu bar and keyboard routing switch) while
+  leaving the AppKit `NSWindow` out of `keyWindow` state (gray traffic lights, unfocused terminal
+  cursors, and key-window shortcuts such as Zed's `Cmd+N` falling back to opening a new window
+  instead of a new tab). The 256-byte (`0xf8` declared length, 8 zero padding bytes) packet keeps
+  both global (`0x10`) and window-relative (`0x20`) coordinates at a finite off-content point
+  (avoiding `(0, 0)` screen-origin clicks, `NaN` sanitization into window content, and resize
+  borders), preserves the live left mouse button state from `CGEventSourceButtonState` in CGEvent
+  field 108 (`0xc4`) so mid-drag switches do not cancel file drags, and always emits the matching up
+  event after down so SDL clients never get stuck in a pending focus-click state. If either SkyLight
+  symbol is unavailable or returns an error, `focus_window` falls back to setting `AXFrontmost` on
+  the owning application `AXUIElement`. `LauncherController` then records the focused window ID in
+  MRU state. See [decisions.md](decisions.md) for the rationale behind this choice and the
+  clean-room research rules for `alt-tab-macos` and `DockDoor`.
 
 ### Removable Disk Discovery and Ejection
 

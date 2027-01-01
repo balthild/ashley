@@ -349,11 +349,20 @@ impl TuiLauncher {
 			self.scroll = 0;
 			return;
 		};
+		let Some((row_line, has_header)) = visual_line_for_result(&self.view.results, selected) else {
+			self.scroll = 0;
+			return;
+		};
+		let top_line = if has_header {
+			row_line.saturating_sub(1)
+		} else {
+			row_line
+		};
 		let height = self.last_list_height.max(1);
-		if selected < self.scroll {
-			self.scroll = selected;
-		} else if selected >= self.scroll + height {
-			self.scroll = selected + 1 - height;
+		if top_line < self.scroll {
+			self.scroll = top_line;
+		} else if row_line >= self.scroll + height {
+			self.scroll = row_line + 1 - height;
 		}
 	}
 
@@ -876,14 +885,18 @@ impl TuiLauncher {
 		let selected_idx = self.view.selected_index.map(|i| i as usize);
 		let row_width = usize::from(inner.width);
 
-		let items: Vec<ListItem<'static>> = self
-			.view
-			.results
-			.iter()
-			.enumerate()
+		let mut visual_items: Vec<ListItem<'static>> = Vec::with_capacity(self.view.results.len());
+		for (idx, row) in self.view.results.iter().enumerate() {
+			if let Some(header) = row.section_header.as_deref().filter(|s| !s.is_empty()) {
+				visual_items.push(render_section_header(header, row_width));
+			}
+			visual_items.push(render_result_row(row, selected_idx == Some(idx), row_width));
+		}
+
+		let items: Vec<ListItem<'static>> = visual_items
+			.into_iter()
 			.skip(self.scroll)
 			.take(list_height)
-			.map(|(idx, row)| render_result_row(row, selected_idx == Some(idx), row_width))
 			.collect();
 
 		frame.render_widget(List::new(items), inner);
@@ -1079,6 +1092,40 @@ impl TuiLauncher {
 
 		frame.render_widget(List::new(items), parts[2]);
 	}
+}
+
+fn visual_line_for_result(rows: &[ResultRow], target_idx: usize) -> Option<(usize, bool)> {
+	if target_idx >= rows.len() {
+		return None;
+	}
+	let mut line = 0usize;
+	for (idx, row) in rows.iter().enumerate() {
+		let has_header = row.section_header.as_deref().is_some_and(|s| !s.is_empty());
+		if has_header {
+			line += 1;
+		}
+		if idx == target_idx {
+			return Some((line, has_header));
+		}
+		line += 1;
+	}
+	None
+}
+
+fn render_section_header(title: &str, row_width: usize) -> ListItem<'static> {
+	let budget = row_width.saturating_sub(3);
+	let (display, truncated) = truncate_to_width(title, budget);
+	let label = if truncated {
+		format!("  {display}…")
+	} else {
+		format!("  {display}")
+	};
+	ListItem::new(Line::from(Span::styled(
+		label,
+		Style::default()
+			.fg(Color::DarkGray)
+			.add_modifier(Modifier::BOLD),
+	)))
 }
 
 fn render_result_row(row: &ResultRow, is_active: bool, row_width: usize) -> ListItem<'static> {

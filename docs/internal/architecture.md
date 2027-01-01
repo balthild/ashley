@@ -76,17 +76,25 @@ ashley-store ───────────┘
 
 ### Mode-Specific Workflows
 
-- **Window switching and quick switcher**: `ModeId::Windows` lists and searches open windows without
-  a split detail pane. Empty queries in both `ModeId::Windows` and default mode's open-window
-  section share focus-MRU ordering driven by `InputEvent::WindowFocusChanged`, with platform
-  front-to-back z-order as fallback for unobserved windows. Typed window queries rank by match score
-  plus query-aware frecency. When `general.replace_system_window_switcher` is enabled,
+- **Window switching and quick switcher**: `ModeId::Windows` lists and searches open windows across
+  all virtual desktops/Spaces without a split detail pane. Both `ModeId::Windows` (empty and typed
+  queries) and default mode's empty-query open-window section group windows by desktop via
+  `WindowSpace` metadata: current-desktop windows (including sticky "All Desktops" windows with
+  `space: None`) come first with no section header, followed by other desktops in Mission Control
+  order (`Desktop N` or fullscreen app name(s)) with non-selectable `ResultRow.section_header`
+  labels on each group's first row. Typed queries hide groups with zero matches, and default mode's
+  empty query adds a `"Recent"` header when recent apps/commands follow open windows. Within each
+  group, empty queries use focus-MRU ordering driven by `InputEvent::WindowFocusChanged` (with
+  platform front-to-back z-order as fallback for unobserved windows), while typed queries rank by
+  match score plus query-aware frecency. When `general.replace_system_window_switcher` is enabled,
   `InputEvent::WindowSwitcherStep` reuses `ModeId::Windows` with wrap-around list navigation
   (whereas normal summoning clamps navigation) and skips history and frecency recording. Initial
-  forward activation highlights index `1` when the focused window sits at index `0` among multiple
-  windows (or `0` when only one window exists or no standard window holds focus), initial backward
-  activation highlights the last window, and confirmation optimistically advances focus MRU for
-  rapid blind switching.
+  forward blind activation (`Cmd+Tab`) stays within the current desktop. It highlights index `1`
+  only when at least two current-desktop windows exist and the focused window sits at index `0`, and
+  otherwise highlights index `0` so a single-window desktop keeps selection on the current window
+  rather than jumping across Spaces. Subsequent `Tab` steps cycle across all desktop groups, initial
+  backward activation highlights the last window, and confirmation optimistically advances focus MRU
+  for rapid blind switching.
 - **File search and path navigation**: In `ModeId::FileSearch`, normal queries dispatch
   `Effect::SearchFiles` against `ashley-platform::file_index::FileIndexService` (a peer-writable
   persistent flat parent-pointer arena stored in `file_index.bin`, built via `ignore::WalkParallel`

@@ -59,6 +59,8 @@ pub struct ResultRow {
 	pub id: String,
 	/// Visual category.
 	pub kind: RowKind,
+	/// Optional non-selectable group header rendered immediately above this row.
+	pub section_header: Option<String>,
 	/// Primary display text.
 	pub title: String,
 	/// Optional secondary line (English app name, path, owning app, or dictionary summary).
